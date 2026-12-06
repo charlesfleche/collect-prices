@@ -21,11 +21,19 @@ LABELS: Mapping[str, Mapping[str, str]] = {
         "demo": "Demo: synthetic prices and invented stores, not real data.",
         "week_basket": "Comparable basket, week {week}",
         "week_basket_note": (
-            "{items} items priced at all {stores} stores this week. Each item is priced"
+            "{items} items priced at all {stores} compared stores this week. Each item is priced"
             " at its reference quantity, at the lowest price per unit among the products"
             " of the store."
         ),
-        "one_store_note": "Only one store has readings this week: no comparison yet.",
+        "no_comparison": (
+            "Fewer than two stores priced {coverage} % of the basket this week: no ranking."
+        ),
+        "partial_title": "Stores with a partial basket, not ranked",
+        "partial_note": (
+            "These stores priced less than {coverage} % of the basket this week. Their"
+            " cost covers only the items they priced, so it is not comparable."
+        ),
+        "partial_cost": "Cost of the priced items",
         "no_data": "No prices yet.",
         "store": "Store",
         "comparable_cost": "Comparable basket",
@@ -51,7 +59,8 @@ LABELS: Mapping[str, Mapping[str, str]] = {
         "index_title": "Basket cost index per store",
         "index_note": (
             "100 is the first week of each store. From one week to the next, the index"
-            " moves with the cost of the items priced in both weeks."
+            " moves by the geometric mean of the price changes of the items priced in"
+            " both weeks, as the elementary price indices of Statistics Canada do."
         ),
         "index_need_two": "The index needs two weeks of readings.",
         "per_item_title": "Price per unit by item",

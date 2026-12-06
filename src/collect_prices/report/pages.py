@@ -13,6 +13,7 @@ from decimal import Decimal
 from html import escape
 
 from collect_prices.dataset import (
+    DEFAULT_MIN_COVERAGE,
     ReportData,
     Store,
     basket_index,
@@ -100,6 +101,7 @@ class Context:
     text: Mapping[str, str]
     numbers: Numbers
     demo: bool = False
+    min_coverage: Decimal = DEFAULT_MIN_COVERAGE
 
     def color(self, key: str) -> int:
         keys = [store.key for store in self.data.stores]
@@ -170,53 +172,64 @@ def _table(head: Sequence[tuple[str, bool]], rows: Sequence[Sequence[str]]) -> s
 
 def index_page(ctx: Context) -> str:
     t, n, data = ctx.text, ctx.numbers, ctx.data
-    weekly = weekly_basket(data.readings, len(data.items))
+    weekly = weekly_basket(data.readings, len(data.items), ctx.min_coverage)
     rows = [dict(zip(weekly.columns, row, strict=True)) for row in weekly.rows]
     body = []
     if not rows:
         body.append(f"<p>{escape(t['no_data'])}</p>")
     else:
         week = max(row["week"] for row in rows)
-        this_week = sorted(
-            (row for row in rows if row["week"] == week), key=lambda r: r["comparable_cost"]
+        this_week = [row for row in rows if row["week"] == week]
+        compared = sorted(
+            (row for row in this_week if row["compared"]), key=lambda r: r["comparable_cost"]
         )
+        partial = [row for row in this_week if not row["compared"]]
         body.append(f"<h2>{escape(t['week_basket'].format(week=week))}</h2>")
-        if len(this_week) == 1:
-            body.append(f"<p>{escape(t['one_store_note'])}</p>")
+        threshold = n.number(ctx.min_coverage * 100, 0)
+        if len(compared) < 2:
+            body.append(f"<p>{escape(t['no_comparison'].format(coverage=threshold))}</p>")
         else:
             note = t["week_basket_note"].format(
-                items=this_week[0]["comparable_items"], stores=len(this_week)
+                items=compared[0]["comparable_items"], stores=len(compared)
             )
             body.append(f"<p>{escape(note)}</p>")
-        bars = [
-            svg.Bar(
-                ctx.store(row["source"]).name,
-                float(row["comparable_cost"]),
-                n.money(row["comparable_cost"]),
-                ctx.color(row["source"]) % len(PALETTE_LIGHT),
-            )
-            for row in this_week
-        ]
-        body.append(svg.bar_chart(bars, title=t["chart_bars"]))
-        body.append(
-            _table(
-                [
-                    (t["store"], False),
-                    (t["comparable_cost"], True),
-                    (t["items_priced"], True),
-                    (t["full_cost"], True),
-                ],
-                [
+        if compared:
+            bars = [
+                svg.Bar(
+                    ctx.store(row["source"]).name,
+                    float(row["comparable_cost"]),
+                    n.money(row["comparable_cost"]),
+                    ctx.color(row["source"]) % len(PALETTE_LIGHT),
+                )
+                for row in compared
+            ]
+            body.append(svg.bar_chart(bars, title=t["chart_bars"]))
+            body.append(
+                _table(
+                    [(t["store"], False), (t["comparable_cost"], True),
+                     (t["items_priced"], True), (t["full_cost"], True)],
                     [
-                        ctx.store_label(row["source"]),
-                        n.money(row["comparable_cost"]),
-                        f"{row['items_priced']} / {row['items_in_basket']}",
-                        n.money(row["cost_of_priced_items"]),
-                    ]
-                    for row in this_week
-                ],
-            )
-        )
+                        [ctx.store_label(row["source"]), n.money(row["comparable_cost"]),
+                         f"{row['items_priced']} / {row['items_in_basket']}",
+                         n.money(row["cost_of_priced_items"])]
+                        for row in compared
+                    ],
+                )
+            )  # fmt: skip
+        if partial:
+            body.append(f"<h3>{escape(t['partial_title'])}</h3>")
+            body.append(f"<p>{escape(t['partial_note'].format(coverage=threshold))}</p>")
+            body.append(
+                _table(
+                    [(t["store"], False), (t["items_priced"], True), (t["partial_cost"], True)],
+                    [
+                        [ctx.store_label(row["source"]),
+                         f"{row['items_priced']} / {row['items_in_basket']}",
+                         n.money(row["cost_of_priced_items"])]
+                        for row in sorted(partial, key=lambda r: r["source"])
+                    ],
+                )
+            )  # fmt: skip
     body.append(f"<h2>{escape(t['freshness'])}</h2>")
     today = local(ctx.now).date()
     current = iso_week(ctx.now)

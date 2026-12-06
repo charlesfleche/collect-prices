@@ -70,7 +70,7 @@ def tables(config_file: Path) -> list[dataset.Table]:
     return dataset.all_tables(conn)
 
 
-NAMES = ["latest_prices", "observations", "basket_weekly", "benchmark"]
+NAMES = ["latest_prices", "observations", "basket_weekly", "benchmark", "benchmark_comparison"]
 
 
 def test_csv(tables: list[dataset.Table], tmp_path: Path) -> None:
@@ -94,7 +94,7 @@ def test_xlsx(tables: list[dataset.Table], tmp_path: Path) -> None:
     sheet = workbook["basket_weekly"]
     assert [c.value for c in sheet[1]][:3] == ["week", "source", "store"]
     assert sheet.freeze_panes == "A2"
-    cost = sheet.cell(row=2, column=6)
+    cost = sheet.cell(row=2, column=7)
     assert (cost.value, cost.number_format) == (8.69, "0.00")
     assert workbook["observations"].max_row == 7  # header and 6 readings
 
@@ -121,7 +121,9 @@ class FakeSheets:
 def test_gsheet_replaces_its_tabs_only(tables: list[dataset.Table]) -> None:
     sheets = FakeSheets(["Notes", "latest_prices"])
     export.export_gsheet(tables, sheets)
-    assert sheets.calls == ["titles", "add observations,basket_weekly,benchmark", "replace"]
+    assert sheets.calls == [
+        "titles", "add observations,basket_weekly,benchmark,benchmark_comparison", "replace"
+    ]  # fmt: skip
     assert sheets.tabs["Notes"] == [["old"]]
     header, *rows = sheets.tabs["latest_prices"]
     assert header[:2] == ["source", "banner"]

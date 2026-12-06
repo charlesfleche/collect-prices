@@ -9,18 +9,25 @@ in docs/architecture.md, "From observations to prices":
 1. Within one ISO week (for the latest prices, the latest week in which the store
    has a reading for the item), take the latest reading of each product matched to
    the item at the store. A product seen weeks ago but not since does not count.
-2. Prefer the ``exact`` matches. Use an ``approx`` match (a close substitute) only
-   when no exact match has a reading in the period.
-3. Among those, take the lowest price per normalization unit (per kg, L, unit or
-   dozen). A reading without a size has no such price; it is used only when no
-   reading has one, and then it cannot enter a basket cost.
+2. Only readings with a price per normalization unit (per kg, L, unit or dozen)
+   compete. Among them, the ``exact`` matches come first; an ``approx`` match (a
+   close substitute) counts only when no exact match has such a reading.
+3. Among those, the lowest price per normalization unit wins. If no reading has a
+   size, the item gets the lowest shelf price (exact first), without a cost.
 4. The price is the shelf price, a sale included. A multi-buy offer is shown beside
    it but never replaces it.
 
 The basket cost of an item is its price per normalization unit times its reference
 quantity (``milk_2pct``: the price per L times 4). A week's comparable basket holds
-the items priced at every store that has a reading that week; the full cost of each
-store is shown too, with its number of items.
+the stores that price at least ``min_coverage`` of the active basket that week, and
+the items priced at all of them. The other stores are shown apart, with their
+partial cost and item count, never ranked against the others.
+
+The evolution over time is a chained index per store (``basket_index``): 100 in the
+first week of the store, then each week the geometric mean of the price relatives
+of the items priced in both weeks, as in the elementary indices of Statistics
+Canada. A StatCan month M compares with the mean of our weekly prices of the weeks
+whose Thursday falls in M (the ISO rule, ``iso_month``).
 """
 
 import csv
@@ -28,6 +35,7 @@ import sqlite3
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
@@ -84,6 +92,15 @@ class Reading:
     normalized_price: Decimal | None  # exact, per normalization unit
     reference_amount: Decimal  # the reference quantity in the normalization unit
     not_modified: bool
+
+    @property
+    def no_unit_price_reason(self) -> str | None:
+        """Why the reading has no price per normalization unit, if it has none."""
+        if self.normalized_price is not None:
+            return None
+        if self.size_text is None:
+            return "no size"
+        return f"size not in {self.normalization_unit}"
 
     @property
     def item_cost(self) -> Decimal | None:
@@ -181,12 +198,12 @@ def choose(candidates: Iterable[Reading]) -> Reading | None:
             latest[reading.product_id] = reading
     if not latest:
         return None
-    exact = [r for r in latest.values() if r.confidence == "exact"]
-    pool = exact or list(latest.values())
-    with_unit = [r for r in pool if r.normalized_price is not None]
+    with_unit = [r for r in latest.values() if r.normalized_price is not None]
     if with_unit:
-        return min(with_unit, key=lambda r: (r.normalized_price, r.product_id))
-    return min(pool, key=lambda r: (r.shelf_price, r.product_id))
+        exact = [r for r in with_unit if r.confidence == "exact"]
+        return min(exact or with_unit, key=lambda r: (r.normalized_price, r.product_id))
+    exact = [r for r in latest.values() if r.confidence == "exact"]
+    return min(exact or list(latest.values()), key=lambda r: (r.shelf_price, r.product_id))
 
 
 def _group(all_readings: Iterable[Reading]) -> dict[tuple[str, str, str], list[Reading]]:
@@ -200,7 +217,7 @@ def _group(all_readings: Iterable[Reading]) -> dict[tuple[str, str, str], list[R
 LATEST_COLUMNS = (
     "source", "banner", "store", "item_id", "item", "category", "date", "product",
     "confidence", "shelf_price", "regular_price", "on_sale", "multibuy", "store_unit_price",
-    "size", "normalized_price", "normalization_unit", "url",
+    "size", "normalized_price", "normalization_unit", "no_unit_price_reason", "url",
 )  # fmt: skip
 
 
@@ -220,34 +237,44 @@ def latest_choices(all_readings: Iterable[Reading]) -> dict[tuple[str, str], Rea
 
 
 def basket_index(all_readings: Iterable[Reading]) -> dict[str, list[tuple[str, Decimal]]]:
-    """A chained basket cost index per store: 100 in its first week with costs.
+    """A chained price index per store: 100 in its first week with prices.
 
-    From one week of the store to its next week with costs, the index moves by the
-    ratio of the cost of the items priced in both weeks. So an item that is missing
-    one week does not move the index, and stores with different items still give
-    comparable trends.
+    From one week of the store to its next week with prices, the index is multiplied
+    by the geometric mean of the price relatives (price per unit this week / last
+    week) of the items priced in both weeks. A missing item or a new item does not
+    move it. A week with no item in common with the previous one has no point.
     """
-    costs: dict[str, dict[str, dict[str, Decimal]]] = defaultdict(lambda: defaultdict(dict))
+    prices: dict[str, dict[str, dict[str, Decimal]]] = defaultdict(lambda: defaultdict(dict))
     for (week, source, item), reading in weekly_choices(all_readings).items():
-        if reading.item_cost is not None:
-            costs[source][week][item] = reading.item_cost
+        if reading.normalized_price is not None and reading.normalized_price > 0:
+            prices[source][week][item] = reading.normalized_price
     index: dict[str, list[tuple[str, Decimal]]] = {}
-    for source, weeks in sorted(costs.items()):
+    for source, weeks in sorted(prices.items()):
         points: list[tuple[str, Decimal]] = []
         previous: dict[str, Decimal] | None = None
         for week, items in sorted(weeks.items()):
             if previous is None:
-                value = Decimal(100)
+                points.append((week, Decimal(100)))
             else:
-                common = set(items) & set(previous)
-                before = sum((previous[i] for i in common), Decimal(0))
-                if not common or before == 0:
+                common = sorted(set(items) & set(previous))
+                if not common:
                     continue  # nothing to compare: no point this week
-                value = points[-1][1] * sum((items[i] for i in common), Decimal(0)) / before
-            points.append((week, value))
+                logs = sum(((items[i] / previous[i]).ln() for i in common), Decimal(0))
+                points.append((week, points[-1][1] * (logs / len(common)).exp()))
             previous = items
         index[source] = points
     return index
+
+
+def iso_month(week: str) -> str:
+    """The month of an ISO week: the month of its Thursday.
+
+    >>> iso_month("2026-W49")  # November 30 to December 6
+    '2026-12'
+    """
+    year, number = week.split("-W")
+    thursday = date.fromisocalendar(int(year), int(number), 4)
+    return f"{thursday.year:04d}-{thursday.month:02d}"
 
 
 def latest_prices(all_readings: Sequence[Reading]) -> Table:
@@ -258,7 +285,7 @@ def latest_prices(all_readings: Sequence[Reading]) -> Table:
             r.source, r.banner, r.store_name, r.item_id, r.item_name, r.category, r.date,
             r.product, r.confidence, money(r.shelf_price), money(r.regular_price), r.on_sale,
             r.multibuy, r.unit_price, r.size_text, money(r.normalized_price),
-            r.normalization_unit, r.url,
+            r.normalization_unit, r.no_unit_price_reason, r.url,
         ))  # fmt: skip
     return Table("latest_prices", LATEST_COLUMNS, rows)
 
@@ -284,13 +311,24 @@ def history(all_readings: Sequence[Reading]) -> Table:
 
 
 BASKET_COLUMNS = (
-    "week", "source", "store", "items_priced", "items_in_basket", "cost_of_priced_items",
-    "stores_compared", "comparable_items", "comparable_cost",
+    "week", "source", "store", "items_priced", "items_in_basket", "coverage",
+    "cost_of_priced_items", "compared", "stores_compared", "comparable_items",
+    "comparable_cost",
 )  # fmt: skip
+DEFAULT_MIN_COVERAGE = Decimal("0.7")
 
 
-def weekly_basket(all_readings: Sequence[Reading], basket_size: int) -> Table:
-    """The basket cost of each store for each ISO week with readings."""
+def weekly_basket(
+    all_readings: Sequence[Reading],
+    basket_size: int,
+    min_coverage: Decimal = DEFAULT_MIN_COVERAGE,
+) -> Table:
+    """The basket cost of each store for each ISO week with readings.
+
+    Only the stores that price at least ``min_coverage`` of the basket that week are
+    compared (``compared`` is true). The comparable items are those priced at all of
+    them. A store below the threshold has its partial cost and no comparable cost.
+    """
     costs: dict[tuple[str, str], dict[str, Decimal]] = defaultdict(dict)
     stores: dict[str, str] = {}
     for (week, source, item), chosen in weekly_choices(all_readings).items():
@@ -300,20 +338,24 @@ def weekly_basket(all_readings: Sequence[Reading], basket_size: int) -> Table:
     rows = []
     for week in sorted({week for week, _source in costs}):
         week_stores = sorted(source for w, source in costs if w == week)
-        common = set.intersection(*(set(costs[(week, s)]) for s in week_stores))
+        covered = [s for s in week_stores if len(costs[(week, s)]) >= min_coverage * basket_size]
+        common = set.intersection(*(set(costs[(week, s)]) for s in covered)) if covered else set()
         for source in week_stores:
             items = costs[(week, source)]
+            compared = source in covered
+            coverage = (Decimal(len(items)) / basket_size).quantize(CENT) if basket_size else None
+            comparable = money(sum((items[i] for i in common), Decimal(0))) if compared else None
             rows.append((
-                week, source, stores[source], len(items), basket_size,
-                money(sum(items.values(), Decimal(0))), len(week_stores), len(common),
-                money(sum((items[i] for i in common), Decimal(0))),
+                week, source, stores[source], len(items), basket_size, coverage,
+                money(sum(items.values(), Decimal(0))), compared, len(covered),
+                len(common) if compared else None, comparable,
             ))  # fmt: skip
     return Table("basket_weekly", BASKET_COLUMNS, rows)
 
 
 BENCHMARK_COLUMNS = (
     "item_id", "item", "statcan_product", "statcan_match", "geography", "month", "price",
-    "statcan_size", "normalized_price", "normalization_unit", "item_cost",
+    "statcan_size", "normalized_price", "normalization_unit", "item_cost", "status",
 )  # fmt: skip
 
 
@@ -333,7 +375,7 @@ def benchmark(conn: sqlite3.Connection) -> Table:
     for row in conn.execute(
         """SELECT b.item_id, b.name_fr, b.statcan_product, b.statcan_match,
              b.normalization_unit AS item_unit, b.reference_quantity, b.reference_unit,
-             bp.geography, bp.ref_month, bp.price_cents
+             bp.geography, bp.ref_month, bp.price_cents, bp.status
            FROM basket_items b
            JOIN benchmark_prices bp ON bp.statcan_product = b.statcan_product
            WHERE b.active = 1
@@ -351,20 +393,68 @@ def benchmark(conn: sqlite3.Connection) -> Table:
         rows.append((
             row["item_id"], row["name_fr"], row["statcan_product"], row["statcan_match"],
             row["geography"], row["ref_month"], money(price), size_text, money(normalized),
-            row["item_unit"], money(cost),
+            row["item_unit"], money(cost), row["status"],
         ))  # fmt: skip
     return Table("benchmark", BENCHMARK_COLUMNS, rows)
 
 
-def all_tables(conn: sqlite3.Connection) -> list[Table]:
-    """The four tables of the exports, in their order, from one consistent state."""
+COMPARISON_COLUMNS = (
+    "item_id", "item", "statcan_match", "month", "normalization_unit", "statcan_quebec",
+    "statcan_status", "source", "store", "weeks", "store_average", "ratio",
+)  # fmt: skip
+
+
+def benchmark_comparison(all_readings: Sequence[Reading], bench: Table) -> Table:
+    """Our monthly average price per unit beside the StatCan Quebec price of the month.
+
+    Our price of month M is the mean of the weekly prices (``choose``) of the weeks
+    whose Thursday falls in M. StatCan publishes about two months late: a recent
+    month has no StatCan price yet, and the row says so with an empty cell.
+    """
+    statcan: dict[tuple[str, str], tuple[Decimal, str | None, str]] = {}
+    for row in bench.rows:
+        values = dict(zip(bench.columns, row, strict=True))
+        if values["geography"] == "Quebec" and values["normalized_price"] is not None:
+            statcan[(values["item_id"], values["month"])] = (
+                values["normalized_price"],
+                values["status"],
+                values["statcan_match"],
+            )
+    matches = {item: match for (item, _month), (_p, _s, match) in statcan.items()}
+    monthly: dict[tuple[str, str, str], list[Reading]] = defaultdict(list)
+    for (week, source, item), reading in weekly_choices(all_readings).items():
+        if reading.normalized_price is not None and item in matches:
+            monthly[(item, iso_month(week), source)].append(reading)
+    rows = []
+    for (item, month, source), chosen in sorted(monthly.items()):
+        average = sum((r.normalized_price or Decimal(0) for r in chosen), Decimal(0)) / len(chosen)
+        price, status, _match = statcan.get((item, month), (None, None, None))
+        ratio = None if price is None else (average / price).quantize(Decimal("0.001"))
+        first = chosen[0]
+        rows.append((
+            item, first.item_name, matches[item], month, first.normalization_unit, price,
+            status, source, first.store_name, len(chosen), money(average), ratio,
+        ))  # fmt: skip
+    return Table("benchmark_comparison", COMPARISON_COLUMNS, rows)
+
+
+def all_tables(
+    conn: sqlite3.Connection, min_coverage: Decimal = DEFAULT_MIN_COVERAGE
+) -> list[Table]:
+    """The tables of the exports, in their order, from one consistent state."""
     with db.snapshot(conn):
         found = readings(conn)
         basket_size = conn.execute("SELECT count(*) FROM basket_items WHERE active = 1").fetchone()[
             0
         ]
         bench = benchmark(conn)
-    return [latest_prices(found), history(found), weekly_basket(found, basket_size), bench]
+    return [
+        latest_prices(found),
+        history(found),
+        weekly_basket(found, basket_size, min_coverage),
+        bench,
+        benchmark_comparison(found, bench),
+    ]
 
 
 @dataclass(frozen=True, slots=True)

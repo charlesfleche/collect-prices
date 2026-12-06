@@ -1,7 +1,7 @@
 """The shared tables of the exports and reports, from manual visits (no network)."""
 
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -10,6 +10,7 @@ import pytest
 from collect_prices import dataset, db, manual, statcan
 from collect_prices.basket import load_basket
 from collect_prices.config import DEFAULT_BASKET_CSV, Config, SourceConfig
+from collect_prices.http.clock import iso_week
 
 NOW = datetime(2026, 12, 13, 20, tzinfo=UTC)
 HEADER = "source;date;item_id;product;price;size;regular_price;sale;multibuy;note\n"
@@ -106,18 +107,125 @@ def test_history_has_every_reading(conn) -> None:
 
 
 def test_weekly_basket_compares_the_common_items(conn) -> None:
-    table = dataset.weekly_basket(dataset.readings(conn), basket_size=61)
+    table = dataset.weekly_basket(dataset.readings(conn), basket_size=61, min_coverage=Decimal(0))
     rows = {(r["week"], r["source"]): r for r in as_dicts(table)}
     adonis = rows[("2026-W49", "adonis")]
     # milk 1.50 $/L x 4 + tofu 3.49 $ / 0.454 kg x 0.350 kg; the eggs have no size.
     assert (adonis["items_priced"], adonis["cost_of_priced_items"]) == (2, Decimal("8.69"))
     assert (adonis["stores_compared"], adonis["comparable_items"]) == (2, 1)
     assert adonis["comparable_cost"] == Decimal("6.00")
+    assert adonis["coverage"] == Decimal("0.03")
     fruiterie = rows[("2026-W49", "fruiterie")]
     assert (fruiterie["comparable_items"], fruiterie["comparable_cost"]) == (1, Decimal("5.99"))
     alone = rows[("2026-W50", "adonis")]
     assert (alone["stores_compared"], alone["comparable_cost"]) == (1, Decimal("6.79"))
     assert alone["items_in_basket"] == 61
+
+
+def reading(source: str, item: str, price: str | None, week: int = 49, **other) -> dataset.Reading:
+    """A reading made by hand, for the rules of choose and of the tables."""
+    values = {
+        "observation_id": 0, "observed_at": f"2026-12-0{week - 47}T17:00:00Z",
+        "week": f"2026-W{week}", "date": "2026-12-02", "source": source, "banner": source,
+        "store_name": source, "item_id": item, "item_name": item, "category": "c",
+        "confidence": "exact", "product_id": hash((source, item)) % 1000, "product": item,
+        "url": None, "shelf_price": Decimal(price or "1"), "regular_price": None,
+        "on_sale": False, "multibuy": None, "unit_price": None, "size_text": "1 kg",
+        "normalization_unit": "kg", "normalized_price": None if price is None else Decimal(price),
+        "reference_amount": Decimal(1), "not_modified": False,
+    }  # fmt: skip
+    values.update(other)
+    return dataset.Reading(**values)
+
+
+def test_a_sparse_store_does_not_shrink_the_comparison() -> None:
+    """Review m4-m5 S1: one price at a manual store."""
+    found = [reading("a", f"i{n}", "2.00") for n in range(5)]
+    found += [reading("b", f"i{n}", "3.00") for n in range(4)]
+    found += [reading("manual", "i0", "1.00")]
+    rows = {r["source"]: r for r in as_dicts(dataset.weekly_basket(found, basket_size=5))}
+    assert (rows["a"]["compared"], rows["a"]["comparable_items"]) == (True, 4)
+    assert (rows["a"]["comparable_cost"], rows["b"]["comparable_cost"]) == (
+        Decimal("8.00"),
+        Decimal("12.00"),
+    )
+    manual = rows["manual"]
+    assert (manual["compared"], manual["comparable_cost"], manual["items_priced"]) == (
+        False,
+        None,
+        1,
+    )
+    assert manual["cost_of_priced_items"] == Decimal("1.00")
+
+
+def test_a_reading_with_a_unit_price_wins_over_one_without() -> None:
+    """Review m4-m5 Q2: exact without size does not hide approx with a size."""
+    exact = reading("a", "i", None, size_text=None, product_id=1)
+    approx = reading("a", "i", "2.50", confidence="approx", product_id=2)
+    assert dataset.choose([exact, approx]) == approx
+    better = reading("a", "i", "3.00", product_id=3)
+    assert dataset.choose([exact, approx, better]) == better  # exact first among priced
+    assert exact.no_unit_price_reason == "no size"
+
+
+def test_bulk_against_packaged() -> None:
+    bulk = reading("a", "carrots", "2.20", product_id=1, size_text="au kg")
+    bag = reading("a", "carrots", "2.65", product_id=2, size_text="1,36 kg")
+    assert dataset.choose([bag, bulk]) == bulk
+
+
+def test_index_is_the_chained_geometric_mean() -> None:
+    found = [reading("a", "x", "1.00", 48), reading("a", "y", "4.00", 48),
+             reading("a", "x", "1.21", 49), reading("a", "y", "4.00", 49),
+             reading("a", "z", "9.00", 49),  # new: does not move the index
+             reading("a", "x", "1.21", 51)]  # fmt: skip
+    index = dict(dataset.basket_index(found)["a"])
+    assert index["2026-W48"] == 100
+    assert index["2026-W49"].quantize(Decimal("0.01")) == Decimal("110.00")  # sqrt(1.21 x 1)
+    assert index["2026-W51"].quantize(Decimal("0.01")) == Decimal("110.00")  # W50 missing
+
+
+def test_week_boundary_in_montreal() -> None:
+    """Sunday 23:30 and Monday 00:30 in Montreal are two ISO weeks."""
+    sunday = datetime(2026, 12, 7, 4, 30, tzinfo=UTC)  # Sunday 23:30 EST
+    assert iso_week(sunday) == "2026-W49"
+    assert iso_week(sunday + timedelta(hours=1)) == "2026-W50"
+    assert dataset.iso_month("2026-W49") == "2026-12"  # its Thursday is December 3
+
+
+def test_one_product_for_two_items_and_a_removed_match(conn) -> None:
+    milk = conn.execute("SELECT id FROM products WHERE name = 'Lait 2 % Natrel 4 L'").fetchone()[0]
+    with db.transaction(conn):
+        for item in ("soy_beverage_fortified", "hummus"):
+            conn.execute(
+                """INSERT INTO item_matches (item_id, product_id, confidence, accepted_by,
+                     accepted_at) VALUES (?, ?, 'approx', 'me', '2026-12-01T00:00:00Z')""",
+                (item, milk),
+            )
+    found = {(r.item_id, r.week): r for r in dataset.readings(conn)}
+    assert found[("soy_beverage_fortified", "2026-W49")].normalized_price == Decimal("1.6225")
+    hummus = found[("hummus", "2026-W49")]
+    assert (hummus.normalized_price, hummus.no_unit_price_reason) == (None, "size not in kg")
+    # The milk match ends before week 50: the reading of week 50 is not milk any more.
+    with db.transaction(conn):
+        conn.execute(
+            "UPDATE item_matches SET removed_at = '2026-12-10T00:00:00Z'"
+            " WHERE item_id = 'milk_2pct' AND product_id = ?",
+            (milk,),
+        )
+    weeks = {r.week for r in dataset.readings(conn) if r.item_id == "milk_2pct"}
+    assert weeks == {"2026-W49"}
+
+
+def test_benchmark_comparison(conn) -> None:
+    statcan.import_table(conn, STATCAN_CSV, NOW)
+    found = dataset.readings(conn)
+    table = dataset.benchmark_comparison(found, dataset.benchmark(conn))
+    rows = {(r["source"], r["item_id"], r["month"]): r for r in as_dicts(table)}
+    # Week 49 (Thursday December 3) and week 50 are December: StatCan has no December yet.
+    milk = rows[("adonis", "milk_2pct", "2026-12")]
+    assert (milk["weeks"], milk["statcan_quebec"], milk["ratio"]) == (2, None, None)
+    assert milk["store_average"] == Decimal("1.60")  # (1.50 + 1.6975) / 2
 
 
 def test_benchmark_per_normalization_unit(conn) -> None:
@@ -137,4 +245,10 @@ def test_benchmark_per_normalization_unit(conn) -> None:
 
 def test_all_tables(conn) -> None:
     names = [table.name for table in dataset.all_tables(conn)]
-    assert names == ["latest_prices", "observations", "basket_weekly", "benchmark"]
+    assert names == [
+        "latest_prices",
+        "observations",
+        "basket_weekly",
+        "benchmark",
+        "benchmark_comparison",
+    ]

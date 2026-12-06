@@ -106,7 +106,11 @@ def test_index_page(demo_pages: dict[str, str]) -> None:
     html = demo_pages["index.html"]
     assert "Comparable basket, week 2026-W49" in html
     assert re.search(r"\d+,\d\d\N{NO-BREAK SPACE}\$", html)  # fr-CA money
-    assert html.count('class="bar s') == 4
+    # Store D prices about half of the basket: shown apart, not ranked (review m4-m5 S1).
+    assert html.count('class="bar s') == 3
+    assert "Stores with a partial basket, not ranked" in html
+    partial = html.split("Stores with a partial basket", 1)[1]
+    assert "Store D (demo)" in partial
 
 
 def test_items_page_marks_the_lowest(demo_pages: dict[str, str]) -> None:

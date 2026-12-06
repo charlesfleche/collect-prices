@@ -16,6 +16,7 @@ import re
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields, replace
+from decimal import Decimal
 from importlib import resources
 from pathlib import Path
 from types import MappingProxyType
@@ -141,16 +142,21 @@ class GsheetConfig:
 
 
 NUMBER_FORMATS = ("fr-CA", "en-CA")
+DEFAULT_MIN_COVERAGE = Decimal("0.7")
 LANGUAGES = ("en",)
 
 
 @dataclass(frozen=True, slots=True)
 class ReportConfig:
-    """``[report]``: ``number_format`` "fr-CA" (2,99 $) or "en-CA" ($2.99), and the
-    ``language`` of the page text (English only for now)."""
+    """``[report]``: ``number_format`` "fr-CA" (2,99 $) or "en-CA" ($2.99), the
+    ``language`` of the page text (English only for now), and ``min_coverage``, the
+    share of the basket a store must price in a week to be compared (reports and
+    exports)."""
 
     number_format: str = "fr-CA"
     language: str = "en"
+    # A store is compared in a week if it prices this share of the basket.
+    min_coverage: Decimal = DEFAULT_MIN_COVERAGE
 
 
 @dataclass(frozen=True, slots=True)
@@ -276,14 +282,21 @@ def parse_config(
 
 
 def _parse_report(table: Mapping[str, Any]) -> ReportConfig:
-    _check_keys(table, {"number_format", "language"}, "report.")
+    _check_keys(table, {"number_format", "language", "min_coverage"}, "report.")
     number_format = _string(table, "number_format", "report.", default="fr-CA")
     if number_format not in NUMBER_FORMATS:
         raise ConfigError(f"report.number_format must be one of {', '.join(NUMBER_FORMATS)}")
     language = _string(table, "language", "report.", default="en")
     if language not in LANGUAGES:
         raise ConfigError(f"report.language must be one of {', '.join(LANGUAGES)}")
-    return ReportConfig(number_format, language)
+    coverage = table.get("min_coverage", 0.7)
+    if (
+        isinstance(coverage, bool)
+        or not isinstance(coverage, (int, float))
+        or not (0 <= coverage <= 1)
+    ):
+        raise ConfigError("report.min_coverage must be a number from 0 to 1")
+    return ReportConfig(number_format, language, Decimal(str(coverage)))
 
 
 def _parse_gsheet(table: Mapping[str, Any], base_dir: Path) -> GsheetConfig:

@@ -112,3 +112,6 @@ store_name = "Adonis Verdun"
 [report]
 number_format = "fr-CA"   # "fr-CA": 2,99 $ ; "en-CA": $2.99
 language = "en"           # the page text; only English for now
+# A store is compared with the others in a week if it prices at least this share of
+# the basket that week; the others are shown apart (reports and exports).
+min_coverage = 0.7

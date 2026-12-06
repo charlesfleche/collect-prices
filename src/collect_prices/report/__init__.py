@@ -23,7 +23,10 @@ def write_report(
     demo: bool = False,
 ) -> list[Path]:
     """Write the pages in ``directory`` (created if missing); return their paths."""
-    ctx = Context(data, now, labels(settings.language), Numbers(settings.number_format), demo)
+    ctx = Context(
+        data, now, labels(settings.language), Numbers(settings.number_format), demo,
+        settings.min_coverage,
+    )  # fmt: skip
     directory.mkdir(parents=True, exist_ok=True)
     written = []
     for name, html in render_all(ctx).items():
