@@ -868,3 +868,18 @@ def test_robots_txt_in_html_is_logged(env: Env, caplog: pytest.LogCaptureFixture
     with env.client() as client:
         assert client.get(AVRIL, PAGE).status == 200
     assert "robots-html host=avril.ca" in caplog.text
+
+
+def test_a_source_can_raise_its_own_body_limit(env: Env) -> None:
+    """A data file may be larger than a page, for its source only, under the hard limit."""
+    env.configure(max_body_bytes=1024)
+    big = SourceSpec("statcan", frozenset({"avril.ca"}), max_body_bytes=10_000)
+    env.web.routes[PAGE] = html("x" * 5000)
+    env.web.routes[PAGE2] = html("x" * 5000)
+    with env.client() as client:
+        assert len(client.get(big, PAGE).body) == 5000
+    huge = SourceSpec("statcan", frozenset({"avril.ca"}), max_body_bytes=10**9)
+    with env.client() as client:
+        assert client._body_limit(huge) == 20 * 1024 * 1024
+        with pytest.raises(RequestFailed, match="too_large"):
+            client.get(AVRIL, PAGE2)

@@ -63,6 +63,7 @@ TRIP_STATUSES = frozenset({401, 403, 407, 418, 429, 451})
 RETRY_STATUSES = frozenset({502, 503, 504})
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 GONE_STATUSES = frozenset({404, 410})
+MAX_BODY_HARD_LIMIT = 20 * 1024 * 1024  # the hard limit of politeness section 2
 MAX_SHORT_RETRY_AFTER = 900  # seconds; longer stops the host (section 8.3)
 MAX_RETRY_AFTER = 30 * 86400  # the clamp of section 8.3
 # A Retry-After that cannot be read counts as long: the host stops for a day.
@@ -214,6 +215,9 @@ class SourceSpec:
     key: str
     hosts: frozenset[str]
     accept_language: str | None = None
+    # A larger body limit for this source only (a data file, not a page). It stays
+    # under the hard limit of network.max_body_bytes (20 MiB, politeness section 2).
+    max_body_bytes: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -733,7 +737,7 @@ class PoliteClient:
 
         result = _Transfer()
         try:
-            self._transfer(request, start, result)
+            self._transfer(request, start, result, self._body_limit(source))
         finally:
             status, error_kind = result.status, result.error_kind
             if status is None and error_kind is None:
@@ -761,14 +765,21 @@ class PoliteClient:
         assert status is not None
         return Response(url, status, result.headers, result.body, not_modified=status == 304)
 
-    def _transfer(self, request: httpx.Request, start: float, result: "_Transfer") -> None:
+    def _body_limit(self, source: SourceSpec) -> int:
+        if source.max_body_bytes is None:
+            return self._net.max_body_bytes
+        return min(max(source.max_body_bytes, self._net.max_body_bytes), MAX_BODY_HARD_LIMIT)
+
+    def _transfer(
+        self, request: httpx.Request, start: float, result: "_Transfer", limit: int
+    ) -> None:
         """Send one request and read the body into ``result``; map network errors."""
         try:
             response = self._client.send(request, stream=True)
             try:
                 result.status = response.status_code
                 result.headers = response.headers
-                result.body, result.error_kind = self._read_body(response, start)
+                result.body, result.error_kind = self._read_body(response, start, limit)
                 result.downloaded = response.num_bytes_downloaded
             finally:
                 response.close()
@@ -781,12 +792,14 @@ class PoliteClient:
         except httpx.TransportError:
             result.error_kind = "network"
 
-    def _read_body(self, response: httpx.Response, start: float) -> tuple[bytes, str | None]:
+    def _read_body(
+        self, response: httpx.Response, start: float, limit: int
+    ) -> tuple[bytes, str | None]:
         chunks = []
         size = 0
         for chunk in response.iter_bytes():
             size += len(chunk)
-            if size > self._net.max_body_bytes:
+            if size > limit:
                 return b"", "too_large"
             if self._clock.monotonic() - start > self._net.total_timeout_seconds:
                 return b"", "total_timeout"
