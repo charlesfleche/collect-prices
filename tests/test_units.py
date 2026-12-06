@@ -301,6 +301,11 @@ def test_quantity_str() -> None:
         ("Lentilles vertes 1,8 kg", "1,8 kg"),
         ("Farine de blé entier 2,5kg", "2,5 kg"),
         ("Margarine molle 907 G", "907 g"),
+        ("Bananes biologiques (au kg)", "1 kg"),  # sold by weight (review m3 S7)
+        ("Boeuf haché mi-maigre /kg", "1 kg"),
+        ("Pommes Cortland au lb", "1 lb"),
+        ("Poivrons verts le kg", "1 kg"),
+        ("Courge musquée (/lb)", "1 lb"),
     ],
 )
 def test_find_size(name: str, size: str) -> None:
@@ -317,6 +322,8 @@ def test_find_size(name: str, size: str) -> None:
         "Oeufs gros 12",
         "Boisson 2 x 6 x 355 ml",  # refused rather than 6 x 355 ml
         "Pain kg",  # a unit without a number is not a size in a name
+        "Beurre d'arachide 1 kg 500 g",  # two sizes: ambiguous (review m3 S7)
+        "Fromage 500 g au kg",
         "",
     ],
 )

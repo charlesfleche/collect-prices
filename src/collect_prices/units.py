@@ -88,7 +88,13 @@ _UNITS: dict[str, tuple[Dimension, Decimal]] = {
 
 _PARENTHESES = re.compile(r"\([^)]*\)")
 # "per kg", "/100 g", "le kg", "env. 1,2 kg": words that come before a size.
-_PREFIX = re.compile(r"^(?:(?:approx\.?|environ|env\.|about|per|par|pour|le|la)\s+|l'\s*|[/~]\s*)")
+_PREFIX = re.compile(
+    r"^(?:(?:approx\.?|environ|env\.|about|per|par|pour|au|le|la)\s+|l'\s*|[/~]\s*)"
+)
+# A size with a number in a product name, to see a name with two sizes.
+_SIZE_IN_NAME = re.compile(r"(?<![\w.,])\d+(?:[.,]\d+)?\s*(?:kg|mg|g|ml|cl|l|lb|lbs|oz)\b")
+# A product sold by weight: "Bananes (au kg)", "Boeuf haché /kg", "Pommes la lb".
+_SALE_UNIT = re.compile(r"(?:^|\s|\()(?:au|le|la|par|per|/)\s*(kg|lb)\)?\s*$")
 _SIZE = re.compile(
     r"""
     ^(?:(?P<pieces>\d+)\s*x\s*)?      # "12 x " of a multipack
@@ -171,14 +177,27 @@ def find_size(name: str) -> tuple[str, Quantity] | None:
     Many sites put the size only in the name. The longest tail of up to 4 words that
     ``parse_size`` fully understands, that has a digit, and that does not follow a
     number or an "x", wins; a size in parentheses
-    at the end counts too ("Tomates en dés (796 ml)"). Return None when there is none:
-    the caller records the price without a size, never a guessed one.
+    at the end counts too ("Tomates en dés (796 ml)"). A product sold by weight
+    ("Bananes (au kg)", "Boeuf haché /kg") has a size of 1 kg or 1 lb: its price is
+    per kg or per lb. Return None when there is no size, or when the name has two
+    ("1 kg 500 g"): the caller records the price without a size, never a guessed one.
+
+    >>> find_size("Bananes biologiques (au kg)")
+    ('au kg', Quantity(amount=Decimal('1000'), dimension=<Dimension.MASS: 'mass'>, pieces=1))
+    >>> find_size("Beurre d'arachide 1 kg 500 g") is None
+    True
     """
     text = normalize_text(name)
+    if sale_unit := _SALE_UNIT.search(text):
+        if _SIZE_IN_NAME.search(text):
+            return None  # "500 g /kg": a size and a sale unit
+        return sale_unit[0].strip(" ()"), parse_size(sale_unit[1])
     candidates = []
     if match := re.search(r"\(([^()]*)\)\s*$", text):
         candidates.append(match[1].strip())
         text = text[: match.start()].strip()
+    if len(_SIZE_IN_NAME.findall(text)) > 1:
+        return None
     words = text.split()
     tails = []
     for count in range(min(4, len(words)), 0, -1):
