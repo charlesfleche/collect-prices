@@ -6,7 +6,6 @@ Exit codes: 0 success, 1 error (configuration, data, database), 2 usage error
 
 import argparse
 import logging
-import os
 import sqlite3
 import sys
 from collections.abc import Callable, Sequence
@@ -14,7 +13,7 @@ from pathlib import Path
 
 from collect_prices import db, operations
 from collect_prices.basket import BasketError, load_basket
-from collect_prices.config import Config, ConfigError, load_config
+from collect_prices.config import Config, ConfigError, load_config, require_file
 from collect_prices.http import NetworkError
 from collect_prices.probe import SITES, format_table
 from collect_prices.runs import AlreadyRunning
@@ -42,7 +41,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--config",
         type=Path,
-        help="configuration file (default: $COLLECT_PRICES_CONFIG, else ./config.toml)",
+        help="configuration file (default: $COLLECT_PRICES_CONFIG, else ./config.toml,"
+        " else /etc/collect-prices/config.toml)",
     )
     parser.add_argument("-v", "--verbose", action="store_true", help="log debug messages")
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
@@ -73,7 +73,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     probe_parser.add_argument(
         "sites", nargs="*", metavar="SITE",
-        help=f"sites to probe (default: all): {', '.join(s.key for s in SITES)}",
+        help=f"sites to probe (default: all except the enabled sources):"
+        f" {', '.join(s.key for s in SITES)}",
     )  # fmt: skip
     probe_parser.add_argument(
         "--force", action="store_true", help="probe a host probed less than 30 days ago"
@@ -159,18 +160,20 @@ def _load_basket(args: argparse.Namespace) -> int:
 
 
 def _collect(args: argparse.Namespace) -> int:
-    operations.collect(_config(args), operations.Environment(), dry_run=args.dry_run)
+    config = _config(args)
+    require_file(config, "collect")
+    operations.collect(config, operations.Environment(), dry_run=args.dry_run)
     return EXIT_OK
 
 
 def _probe(args: argparse.Namespace) -> int:
-    if os.environ.get("INVOCATION_ID"):
-        # systemd sets INVOCATION_ID in its services: probe must never run from a timer.
-        log.error("probe is for a person at a shell, not for a systemd service")
+    if not sys.stdin.isatty():
+        # A timer has no terminal; `systemd-run --pty` has one (politeness 13.5).
+        log.error("probe is for a person at a terminal, not for a timer or a script")
         return EXIT_ERROR
-    results = operations.run_probe(
-        _config(args), operations.Environment(), args.sites, force=args.force
-    )
+    config = _config(args)
+    require_file(config, "probe")
+    results = operations.run_probe(config, operations.Environment(), args.sites, force=args.force)
     print(format_table(results))
     return EXIT_OK
 

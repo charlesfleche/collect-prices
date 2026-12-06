@@ -42,7 +42,7 @@ Developer answer: Fixed. `_trip` now runs first and reads `Retry-After` itself, 
   3. `probe` with no site argument must skip the sites that are enabled sources in the configuration (today, `avril`). A person can still name one on purpose.
   4. Tests for 1 and 2.
 
-Developer answer:
+Developer answer: Fixed, all four points. (1) `collect` (with or without `--dry-run`) and `probe` refuse to run when the configuration comes from the built-in defaults (`config.require_file`, a `ConfigError` that points to politeness 5); `/etc/collect-prices/config.toml` is now last in the search order, and `Config.file` records where the configuration came from. The Ansible role installs that file in milestone 7. (2) `probe` checks `sys.stdin.isatty()` instead of `INVOCATION_ID`; `config.example.toml` documents the `systemd-run --pty` command, and the README of milestone 7 will too. (3) `probe` without arguments skips every site whose key is the key or the adapter of an enabled source, and logs `probe-skip`; naming the site still probes it. (4) Tests for each: no file means exit 1 and no state directory; no terminal means exit 1; `INVOCATION_ID` with a terminal runs; the system file is found; the default list skips avril.
 
 ## Should fix
 

@@ -52,3 +52,39 @@ def test_bad_config(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
 def test_planned_commands_are_stubs(command: str, capsys: pytest.CaptureFixture[str]) -> None:
     assert main([command]) == EXIT_NOT_IMPLEMENTED
     assert f"'{command}' is not implemented yet" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", [["collect"], ["collect", "--dry-run"], ["probe"]])
+def test_network_commands_need_a_config_file(
+    command: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Review of milestone 2 (politeness B2): a shell run must share the service database."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("COLLECT_PRICES_CONFIG", raising=False)
+    monkeypatch.setattr("collect_prices.config.SYSTEM_CONFIG", tmp_path / "none.toml")
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    assert main(command) == EXIT_ERROR
+    assert "configuration file of the service" in caplog.text
+    assert not (tmp_path / "state").exists()
+
+
+def test_probe_refuses_without_a_terminal(
+    config: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    assert main(["--config", str(config), "probe"]) == EXIT_ERROR
+    assert "terminal" in caplog.text
+
+
+def test_system_config_is_found(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from collect_prices.config import load_config
+
+    monkeypatch.chdir(tmp_path)
+    system = tmp_path / "etc.toml"
+    system.write_text('[paths]\nstate_dir = "/var/lib/collect-prices"\n')
+    config = load_config(None, environ={}, system=system)
+    assert config.file == system
+    assert config.state_dir == Path("/var/lib/collect-prices")

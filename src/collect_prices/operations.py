@@ -129,8 +129,21 @@ def _print_plan(
 def run_probe(
     config: Config, env: Environment, sites: Sequence[str] = (), *, force: bool = False
 ) -> list[probe.ProbeResult]:
-    """Probe the candidate sites (all, or the given keys) once each."""
-    chosen = [site for site in probe.SITES if not sites or site.key in sites]
+    """Probe the candidate sites once each: the given keys, or by default every site
+    that is not an enabled source (the service already reads those; politeness 13.5)."""
+    enabled = {
+        name
+        for source in config.sources.values()
+        if source.enabled
+        for name in (source.key, source.adapter)
+    }
+    if sites:
+        chosen = [site for site in probe.SITES if site.key in sites]
+    else:
+        chosen = [site for site in probe.SITES if site.key not in enabled]
+        for site in probe.SITES:
+            if site.key in enabled:
+                log.info("probe-skip site=%s reason=enabled-source (name it to probe it)", site.key)
     unknown = set(sites) - {site.key for site in probe.SITES}
     if unknown:
         raise ValueError(f"unknown site: {', '.join(sorted(unknown))}")

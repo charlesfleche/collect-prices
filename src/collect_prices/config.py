@@ -1,8 +1,10 @@
 """Configuration: a TOML file, documented in ``config.example.toml``.
 
 The file is found in this order: the ``--config`` option, the ``COLLECT_PRICES_CONFIG``
-environment variable, then ``config.toml`` in the current directory. Without any of
-them, the defaults apply, which suits a development checkout.
+environment variable, ``config.toml`` in the current directory, then
+``/etc/collect-prices/config.toml`` (the server). Without any of them, the defaults
+apply, which suits a development checkout. The commands that send requests refuse the
+defaults: they must share the database of the service (docs/politeness.md section 5).
 
 Unknown keys are errors: a typing mistake must not silently fall back to a default.
 Network values outside the hard limits of ``docs/politeness.md`` (section 2) are
@@ -13,7 +15,7 @@ import os
 import re
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from importlib import resources
 from pathlib import Path
 from types import MappingProxyType
@@ -21,6 +23,7 @@ from typing import Any
 
 CONFIG_ENV = "COLLECT_PRICES_CONFIG"
 DEFAULT_CONFIG = Path("config.toml")
+SYSTEM_CONFIG = Path("/etc/collect-prices/config.toml")
 # systemd sets it from StateDirectory=collect-prices: /var/lib/collect-prices.
 STATE_DIRECTORY_ENV = "STATE_DIRECTORY"
 DEFAULT_STATE_DIR = Path("state")
@@ -129,25 +132,50 @@ class Config:
     # node_exporter textfile; None means no metrics file.
     metrics_textfile: Path | None = None
     sources: Mapping[str, SourceConfig] = field(default_factory=lambda: MappingProxyType({}))
+    # The file the configuration came from; None for the built-in defaults.
+    file: Path | None = None
 
     @property
     def raw_dir(self) -> Path:
         return self.state_dir / "raw"
 
 
-def find_config_file(option: Path | None, environ: Mapping[str, str]) -> Path | None:
+def require_file(config: Config, command: str) -> None:
+    """Refuse the built-in defaults for a command that sends requests (politeness 5).
+
+    A second database would be a second, blind collector on the same IP address: it
+    would not see the breakers, the delays or the budgets of the service.
+    """
+    if config.file is None:
+        raise ConfigError(
+            f"{command} sends requests, so it needs the configuration file of the service"
+            f" ({SYSTEM_CONFIG}, --config or ${CONFIG_ENV}), to share its database"
+            " (docs/politeness.md section 5)"
+        )
+
+
+def find_config_file(
+    option: Path | None, environ: Mapping[str, str], system: Path | None = None
+) -> Path | None:
     """Return the configuration file to read, or None to use the defaults."""
     if option is not None:
         return option
     if value := environ.get(CONFIG_ENV):
         return Path(value)
-    return DEFAULT_CONFIG if DEFAULT_CONFIG.is_file() else None
+    for candidate in (DEFAULT_CONFIG, system or SYSTEM_CONFIG):
+        if candidate.is_file():
+            return candidate
+    return None
 
 
-def load_config(path: Path | None = None, environ: Mapping[str, str] | None = None) -> Config:
+def load_config(
+    path: Path | None = None,
+    environ: Mapping[str, str] | None = None,
+    system: Path | None = None,
+) -> Config:
     """Read and check the configuration. ``path=None`` searches as the module says."""
     environ = os.environ if environ is None else environ
-    path = find_config_file(path, environ)
+    path = find_config_file(path, environ, system)
     if path is None:
         return parse_config({}, base_dir=Path.cwd(), environ=environ)
     try:
@@ -158,9 +186,10 @@ def load_config(path: Path | None = None, environ: Mapping[str, str] | None = No
     except tomllib.TOMLDecodeError as error:
         raise ConfigError(f"{path}: invalid TOML: {error}") from error
     try:
-        return parse_config(data, base_dir=path.resolve().parent, environ=environ)
+        config = parse_config(data, base_dir=path.resolve().parent, environ=environ)
     except ConfigError as error:
         raise ConfigError(f"{path}: {error}") from error
+    return replace(config, file=path)
 
 
 def parse_config(

@@ -84,17 +84,25 @@ def test_probe_all_sites(config: Config, env: operations.Environment, web: FakeW
     assert results["iga"].page_status == 200
     assert results["walmart"].robots_result == "disallow"
     assert results["walmart"].page_status is None
-    assert results["avril"].page_status == 200
-    assert not results["avril"].challenge
+    assert "avril" not in results  # an enabled source: the service reads it already
     # One request per host and robots.txt, never a retry.
-    assert len(web.requests) == 10
-    assert len(set(web.urls())) == 10
+    assert len(web.requests) == 8
+    assert len(set(web.urls())) == 8
     gaps = [(b - a).total_seconds() for a, b in zip(web.times, web.times[1:], strict=False)]
     assert min(gaps) >= probe.MIN_GAP_SECONDS
-    assert len(query(config, "SELECT * FROM probes")) == 7
+    assert len(query(config, "SELECT * FROM probes")) == 6
     table = probe.format_table(list(results.values()))
     assert "challenge" in table.splitlines()[0]
     assert (config.metrics_textfile or Path()).is_file()
+
+
+def test_probe_names_an_enabled_source_on_purpose(
+    config: Config, env: operations.Environment, web: FakeWeb
+) -> None:
+    setup_sites(web)
+    (result,) = operations.run_probe(config, env, ["avril"])
+    assert result.page_status == 200
+    assert not result.challenge
 
 
 def test_probe_refuses_a_recent_host_and_a_blocked_site(
@@ -131,9 +139,18 @@ def test_probe_unknown_site(config: Config, env: operations.Environment) -> None
         operations.run_probe(config, env, ["lidl"])
 
 
-def test_probe_command_refuses_systemd(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_probe_command_runs_under_systemd_run_pty(monkeypatch: pytest.MonkeyPatch) -> None:
+    """INVOCATION_ID no longer blocks probe: `systemd-run --pty` sets it and has a terminal.
+    Without a configuration file, the command still stops before any request."""
     monkeypatch.setenv("INVOCATION_ID", "abc")
-    assert cli.main(["probe"]) == cli.EXIT_ERROR
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    calls = []
+    monkeypatch.setattr(operations, "run_probe", lambda *a, **k: calls.append(a) or [])
+    monkeypatch.setattr(
+        cli, "load_config", lambda _path: Config(Path("s"), Path("d"), Path("b"), file=Path("c"))
+    )
+    assert cli.main(["probe"]) == cli.EXIT_OK
+    assert len(calls) == 1
 
 
 # -------------------------------------------------------------------- collect
