@@ -114,9 +114,12 @@ Sometimes the cached copy is older than 24 hours and the new fetch gets an "unre
 
 ## 5. Rate limits
 
-- One process at a time. The collector must take an exclusive lock (`flock` on a file in the state directory) at start. If the lock is taken, the new run logs a message and exits with success. systemd never starts a second copy of a running service. But a person can start a manual run from the shell.
+- One database. All commands that send requests (`collect`, `probe`) must use the same database as the service. The delays, budgets, breakers and incidents live in it. A second database means a second, blind collector on the same IP address. So these commands must refuse to run without an explicit configuration file: the built-in defaults are for development and tests only. On the server, the configuration is `/etc/collect-prices/config.toml`. A person runs a manual command in the service's environment, for example `sudo systemd-run --pty --wait -p DynamicUser=yes -p StateDirectory=collect-prices collect-prices probe`.
+- One process at a time. The collector must take an exclusive lock (`flock` on a file in the state directory) at start. If the lock is taken, the new run logs a message and exits with success. systemd never starts a second copy of a running service. But a person can start a manual run from the shell. Every command that writes network state (`collect`, `probe`, `source reset`) takes the lock.
 - One connection at a time per host and in total (section 2). No thread pool, no `asyncio.gather` over requests.
 - Before each request, the `http` module waits until `last_request_end + delay` where `delay = max(min_delay, crawl_delay) + uniform(0, jitter)`. The random value is new for each request.
+- Inside one run, the `http` module measures the delay with the monotonic clock, from the end of the last request to the host. A change of the wall clock (an NTP step) must not shorten a delay. The stored wall time is used only for the first request to a host in a run.
+- Clock skew. Sometimes the stored `last_request_end` or `not_before` of a host is more than 1 day after the current time. Then the clock was wrong in an earlier run, or it is wrong now. The `http` module must not sleep until that time. It logs an `ERROR` "clock skew", stops the host for this run, and records an incident.
 - Before each request, the `http` module checks the run, day and week budgets for the host. If a budget is used up, the `http` module raises a "budget exhausted" error. The scheduler stops work for that host in this run. It does not wait for the next day inside the run.
 - Day and week limits use the `America/Montreal` time zone and ISO weeks (Monday to Sunday).
 - The request log in the database (section 11) is the source of truth for budgets. A counter in memory is not enough, because a run can stop at any moment.
@@ -179,7 +182,7 @@ A task in state `failed` (after the retries of section 8) goes back to `pending`
 
 ### 6.3 Manual runs
 
-A manual run (`collect-prices collect`, the same command as the timer) must use the same scheduler, the same quota and the same budgets. There must be no "collect everything now" option. A `--dry-run` option must print the plan (tasks, quotas, earliest request times) and send no request.
+A manual run uses `collect-prices collect`, the same command as the timer. It must use the same database (section 5), scheduler, quota and budgets. There must be no "collect everything now" option. A `--dry-run` option must print the plan (tasks, quotas, earliest request times) and send no request.
 
 ## 7. No evasion
 
@@ -204,15 +207,18 @@ These rules have no exception. A change to them needs a decision of the owner, w
 | Connect timeout, read timeout, connection reset, DNS failure | Yes, up to 2 retries | Exponential backoff (8.2). |
 | 502, 503, 504 without a challenge signature | Yes, up to 2 retries | Honor `Retry-After` (8.3), else backoff. |
 | 408 | Yes, 1 retry | Backoff. |
-| 500 and other 5xx | No | Task `failed`. It goes back to `pending` once (section 6.2). |
+| 500 and other 5xx | No | Task `failed`. It goes back to `pending` once (section 6.2). Counts in the failure streak below. |
 | 304 | No | Success (section 10). |
 | 404, 410 | No | Task `gone`. After two weeks in a row, record an incident so a person fixes the match. |
 | 401, 403, 407, 418, 429, 451 | Never | Trip the breaker (section 9). |
 | Any response with a challenge or CAPTCHA signature | Never | Trip the breaker. |
 | Disallowed by robots.txt | Never | Error before sending. Record an incident. |
 | Body larger than the maximum | No | Stop reading, close the connection, task `failed`. |
+| Other 4xx (400, 405, 406 and others) | No | Task `failed`. Counts in the failure streak below. |
 
-After 3 transient failures in a row on one host, the `http` module stops that host for the rest of the run. This is not a breaker trip. The next run tries again.
+Failure streak. The `http` module counts the failed requests in a row on each host. A failed request is a request without a usable answer. Examples: a network error, a timeout, any 5xx, a body too large, a body that does not decode. A 4xx that does not trip the breaker is also a failure, except 404 and 410. Each retry counts. After 3 failed requests in a row, the `http` module stops that host for the rest of the run. Any 2xx, 304, 404 or 410 answer resets the count to 0. This is not a breaker trip. The next run tries again.
+
+Why: a host that answers 500 to every page is broken. More requests only add load to it. Without this rule, the collector sends its whole run budget to that host.
 
 ### 8.2 Backoff
 
@@ -220,16 +226,18 @@ Wait `uniform(0, min(900, 60 * 2 ** attempt))` seconds before retry number `atte
 
 ### 8.3 Retry-After
 
-- The `http` module must read `Retry-After` in both forms (seconds and HTTP date).
+- The `http` module must read `Retry-After` in both forms (seconds and HTTP date). It must clamp the value to at most 30 days. A value that it cannot read, or a negative value, counts as "more than 15 minutes". A bad header must never cause an error that stops the other rules.
 - If the value is 15 minutes or less, wait that long (plus jitter), then retry if retries are left.
 - If the value is more than 15 minutes, stop the host for this run and store `not_before` for the host in the database. No run sends a request to that host before `not_before`.
-- A `Retry-After` on a 429 or a 403 still trips the breaker. The `not_before` value is kept as well.
+- A `Retry-After` on a 429 or a 403 still trips the breaker. The `not_before` value is kept as well. The trip comes first: the `http` module records the trip before it reads `Retry-After`.
 
 ## 9. Circuit breaker
 
 ### 9.1 What trips it
 
-The breaker works per source. It trips on the first of these events:
+The breaker works per source and per host. A trip opens the breaker of the source. It also blocks the host that answered, for all sources, because the site blocks the IP address, not our source name. The host block lasts as long as the source breaker (9.3). `source reset` clears the source breaker and the blocks of the hosts of that source.
+
+It trips on the first of these events:
 
 - Status 401, 403, 407, 418, 429 or 451, on any URL of the source, robots.txt included.
 - A challenge page, with any status (also 200 and 503). See 9.2.
@@ -247,13 +255,17 @@ The `http` module must check the status, the headers and the first 64 KiB of eac
 | DataDome | `x-datadome`, `x-dd-b`, or `set-cookie: datadome=` together with status 403 | `captcha-delivery.com`, `geo.captcha-delivery.com` |
 | PerimeterX / HUMAN | `set-cookie: _px` together with status 403 | `px-captcha`, `Press & Hold` |
 | Imperva / Incapsula | `x-iinfo` together with status 403 | `_Incapsula_Resource`, `Incapsula incident ID` |
-| Generic CAPTCHA | | `g-recaptcha`, `hcaptcha.com`, `cf-turnstile`, a `<title>` that contains `captcha`, `robot` or `blocked` |
+| Generic CAPTCHA | | Non-2xx only: `g-recaptcha`, `hcaptcha.com`, `cf-turnstile`. Any status: a `<title>` that contains `captcha`, `are you a robot`, `access blocked` or `you have been blocked` |
 
 Do not trip on `server: cloudflare` or a `__cf_bm` cookie alone. Avril uses Cloudflare and answers normal pages through it.
 
+Widgets. A normal page can contain a CAPTCHA widget in a form (newsletter, contact): Google reCAPTCHA, hCaptcha, or Cloudflare Turnstile from `challenges.cloudflare.com`. So on a 2xx answer, the widget needles (`g-recaptcha`, `hcaptcha.com`, `cf-turnstile`, `challenges.cloudflare.com`) must not trip the breaker. On a 2xx answer, only the challenge page needles count: `Just a moment...`, `/cdn-cgi/challenge-platform/`, `cf-chl-`, `cf-mitigated`, the Akamai, DataDome, PerimeterX and Imperva needles. If a widget really replaces the content of a 2xx page, the "3 unparsable pages" rule catches it. A bare word such as `robot` or `blocked` in a title must not trip the breaker: it can be a product name.
+
+The test fixtures must include a real page of each enabled source, not only a hand-written one.
+
 ### 9.3 What happens when it trips
 
-1. The `http` module raises a `Blocked` error at once. The current run sends no more request to any host of that source. This includes robots.txt.
+1. The `http` module raises a `Blocked` error at once. The current run sends no more request to any host of that source, and no request from any source to the host that answered. This includes robots.txt.
 2. The breaker stays open until the end of the current ISO week. All pending tasks of the source become `skipped`.
 3. The collector records an incident in the database: time, source, host, URL, status, the matched signature, the response headers, and the path of the saved raw body (section 10.3).
 4. The collector logs the trip at level `ERROR` and sets the metric of section 11.3.
@@ -299,7 +311,7 @@ The logs must never contain a credential, a cookie value or a full response body
 ### 11.2 Database
 
 - `runs`: start, end, exit status, and the summary.
-- `http_requests`: one row per request: run, time, host, URL, status or error kind, bytes, duration, attempt, sleep before. The budgets read this table. The collector can delete rows older than 1 year.
+- `http_requests`: one row per request: run, time, host, URL, status or error kind, bytes, duration, attempt, sleep before. The budgets read this table. The `http` module writes the row, and the host's last request time, before the request goes out, and completes them after the answer. So a crash or a power loss can over-count by one request, never under-count. The command line installs a `SIGTERM` handler, so that a stop by systemd runs the normal end-of-run steps. The collector can delete rows older than 1 year.
 - `host_state`: per host: robots.txt cache, last request end time, `not_before`, `Crawl-delay` in use.
 - `source_state`: per source: breaker state (closed, open, disabled), reason, opened at, weeks in a row with a trip.
 - `incidents`: time, source, host, URL, status, signature, raw file path, acknowledged (yes or no).
@@ -390,7 +402,9 @@ Costco and Adonis are not disabled for a rule reason, but they have no useful on
 
 The `probe` command sends a test request to a candidate site from the server. It is the only way to test a disabled source.
 
-- A person runs it by hand. It must never run from the timer.
+- A person runs it by hand, at a terminal. It must never run from the timer. The check is "standard input is a terminal", not the absence of systemd variables, so that `systemd-run --pty` works (section 5).
+- It uses the service database (section 5). It obeys the breakers, the host blocks, the delays and the budgets in it.
+- Without a site argument, it probes only the candidate sites that are not enabled sources. A person can still name an enabled source on purpose.
 - It fetches robots.txt first. If robots.txt allows it, it then fetches at most one page per host. No retry.
 - At least 10 s between two hosts, with the same User-Agent.
 - It stops at the first block signature for a host and records it.
@@ -404,11 +418,13 @@ The good-citizen agent applies this list to each commit that changes one of thes
 - [ ] The client uses `trust_env=False`, TLS checks on, at most 5 redirects, and the timeouts of section 2.
 - [ ] Every request carries the honest User-Agent and `From`. No browser-like header. The contact check is in place.
 - [ ] robots.txt is checked for every URL and every redirect target, with an RFC 9309 parser that supports wildcards. The 4xx and 5xx behavior follows section 4.3.
-- [ ] One connection at a time. The minimum delay, jitter and `Crawl-delay` apply, also across runs.
+- [ ] One connection at a time. The minimum delay, jitter and `Crawl-delay` apply, also across runs. Delays inside a run use the monotonic clock. Clock skew stops the host instead of a long sleep.
+- [ ] Network commands refuse to run without an explicit configuration file, and use the service database.
 - [ ] Run, day and week budgets are read from the database and count robots.txt, redirects and retries.
 - [ ] Hard limits refuse unsafe configuration values.
-- [ ] Retries only on the transient cases of 8.1. Backoff and `Retry-After` as in 8.2 and 8.3. No retry on 403 or 429.
-- [ ] The breaker trips on the statuses and signatures of section 9. It stops the source for the week and records an incident. It does not trip on a normal Cloudflare page.
+- [ ] Retries only on the transient cases of 8.1. Backoff and `Retry-After` as in 8.2 and 8.3, with the 30-day clamp. No retry on 403 or 429. 3 failed requests in a row stop the host.
+- [ ] A crash or `SIGTERM` never loses a sent request: the request row exists before the request goes out, and a `SIGTERM` handler lets the `finally` blocks run.
+- [ ] The breaker trips on the statuses and signatures of section 9. It stops the source and blocks the host for the week, and records an incident. It does not trip on a normal Cloudflare page or on a CAPTCHA widget in a 2xx page.
 - [ ] The scheduler uses the quota formula of 6.2, random task order, and safe recovery of `running` tasks. No "collect all now" path.
 - [ ] Conditional requests, compression, one request per product, no page resources, no search where robots.txt forbids it.
 - [ ] Raw files are bounded by age and size.
