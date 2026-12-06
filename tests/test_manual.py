@@ -65,7 +65,7 @@ def test_import_a_french_file(config: Config, tmp_path: Path) -> None:
     assert milk["observed_at"] == "2026-12-05T17:00:00Z"  # noon in Montreal
     assert milk["shelf_price_cents"] == 649
     assert (milk["size_amount"], milk["normalized_price_cents"]) == ("4000", 162)
-    assert milk["source_product_id"] == "milk_2pct:lait 2 % natrel 4 l"
+    assert milk["source_product_id"] == "milk_2pct:lait 2 % natrel 4l"
     assert tofu["observed_at"] == "2026-12-05T22:30:00Z"
     assert (tofu["regular_price_cents"], tofu["on_sale"]) == (399, 1)
     assert (tofu["multibuy_count"], tofu["multibuy_total_cents"]) == (2, 600)
@@ -78,6 +78,48 @@ def test_import_a_french_file(config: Config, tmp_path: Path) -> None:
     # Again: nothing new.
     again = manual.import_file(config, path, NOW)
     assert (again.imported, again.already_known) == (0, 2)
+
+
+def test_a_corrected_price_is_refused_without_replace(config: Config, tmp_path: Path) -> None:
+    """Review m3 S6: a correction must not pass as "already known"."""
+    row = "adonis_verdun;2026-12-05;milk_2pct;Lait 2 % Natrel 4 L;{};;;;;\n"
+    manual.import_file(config, write(tmp_path, HEADER + row.format("6,49 $")), NOW)
+    fixed = write(tmp_path, HEADER + row.format("6,99 $"))
+    with pytest.raises(
+        manual.ManualImportError, match=r"--replace(?s:.*)line 2: milk_2pct .* natrel 4l at 6.49 \$"
+    ):
+        manual.import_file(config, fixed, NOW)
+    result = manual.import_file(config, fixed, NOW, replace=True)
+    assert (result.imported, result.replaced) == (1, 1)
+    conn = connect(config)
+    prices = [r[0] for r in conn.execute("SELECT shelf_price_cents FROM observations")]
+    assert prices == [699]
+
+
+def test_another_spelling_of_the_product_is_one_product_or_a_conflict(
+    config: Config, tmp_path: Path
+) -> None:
+    row = "adonis_verdun;2026-12-05;milk_2pct;{};6,49 $;;;;;\n"
+    manual.import_file(config, write(tmp_path, HEADER + row.format("Lait 2 % Natrel 4 L")), NOW)
+    again = manual.import_file(
+        config, write(tmp_path, HEADER + row.format("lait 2 %  natrel 4L")), NOW
+    )
+    assert again.already_known == 1
+    with pytest.raises(manual.ManualImportError, match="already recorded"):
+        manual.import_file(config, write(tmp_path, HEADER + row.format("natrel 4L")), NOW)
+    conn = connect(config)
+    assert conn.execute("SELECT count(*) FROM products").fetchone()[0] == 1
+
+
+def test_two_products_of_one_item_at_one_visit(config: Config, tmp_path: Path) -> None:
+    path = write(
+        tmp_path,
+        HEADER
+        + "adonis_verdun;2026-12-05;milk_2pct;Natrel 4 L;6,49 $;;;;;\n"
+        + "adonis_verdun;2026-12-05;milk_2pct;Québon 2 L;3,49 $;;;;;\n",
+    )
+    assert manual.import_file(config, path, NOW).imported == 2
+    assert manual.import_file(config, path, NOW).already_known == 2
 
 
 def test_comma_separated_file(config: Config, tmp_path: Path) -> None:

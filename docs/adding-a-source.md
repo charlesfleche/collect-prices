@@ -28,7 +28,11 @@ Then, for each visit:
 2. Fill the price of each item that you find in the store. Leave the other rows empty. "2,99 $" is a valid price.
 3. Run `collect-prices import-manual visit.csv`.
 
+For a price per pound, write the price in the `price` column and `lb` in the `size` column. For example, bananas at 0,79 $/lb are `0,79 $` and `lb`. The same works with `kg` and `100 g`.
+
 If one row is wrong, the command imports nothing and lists the bad rows. Correct them and run the command again. A second import of the same file adds nothing.
+
+If you correct a price or a product after an import, the next import refuses the file and names the changed lines. Run `collect-prices import-manual --replace visit.csv` to replace the readings of those items at that visit.
 
 ## 2. A store whose site an adapter already reads
 

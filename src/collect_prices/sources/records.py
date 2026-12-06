@@ -50,7 +50,7 @@ def ensure_source(conn: sqlite3.Connection, source: SourceConfig) -> int:
     ).fetchone()[0]
 
 
-def _size_columns(size: Quantity | None) -> tuple[str | None, str | None, int | None]:
+def size_columns(size: Quantity | None) -> tuple[str | None, str | None, int | None]:
     if size is None:
         return None, None, None
     return decimal_text(size.amount), size.base_unit, size.pieces
@@ -61,7 +61,7 @@ def upsert_product(
 ) -> int:
     """Insert a product, or update its description; return its id."""
     stamp = db.format_timestamp(now)
-    amount, unit, pieces = _size_columns(info.size)
+    amount, unit, pieces = size_columns(info.size)
     return conn.execute(
         """INSERT INTO products (source_id, source_product_id, name, brand, size_text,
              size_amount, size_unit, size_pieces, url, first_seen_at, last_seen_at)
@@ -81,7 +81,7 @@ def upsert_product(
 
 def update_product(conn: sqlite3.Connection, product_id: int, info: ProductInfo, now: datetime):
     """Refresh the description of a known product from a page that was just read."""
-    amount, unit, pieces = _size_columns(info.size)
+    amount, unit, pieces = size_columns(info.size)
     conn.execute(
         """UPDATE products SET name = ?, brand = coalesce(?, brand), size_text = ?,
              size_amount = ?, size_unit = ?, size_pieces = ?, last_seen_at = ?
@@ -130,7 +130,7 @@ def record_observation(
 ) -> int | None:
     """Insert an observation; return its id, or None if this product already has a
     reading at this time (a manual file imported twice)."""
-    amount, unit, pieces = _size_columns(size)
+    amount, unit, pieces = size_columns(size)
     normalized, norm_unit = normalized_cents(
         reading.shelf_price, size, normalization_unit(conn, product_id)
     )

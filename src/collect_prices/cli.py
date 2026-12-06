@@ -86,6 +86,11 @@ def build_parser() -> argparse.ArgumentParser:
         "import-manual", help="import shelf prices that a person entered in a CSV file"
     )
     manual_import.add_argument("file", type=Path, help="CSV file (see manual-template)")
+    manual_import.add_argument(
+        "--replace",
+        action="store_true",
+        help="replace the readings already recorded for the visits and items of the file",
+    )
     manual_import.set_defaults(handler=_import_manual)
 
     template = commands.add_parser(
@@ -223,13 +228,15 @@ def _probe(args: argparse.Namespace) -> int:
 
 def _import_manual(args: argparse.Namespace) -> int:
     config = _config(args)
-    result = manual.import_file(config, args.file, SystemClock().now())
+    result = manual.import_file(config, args.file, SystemClock().now(), replace=args.replace)
     log.info(
-        "%s: run %d, %d observations imported, %d already known, %d rows without a price",
+        "%s: run %d, %d observations imported, %d already known, %d replaced,"
+        " %d rows without a price",
         args.file,
         result.run_id,
         result.imported,
         result.already_known,
+        result.replaced,
         result.skipped_empty,
     )
     return EXIT_OK

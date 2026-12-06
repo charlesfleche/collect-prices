@@ -19,7 +19,14 @@ Columns (the order does not matter; ``item_name`` only helps the person):
 
 French spreadsheets are welcome: a semicolon separator, a comma as decimal mark, a
 UTF-8 BOM. The whole file is checked first: one bad row and nothing is imported.
-Importing a file again adds nothing (one reading per product and time).
+
+A price per pound: write the price in ``price`` and ``lb`` in ``size``
+("0,79 $" and "lb" for bananas at 0,79 $/lb). The same works with ``kg`` and ``100 g``.
+
+The readings of one item at one visit (store, item, date and time) form a group.
+Importing a file again adds nothing. If a group of the file differs from the
+group already recorded (another price, another product), the import refuses the
+file and names the lines. ``--replace`` replaces those groups with the file.
 """
 
 import csv
@@ -36,7 +43,14 @@ from collect_prices import db, runs
 from collect_prices.config import Config, SourceConfig
 from collect_prices.errors import CollectPricesError
 from collect_prices.http.clock import MONTREAL, local
-from collect_prices.money import Multibuy, PriceParseError, parse_multibuy, parse_price
+from collect_prices.money import (
+    Multibuy,
+    PriceParseError,
+    from_cents,
+    parse_multibuy,
+    parse_price,
+    to_cents,
+)
 from collect_prices.sources import records
 from collect_prices.textnorm import normalize_text
 from collect_prices.units import Quantity, UnitParseError, find_size, parse_size
@@ -75,6 +89,7 @@ class ImportResult:
     imported: int
     already_known: int
     skipped_empty: int
+    replaced: int = 0
 
 
 def manual_sources(config: Config) -> dict[str, SourceConfig]:
@@ -157,7 +172,7 @@ def _entry(
     size = parse_size(size_text) if size_text else None
     if size is None and product and (found := find_size(product)) is not None:
         size_text, size = found
-    product_id = f"{item_id}:{normalize_text(product)}" if product else item_id
+    product_id = f"{item_id}:{product_key(product)}" if product else item_id
     reading = records.Reading(
         shelf_price=price,
         shelf_price_text=values["price"],
@@ -178,6 +193,18 @@ def _entry(
         size=size,
         reading=reading,
     )
+
+
+_NUMBER_UNIT = re.compile(r"(\d)\s+(?=(?:kg|g|mg|l|ml|cl|lb|lbs|oz|un|x)\b)")
+
+
+def product_key(product: str) -> str:
+    """The product text as an id: "Natrel 4 L" and "natrel  4L" are one product.
+
+    >>> product_key("Lait 2 % Natrel 4 L")
+    'lait 2 % natrel 4l'
+    """
+    return _NUMBER_UNIT.sub(r"\1", normalize_text(product))
 
 
 def _visit_time(text: str) -> datetime:
@@ -201,7 +228,9 @@ def active_items(conn: sqlite3.Connection) -> dict[str, str]:
     return {row[0]: row[1] for row in rows}
 
 
-def import_file(config: Config, path: Path, now: datetime) -> ImportResult:
+def import_file(
+    config: Config, path: Path, now: datetime, *, replace: bool = False
+) -> ImportResult:
     """Check the whole file, then record it in one run and one transaction."""
     text = path.read_text(encoding="utf-8-sig")
     sources = manual_sources(config)
@@ -210,15 +239,16 @@ def import_file(config: Config, path: Path, now: datetime) -> ImportResult:
         try:
             entries, empty = read_entries(text, sources, active_items(conn), now)
             run_id = runs.start_run(conn, "import-manual", now)
-            imported = known = 0
             try:
                 with db.transaction(conn):
-                    imported, known = _record(conn, run_id, sources, entries, path.name)
+                    imported, known, replaced = _record(
+                        conn, run_id, sources, entries, path.name, replace=replace
+                    )
             except BaseException:
                 runs.finish_run(conn, run_id, now, status="failed", error_text="import failed")
                 raise
             runs.finish_run(conn, run_id, now, status="ok", observations=imported)
-            return ImportResult(run_id, imported, known, empty)
+            return ImportResult(run_id, imported, known, empty, replaced)
         finally:
             conn.close()
 
@@ -229,12 +259,44 @@ def _record(
     sources: Mapping[str, SourceConfig],
     entries: list[Entry],
     file_name: str,
-) -> tuple[int, int]:
+    *,
+    replace: bool,
+) -> tuple[int, int, int]:
     source_ids = {
         key: records.ensure_source(conn, sources[key]) for key in {e.source for e in entries}
     }
-    imported = known = 0
+    groups: dict[tuple[str, str, datetime], list[Entry]] = {}
     for entry in entries:
+        groups.setdefault((entry.source, entry.item_id, entry.observed_at), []).append(entry)
+    to_record: list[Entry] = []
+    conflicts: list[str] = []
+    known = replaced = 0
+    for (source, item_id, moment), group in groups.items():
+        stored = _stored_group(conn, source_ids[source], item_id, moment)
+        new = sorted(_entry_key(entry) for entry in group)
+        if not stored:
+            to_record.extend(group)
+        elif sorted(stored.values()) == new:
+            known += len(group)
+        elif replace:
+            conn.executemany("DELETE FROM observations WHERE id = ?", [(i,) for i in stored])
+            replaced += len(stored)
+            to_record.extend(group)
+        else:
+            lines = ", ".join(str(entry.line) for entry in group)
+            was = "; ".join(
+                f"{key[0].partition(':')[2] or key[0]} at {from_cents(key[1])} $"
+                for key in sorted(stored.values())
+            )
+            conflicts.append(f"line {lines}: {item_id} at this visit is already recorded"
+                             f" as {was}")  # fmt: skip
+    if conflicts:
+        raise ManualImportError(
+            "nothing imported, the file changes readings already recorded"
+            " (use --replace to correct them):\n  " + "\n  ".join(conflicts)
+        )
+    imported = 0
+    for entry in to_record:
         info = records.ProductInfo(
             entry.product_id, entry.product, size_text=entry.size_text, size=entry.size
         )
@@ -256,10 +318,32 @@ def _record(
             size=entry.size,
         )
         if observation is None:
-            known += 1
-        else:
-            imported += 1
-    return imported, known
+            raise ManualImportError(f"line {entry.line}: the same product twice at one visit")
+        imported += 1
+    return imported, known, replaced
+
+
+def _entry_key(entry: Entry) -> tuple:
+    """What a person entered for one reading, in the form it is stored."""
+    reading = entry.reading
+    regular = None if reading.regular_price is None else to_cents(reading.regular_price)
+    return (entry.product_id, to_cents(reading.shelf_price), regular, int(reading.on_sale),
+            reading.multibuy_text, *records.size_columns(entry.size), reading.note)  # fmt: skip
+
+
+def _stored_group(
+    conn: sqlite3.Connection, source_id: int, item_id: str, moment: datetime
+) -> dict[int, tuple]:
+    """The readings already recorded for one item at one visit, by observation id."""
+    rows = conn.execute(
+        """SELECT o.id, p.source_product_id, o.shelf_price_cents, o.regular_price_cents,
+             o.on_sale, o.multibuy_text, o.size_amount, o.size_unit, o.size_pieces, o.note
+           FROM observations o JOIN products p ON p.id = o.product_id
+           JOIN item_matches m ON m.product_id = p.id AND m.item_id = ?
+           WHERE p.source_id = ? AND o.observed_at = ?""",
+        (item_id, source_id, db.format_timestamp(moment)),
+    ).fetchall()
+    return {row[0]: tuple(row[1:]) for row in rows}
 
 
 def write_template(conn: sqlite3.Connection, source: str, now: datetime, out: TextIO) -> int:
