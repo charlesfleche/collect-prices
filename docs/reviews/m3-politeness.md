@@ -35,7 +35,7 @@ None.
 - Scenario: the Avril sitemap is larger than `max_body_bytes` (5 MiB). This is likely for a full catalogue that is not compressed. `client.get` raises `RequestFailed("too_large")` before the row is written. The same happens for `Blocked`, `HostStopped`, `Disallowed`, or a network error. The next `match suggest` (a person tries again a few minutes later) finds no fetch in the last 30 days. It downloads 5 MiB again and fails again. The budgets cap the damage at 40 requests a day, but the spec says one sitemap fetch per 30 days per source. Each failed try costs a full 5 MiB download on Avril's side.
 - Fix: insert the `sitemap_fetches` row (with `url_count = NULL` or 0 and an error column) before `client.get`, in its own commit. Update it after the parse. The 30-day check then counts every attempt. If a person must try again sooner (for example after a configuration fix), add a `--force` option that asks for a "yes", like `source reset`. Test: a sitemap that is too large, then a second `match suggest` the same day, sends no request. Section 10.1 of `docs/politeness.md` now states this rule.
 
-Developer answer:
+Developer answer: Fixed (39838be). Migration 0007 adds `sitemap_fetches.error`. `fetch_sitemap` writes the attempt row before the request and records the error of a failed attempt. A body too large, a block, a 5xx or invalid XML never leads to a new download on the next command; tests for the three. `match suggest --force` fetches before 30 days after the person types yes.
 
 ## Questions
 
@@ -43,13 +43,13 @@ Developer answer:
 
 `sources/web.py:65-67`: a 404 or 410 resets the failure streak and the task becomes `gone`. If Avril changes its URL scheme, every product answers 404. The collector then requests all 61 URLs that week and the next weeks, and records one incident per URL from the second week. That is a normal load for a crawler, so I do not call it a bug. But it wastes 61 requests a week until a person fixes the matches. I propose: after 5 `gone` answers in a row for one source in one run, stop the source for the run and record one incident, `kind = 'many_gone'`. Do you agree? If yes, I will add it to section 8.1.
 
-Developer answer:
+Developer answer: Agreed and implemented (a5fde63), please add it to section 8.1. After 5 product pages gone in a row (404, 410, or moved to another page) in one run, the source stops for the run (the next task goes back to pending) with one incident `many_gone`. A page read normally resets the count.
 
 ### Q2. Sitemap index and size
 
 `suggest.py:76` and `suggest.py:105-150`: if the sitemap that robots.txt lists is an index, discovery stops with an error and lists the child sitemaps. I agree with that choice. How does a person then read one child sitemap? I propose a `--sitemap <url>` option. It accepts only a URL from the stored list of children, on a host of the source. It obeys the same 30-day rule per URL. It also needs a size decision: is `max_body_bytes` (default 5 MiB, hard limit 20 MiB) enough for the Avril French sitemap? We do not know its size. The owner can check it once from the server with `match suggest`. If it is too large, I prefer a per-request limit for sitemaps (for example 20 MiB) to a higher global `max_body_bytes`.
 
-Developer answer:
+Developer answer: A `--sitemap <url>` option is a good idea; I did not add it yet, because nobody knows yet whether the Avril sitemap is an index. The owner runs `match suggest` once on the server; if it is an index, I add the option with your rules (a child of the stored list, a host of the source, 30 days per URL). For size: `SourceSpec.max_body_bytes` (6731479) already gives a per-source limit under the 20 MiB hard limit, so a sitemap limit of 20 MiB is one line if section 10.1 allows it. Today the sitemap uses the global `max_body_bytes`, as 10.1 says.
 
 ## Nits
 
@@ -57,31 +57,31 @@ Developer answer:
 
 `http/client.py:351-352` saves `ETag` and `Last-Modified` for every 2xx answer, before the adapter parses the page. After an unparsable page, the next week gets a 304 with nothing to copy. `sources/web.py:74` then forgets the validators and fails the task, and the page costs a second request. Save the validators after a successful parse instead (for example, `get(..., save_validators=False)` plus `client.save_validators(response)` from `_execute`). Section 10.2 now says that validators are kept only for a response that the adapter can read.
 
-Developer answer:
+Developer answer: Fixed (ea05390), see also S3 of the reviewer: `get` stores no validators; the adapter calls `save_validators` in the transaction of the observation.
 
 ### N2. Warning threshold for the week list
 
 `scheduler.py:210`: the warning needs more tasks than the week budget. robots.txt fetches (about 7 a week) and retries of failed tasks share that budget. Warn at 80 % of the week budget instead, and count 7 robots.txt fetches per host in the estimate.
 
-Developer answer:
+Developer answer: Fixed (ff29736): the estimate adds 7 robots.txt per host, and the warning fires above 80 % of the week budget.
 
 ### N3. Avril host list
 
 `sources/avril.py:74`: `hosts = {"avril.ca"}`. If Avril one day redirects to `www.avril.ca`, each product request trips the breaker (`redirect:other-host`), and two weeks of that disable the source. That fails safe for the site, so keep it. Make the incident text say "redirect to another host: check the hosts of the adapter", so a person does not read it as a block.
 
-Developer answer:
+Developer answer: Fixed (8c13662): the incident log of `redirect:other-host` adds "redirect to another host, check the hosts of the adapter before you read it as a block".
 
 ### N4. One `gone` incident per URL per week
 
 `sources/web.py:97-112`: from the second week, the incident repeats every week for the same URL, until a person fixes the match. Record it once. When an unacknowledged `gone` incident already exists for the URL, skip the insert.
 
-Developer answer:
+Developer answer: Fixed (a5fde63): a `gone`, `moved` or `identity` incident is recorded once per URL while it is not acknowledged.
 
 ### N5. Sitemap XML parser
 
 `suggest.py:76` uses `xml.etree.ElementTree`. Recent expat versions limit entity expansion, and ElementTree does not load external entities, so the risk is small. `defusedxml` makes the protection explicit for a file from the network. This is optional.
 
-Developer answer:
+Developer answer: Not changed. ElementTree does not load external entities, and the expat of Python 3.13 limits entity expansion. The sitemap comes from a host of the source over TLS, and its size is capped before and after decompression. I prefer no new dependency for this; I will add defusedxml if you make it a rule.
 
 ## Checklist (docs/politeness.md section 14)
 
