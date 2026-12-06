@@ -55,7 +55,9 @@ def test_signature_names(fixture: str, expected: str) -> None:
     assert challenges.detect(*load(FIXTURES / "challenges" / f"{fixture}.http")) == expected
 
 
-@pytest.mark.parametrize("fixture", ["avril-cloudflare-normal", "cloudflare-404-normal"])
+@pytest.mark.parametrize(
+    "fixture", ["avril-cloudflare-normal", "cloudflare-404-normal", "avril-with-widgets"]
+)
 def test_normal_cloudflare_pages_are_not_challenges(fixture: str) -> None:
     assert challenges.detect(*load(FIXTURES / "pages" / f"{fixture}.http")) is None
 
@@ -93,3 +95,33 @@ def test_only_first_64_kib_of_text_bodies() -> None:
 )
 def test_detect_redirect(target: str, expected: str | None) -> None:
     assert challenges.detect_redirect(target) == expected
+
+
+@pytest.mark.parametrize(
+    "title", ["Robot culinaire", "Blocked chocolate bar", "Robots & blocs Lego"]
+)
+def test_product_titles_are_not_challenges(title: str) -> None:
+    """Politeness S3: bare words in a title are not a block."""
+    assert challenges.detect(200, httpx.Headers(), f"<title>{title}</title>".encode()) is None
+
+
+@pytest.mark.parametrize("status", [200, 204])
+@pytest.mark.parametrize(
+    "widget",
+    [
+        '<div class="g-recaptcha"></div>',
+        '<script src="https://js.hcaptcha.com/1/api.js"></script>',
+        '<div class="cf-turnstile"></div>',
+        '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script>',
+    ],
+)
+def test_widgets_on_2xx_are_not_challenges(widget: str, status: int) -> None:
+    assert challenges.detect(status, httpx.Headers(), widget.encode()) is None
+    assert challenges.detect(403, httpx.Headers(), widget.encode()) == "captcha:body"
+
+
+@pytest.mark.parametrize(
+    "needle", ["Just a moment...", "/cdn-cgi/challenge-platform/h/b", "cf-chl-opt"]
+)
+def test_challenge_pages_still_trip_on_200(needle: str) -> None:
+    assert challenges.detect(200, httpx.Headers(), needle.encode()) == "cloudflare:body"

@@ -4,7 +4,10 @@
 ignores case. Each signature has a test fixture in ``tests/fixtures/challenges/``.
 
 ``server: cloudflare`` or a ``__cf_bm`` cookie alone is not a challenge: Avril answers
-normal pages through Cloudflare.
+normal pages through Cloudflare. A CAPTCHA widget (reCAPTCHA, hCaptcha, Turnstile) in
+a newsletter or contact form of a 2xx page is not a challenge either: the widget
+needles count only with a non-2xx status. If a widget replaces the content of a 2xx
+page, the "3 unparsable pages" rule catches it (review of milestone 2, politeness S3).
 """
 
 import re
@@ -47,9 +50,19 @@ def _datadome_headers(status: int, headers: httpx.Headers, _body: str) -> bool:
     return status == 403 and has_header
 
 
+# Whole phrases: "Robot culinaire" is a product, "blocked" can be one too.
+_TITLE_PHRASES = re.compile(r"captcha|are you a robot|access blocked|you have been blocked")
+
+
 def _generic_title(_status: int, _headers: httpx.Headers, body: str) -> bool:
     match = _title.search(body)
-    return match is not None and re.search(r"captcha|robot|blocked", match[1]) is not None
+    return match is not None and _TITLE_PHRASES.search(match[1]) is not None
+
+
+def _widget(*needles: str) -> Callable[[int, httpx.Headers, str], bool]:
+    """A CAPTCHA widget: a block only when the status is not 2xx."""
+    in_body = _body(*needles)
+    return lambda status, headers, body: not 200 <= status < 300 and in_body(status, headers, body)
 
 
 SIGNATURES: tuple[Signature, ...] = (
@@ -64,7 +77,6 @@ SIGNATURES: tuple[Signature, ...] = (
             "Just a moment...",
             "/cdn-cgi/challenge-platform/",
             "cf-chl-",
-            "challenges.cloudflare.com",
             "Attention Required! | Cloudflare",
             "error code: 1005",
             "error code: 1006",
@@ -86,7 +98,10 @@ SIGNATURES: tuple[Signature, ...] = (
     Signature("perimeterx:body", _body("px-captcha", "Press & Hold", "Press &amp; Hold")),
     Signature("imperva:header", lambda s, h, _b: s == 403 and _x_iinfo(h)),
     Signature("imperva:body", _body("_Incapsula_Resource", "Incapsula incident ID")),
-    Signature("captcha:body", _body("g-recaptcha", "hcaptcha.com", "cf-turnstile")),
+    Signature(
+        "captcha:body",
+        _widget("g-recaptcha", "hcaptcha.com", "cf-turnstile", "challenges.cloudflare.com"),
+    ),
     Signature("captcha:title", _generic_title),
 )
 

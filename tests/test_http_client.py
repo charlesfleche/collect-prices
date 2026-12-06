@@ -570,9 +570,15 @@ def test_blocking_status_trips_the_breaker(env: Env, status: int) -> None:
 
 
 def test_challenge_with_200_trips_the_breaker(env: Env) -> None:
-    env.web.routes[PAGE] = html('<div class="g-recaptcha"></div>')
-    with env.client() as client, pytest.raises(Blocked, match="captcha:body"):
+    env.web.routes[PAGE] = html("<title>Just a moment...</title>")
+    with env.client() as client, pytest.raises(Blocked, match="cloudflare:body"):
         client.get(AVRIL, PAGE)
+
+
+def test_captcha_widget_in_a_normal_page_does_not_trip(env: Env) -> None:
+    env.web.routes[PAGE] = html('<footer><div class="g-recaptcha"></div></footer>')
+    with env.client() as client:
+        assert client.get(AVRIL, PAGE).status == 200
 
 
 def test_normal_cloudflare_page_does_not_trip(env: Env) -> None:

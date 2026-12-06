@@ -1,0 +1,12 @@
+200
+server: cloudflare
+set-cookie: __cf_bm=abc123; path=/; domain=.avril.ca; HttpOnly; Secure
+content-type: text/html; charset=UTF-8
+
+<html lang="fr"><head><title>Robot culinaire 12 tasses | Avril</title>
+<script src="https://www.google.com/recaptcha/api.js" async defer></script>
+<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+</head><body><h1>Robot culinaire 12 tasses</h1><span class="price">149,99 $</span>
+<footer><form class="newsletter"><div class="g-recaptcha" data-sitekey="x"></div>
+<div class="cf-turnstile" data-sitekey="y"></div><p>Produit bloqué? Écrivez-nous.</p>
+<script src="https://js.hcaptcha.com/1/api.js"></script></form></footer></body></html>

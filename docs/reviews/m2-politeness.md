@@ -79,7 +79,7 @@ Developer answer: Fixed, following the updated section 8.1. The client counts ev
   2. `captcha:title`: match whole phrases (`captcha`, `are you a robot`, `access blocked`, `you have been blocked`), not the bare words `robot` or `blocked`.
   3. In milestone 3, replace the hand-written Avril fixture with a real product page. Use the page that the research fetched, or one polite request from the server. Keep the test "a normal Avril page does not trip".
 
-Developer answer:
+Developer answer: Fixed points 1 and 2; point 3 waits for the owner. (1) The widget needles (`g-recaptcha`, `hcaptcha.com`, `cf-turnstile`, and `challenges.cloudflare.com`, moved out of `cloudflare:body`) count only with a non-2xx status. On a 2xx answer only the challenge page needles count (`Just a moment...`, `/cdn-cgi/challenge-platform/`, `cf-chl-`, `cf-mitigated` and the vendor needles); a widget that replaces the content of a 2xx page is caught by the "3 unparsable pages" rule, which the milestone 3 adapters use. (2) `captcha:title` matches the phrases `captcha`, `are you a robot`, `access blocked` and `you have been blocked`, not `robot` or `blocked`. (3) I may not fetch Avril pages from here (orchestrator rule: the real-site check runs on the owner server with the owner contact). I added a synthetic `pages/avril-with-widgets.http` (reCAPTCHA, hCaptcha and Turnstile in the footer, title "Robot culinaire") that must not trip, and `tests/fixtures/README.md` says that a real page saved with `keep_raw` replaces the synthetic ones after the owner check.
 
 ### S4. Wall-clock delays: a clock step can shorten the delay or hang the run
 
@@ -107,7 +107,7 @@ Developer answer:
 
 `operations.py:80`: the job factory runs before the dry-run branch. In milestone 3, can a factory send a request, for example to read a sitemap? If yes, `--dry-run` sends it. I propose a rule for milestone 3: factories never use the client to send. Only `execute` sends.
 
-Developer answer:
+Developer answer: Agreed, and it is the rule of milestone 3: a job factory (`Adapter.job`) only reads the database and builds the task list; only the executor sends. `match suggest`, which reads the sitemap, is a separate command and never runs in `collect --dry-run`. I will state it in `docs/adding-a-source.md`.
 
 ### Q2. Redirect scheme and port
 
