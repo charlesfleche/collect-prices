@@ -90,6 +90,16 @@ def parse_multibuy(text: str) -> Multibuy:
     return Multibuy(count, parse_price(match["price"]))
 
 
+def decimal_text(value: Decimal) -> str:
+    """The one text form of a Decimal in the database: "1360", "0.006", never "1.36E+3".
+
+    The schema checks this form, so equal values compare equal in SQL.
+    """
+    if not value.is_finite() or value < 0:
+        raise ValueError(f"not a non-negative finite decimal: {value}")
+    return format(value.normalize(), "f")
+
+
 def to_cents(amount: Decimal) -> int:
     """Round an amount to the nearest cent (half up, as shelf prices round) in cents."""
     return int(amount.quantize(CENT, rounding=ROUND_HALF_UP) * 100)

@@ -38,7 +38,10 @@ The code is a Python package, `collect_prices`, in a `src/` layout, with one com
 - `products`: a product of one source (source product id, name, brand, size text, parsed quantity and unit, URL).
 - `item_matches`: basket item to product, with a confidence and the person who accepted it.
 - `runs`: each collector run, with start, end, counts and errors.
-- `observations`: one price reading. It holds the shelf price, the regular price, a sale flag, and the unit price as the store shows it. It also holds the normalized price that the collector computes, the observation time, and the run.
+- `observations`: one price reading. It holds the shelf price, the regular price, a sale flag, and the unit price as the store shows it. It also holds the normalized price that the collector computes, the observation time, and the run. It also keeps the size of the product at the time of the reading, so a smaller package with the same product id (shrinkflation) shows in the reports. It keeps the raw texts of the shelf price and of the unit price, so a parser fix can read them again. A `not_modified` flag marks a reading that the collector copied after an HTTP 304 answer.
+  - Money is in integer cents, except the unit price as the store shows it. That value is an exact decimal string, because "0,6 ¢/g" has no exact value in cents.
+  - A multi-buy offer ("2/5,00 $") is not a shelf price. The collector stores the single-item price in `shelf_price_cents` and the offer in `multibuy_count`, `multibuy_total_cents` and `multibuy_text`. The reports choose which price to use, and they show the rule they apply. If a store shows only the offer, the adapter skips the product. It does not guess a single price.
+  - A product has at most one reading for each observation time, not one for each run. So one manual import can hold several shop visits.
 - `benchmark_prices`: StatCan product, geography, month, price.
 
 The database keeps every observation. Reports and exports compute from it, so a change in normalization rules does not need a new collection.

@@ -106,20 +106,52 @@ def test_observation_constraints(conn: sqlite3.Connection) -> None:
     run_id, product_id = _insert_observation_chain(conn)
     insert = (
         "INSERT INTO observations (run_id, product_id, observed_at, shelf_price_cents,"
-        " on_sale, unit_price_cents, unit_price_basis) VALUES (?, ?, ?, ?, ?, ?, ?)"
+        " on_sale, unit_price, unit_price_basis, size_amount, size_unit, size_pieces,"
+        " multibuy_count, multibuy_total_cents) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     )
-    conn.execute(insert, (run_id, product_id, NOW, 649, 0, 162, "L"))
+    later = "2026-12-06T14:00:00Z"
+    conn.execute(insert, (run_id, product_id, NOW, 649, 0, "1.6225", "L", "4000", "ml", 1, 2, 1100))
+    # Another reading of the same product in the same run, at another time (review Q1).
+    conn.execute(insert, (run_id, product_id, later, 599, 1, "0.006", "g", None, None, None,
+                          None, None))  # fmt: skip
+    with pytest.raises(sqlite3.IntegrityError):  # same product, same time
+        conn.execute(insert, (run_id, product_id, NOW, 1, 0, *[None] * 7))
+    # A valid row at a free time; each bad row breaks exactly one rule of it.
+    ok = (run_id, product_id, "2026-12-06T15:00:00Z", 649, 0, *[None] * 7)
     bad_rows = [
-        (run_id, product_id, NOW, 649, 0, None, None),  # second reading in the same run
-        (run_id, 99, NOW, 649, 0, None, None),  # unknown product
-        (run_id, product_id, "2026-12-06 13:00:00", 649, 0, None, None),  # timestamp format
-        (run_id, product_id, NOW, -1, 0, None, None),  # negative price
-        (run_id, product_id, NOW, "6.49", 0, None, None),  # STRICT: not an integer
-        (run_id, product_id, NOW, 649, 0, 162, None),  # unit price without basis
+        (run_id, 99, *ok[2:]),  # unknown product
+        (run_id, product_id, "2026-12-06 15:00:00", *ok[3:]),  # timestamp format
+        (*ok[:3], -1, *ok[4:]),  # negative price
+        (*ok[:3], "6.49", *ok[4:]),  # STRICT: not an integer
+        (*ok[:5], "1.62", None, *ok[7:]),  # unit price without basis
+        (*ok[:7], "500", "g", None, None, None),  # size without pieces
+        (*ok[:10], 1, 300),  # multi-buy of one item
+        (*ok[:10], 2, None),  # multi-buy without total
     ]
+    for text in ["1.6200", "01.5", "1.", "1,62", "1E+3", "-1", "1.2.3"]:
+        bad_rows.append((*ok[:5], text, "L", *ok[7:]))  # not a normalized decimal (N2)
+        bad_rows.append((*ok[:7], text, "g", 1, None, None))
     for row in bad_rows:
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute(insert, row)
+    conn.execute(insert, ok)
+
+
+def test_migration_3_keeps_observations(tmp_path: Path) -> None:
+    conn = db.connect(tmp_path / "old.sqlite")
+    db.migrate(conn, db.load_migrations()[:2])
+    _insert_observation_chain(conn)
+    conn.execute("UPDATE products SET size_text = '4 L', size_amount = '4000', size_unit = 'ml',"
+                 " size_pieces = 1")  # fmt: skip
+    conn.execute(
+        "INSERT INTO observations (run_id, product_id, observed_at, shelf_price_cents,"
+        " on_sale, unit_price_cents, unit_price_basis) VALUES (1, 1, ?, 649, 0, 160, 'L')",
+        (NOW,),
+    )
+    db.migrate(conn)
+    row = conn.execute("SELECT * FROM observations").fetchone()
+    assert (row["unit_price"], row["unit_price_basis"]) == ("1.6", "L")
+    assert (row["size_text"], row["size_amount"], row["not_modified"]) == ("4 L", "4000", 0)
 
 
 def test_referenced_rows_cannot_be_deleted(conn: sqlite3.Connection) -> None:

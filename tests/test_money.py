@@ -5,6 +5,7 @@ import pytest
 from collect_prices.money import (
     Multibuy,
     PriceParseError,
+    decimal_text,
     from_cents,
     parse_amount,
     parse_multibuy,
@@ -115,3 +116,17 @@ def test_parse_multibuy_refuses(text: str) -> None:
 
 def test_multibuy_each() -> None:
     assert parse_multibuy("3 pour 10 $").each.quantize(Decimal("0.0001")) == Decimal("3.3333")
+
+
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [("1360.00", "1360"), ("1.36E+3", "1360"), ("0.0060", "0.006"), ("0", "0"), ("2.50", "2.5")],
+)
+def test_decimal_text(value: str, text: str) -> None:
+    assert decimal_text(Decimal(value)) == text
+
+
+@pytest.mark.parametrize("value", ["-1", "NaN", "Infinity"])
+def test_decimal_text_refuses(value: str) -> None:
+    with pytest.raises(ValueError, match="non-negative"):
+        decimal_text(Decimal(value))
