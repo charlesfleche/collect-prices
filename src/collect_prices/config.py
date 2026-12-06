@@ -140,6 +140,19 @@ class GsheetConfig:
     credentials_file: Path | None = None
 
 
+NUMBER_FORMATS = ("fr-CA", "en-CA")
+LANGUAGES = ("en",)
+
+
+@dataclass(frozen=True, slots=True)
+class ReportConfig:
+    """``[report]``: ``number_format`` "fr-CA" (2,99 $) or "en-CA" ($2.99), and the
+    ``language`` of the page text (English only for now)."""
+
+    number_format: str = "fr-CA"
+    language: str = "en"
+
+
 @dataclass(frozen=True, slots=True)
 class Config:
     state_dir: Path
@@ -156,6 +169,7 @@ class Config:
     file: Path | None = None
     matches_dir: Path = DEFAULT_MATCHES_DIR
     gsheet: GsheetConfig = field(default_factory=GsheetConfig)
+    report: ReportConfig = field(default_factory=ReportConfig)
 
     @property
     def raw_dir(self) -> Path:
@@ -223,7 +237,8 @@ def parse_config(
     configuration file, except ``database``, which is relative to the state directory.
     """
     environ = os.environ if environ is None else environ
-    _check_keys(data, {"paths", "network", "schedule", "metrics", "sources", "gsheet"}, "")
+    sections = {"paths", "network", "schedule", "metrics", "sources", "gsheet", "report"}
+    _check_keys(data, sections, "")
     paths = _table(data, "paths")
     _check_keys(paths, {"state_dir", "database", "basket_csv", "matches_dir"}, "paths.")
 
@@ -256,7 +271,19 @@ def parse_config(
         metrics_textfile=base_dir / textfile if textfile else None,
         sources=_parse_sources(_table(data, "sources")),
         gsheet=_parse_gsheet(_table(data, "gsheet"), base_dir),
+        report=_parse_report(_table(data, "report")),
     )
+
+
+def _parse_report(table: Mapping[str, Any]) -> ReportConfig:
+    _check_keys(table, {"number_format", "language"}, "report.")
+    number_format = _string(table, "number_format", "report.", default="fr-CA")
+    if number_format not in NUMBER_FORMATS:
+        raise ConfigError(f"report.number_format must be one of {', '.join(NUMBER_FORMATS)}")
+    language = _string(table, "language", "report.", default="en")
+    if language not in LANGUAGES:
+        raise ConfigError(f"report.language must be one of {', '.join(LANGUAGES)}")
+    return ReportConfig(number_format, language)
 
 
 def _parse_gsheet(table: Mapping[str, Any], base_dir: Path) -> GsheetConfig:

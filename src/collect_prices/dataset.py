@@ -204,16 +204,56 @@ LATEST_COLUMNS = (
 )  # fmt: skip
 
 
-def latest_prices(all_readings: Sequence[Reading]) -> Table:
-    """The current price of each basket item at each store (one row per store and item)."""
+def weekly_choices(all_readings: Iterable[Reading]) -> dict[tuple[str, str, str], Reading]:
+    """The price of each (week, source, item) that has readings, by ``choose``."""
+    chosen = {key: choose(group) for key, group in _group(all_readings).items()}
+    return {key: reading for key, reading in sorted(chosen.items()) if reading is not None}
+
+
+def latest_choices(all_readings: Iterable[Reading]) -> dict[tuple[str, str], Reading]:
+    """The current price of each (source, item): ``choose`` in its latest week."""
     latest_week: dict[tuple[str, str], list[Reading]] = {}
     for (_week, source, item), group in sorted(_group(all_readings).items()):
         latest_week[(source, item)] = group  # sorted by week: the last one stays
+    chosen = {key: choose(group) for key, group in sorted(latest_week.items())}
+    return {key: reading for key, reading in chosen.items() if reading is not None}
+
+
+def basket_index(all_readings: Iterable[Reading]) -> dict[str, list[tuple[str, Decimal]]]:
+    """A chained basket cost index per store: 100 in its first week with costs.
+
+    From one week of the store to its next week with costs, the index moves by the
+    ratio of the cost of the items priced in both weeks. So an item that is missing
+    one week does not move the index, and stores with different items still give
+    comparable trends.
+    """
+    costs: dict[str, dict[str, dict[str, Decimal]]] = defaultdict(lambda: defaultdict(dict))
+    for (week, source, item), reading in weekly_choices(all_readings).items():
+        if reading.item_cost is not None:
+            costs[source][week][item] = reading.item_cost
+    index: dict[str, list[tuple[str, Decimal]]] = {}
+    for source, weeks in sorted(costs.items()):
+        points: list[tuple[str, Decimal]] = []
+        previous: dict[str, Decimal] | None = None
+        for week, items in sorted(weeks.items()):
+            if previous is None:
+                value = Decimal(100)
+            else:
+                common = set(items) & set(previous)
+                before = sum((previous[i] for i in common), Decimal(0))
+                if not common or before == 0:
+                    continue  # nothing to compare: no point this week
+                value = points[-1][1] * sum((items[i] for i in common), Decimal(0)) / before
+            points.append((week, value))
+            previous = items
+        index[source] = points
+    return index
+
+
+def latest_prices(all_readings: Sequence[Reading]) -> Table:
+    """The current price of each basket item at each store (one row per store and item)."""
     rows = []
-    for _key, group in sorted(latest_week.items()):
-        r = choose(group)
-        if r is None:
-            continue
+    for r in latest_choices(all_readings).values():
         rows.append((
             r.source, r.banner, r.store_name, r.item_id, r.item_name, r.category, r.date,
             r.product, r.confidence, money(r.shelf_price), money(r.regular_price), r.on_sale,
@@ -253,9 +293,8 @@ def weekly_basket(all_readings: Sequence[Reading], basket_size: int) -> Table:
     """The basket cost of each store for each ISO week with readings."""
     costs: dict[tuple[str, str], dict[str, Decimal]] = defaultdict(dict)
     stores: dict[str, str] = {}
-    for (week, source, item), group in _group(all_readings).items():
-        chosen = choose(group)
-        if chosen is not None and chosen.item_cost is not None:
+    for (week, source, item), chosen in weekly_choices(all_readings).items():
+        if chosen.item_cost is not None:
             costs[(week, source)][item] = chosen.item_cost
             stores[source] = chosen.store_name
     rows = []
@@ -326,3 +365,79 @@ def all_tables(conn: sqlite3.Connection) -> list[Table]:
         ]
         bench = benchmark(conn)
     return [latest_prices(found), history(found), weekly_basket(found, basket_size), bench]
+
+
+@dataclass(frozen=True, slots=True)
+class Item:
+    item_id: str
+    name: str  # French name
+    name_en: str
+    category: str
+    normalization_unit: str
+    reference: str  # "4 L"
+
+
+@dataclass(frozen=True, slots=True)
+class Store:
+    key: str
+    banner: str
+    name: str
+
+
+@dataclass(frozen=True, slots=True)
+class ReportData:
+    """Everything the HTML reports show, read in one snapshot."""
+
+    readings: list[Reading]
+    items: list[Item]
+    stores: list[Store]  # the sources with matched products, by key
+    benchmark: Table
+    runs: list[sqlite3.Row]  # the latest runs, newest first
+    incidents: list[sqlite3.Row]  # the open incidents, newest first
+    unmatched: dict[str, list[str]]  # store key -> active items without an active match
+
+
+def report_data(conn: sqlite3.Connection, *, runs: int = 10, incidents: int = 50) -> ReportData:
+    with db.snapshot(conn):
+        found = readings(conn)
+        items = [
+            Item(row[0], row[1], row[2], row[3], row[4], f"{row[5]} {row[6]}")
+            for row in conn.execute(
+                """SELECT item_id, name_fr, name_en, category, normalization_unit,
+                     reference_quantity, reference_unit
+                   FROM basket_items WHERE active = 1 ORDER BY category, item_id"""
+            )
+        ]
+        stores = [
+            Store(row[0], row[1], row[2])
+            for row in conn.execute(
+                """SELECT DISTINCT s.key, s.banner, s.store_name FROM sources s
+                   JOIN products p ON p.source_id = s.id
+                   JOIN item_matches m ON m.product_id = p.id
+                   ORDER BY s.key"""
+            )
+        ]
+        matched: dict[str, set[str]] = defaultdict(set)
+        for key, item_id in conn.execute(
+            """SELECT s.key, m.item_id FROM item_matches m
+               JOIN products p ON p.id = m.product_id JOIN sources s ON s.id = p.source_id
+               WHERE m.removed_at IS NULL"""
+        ):
+            matched[key].add(item_id)
+        unmatched = {
+            store.key: [i.item_id for i in items if i.item_id not in matched[store.key]]
+            for store in stores
+        }
+        bench = benchmark(conn)
+        last_runs = conn.execute(
+            """SELECT id, command, started_at, finished_at, status, observations_count,
+                 errors_count, error_text FROM runs ORDER BY started_at DESC, id DESC
+               LIMIT ?""",
+            (runs,),
+        ).fetchall()
+        open_incidents = conn.execute(
+            """SELECT at, source, host, url, kind, status, signature FROM incidents
+               WHERE acknowledged = 0 ORDER BY at DESC, id DESC LIMIT ?""",
+            (incidents,),
+        ).fetchall()
+    return ReportData(found, items, stores, bench, last_runs, open_incidents, unmatched)

@@ -13,22 +13,21 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import NoReturn
 
-from collect_prices import dataset, db, export, manual, operations, statcan, suggest
+from collect_prices import dataset, db, export, manual, operations, report, statcan, suggest
 from collect_prices.basket import load_basket
 from collect_prices.config import Config, load_config, require_file
 from collect_prices.errors import CollectPricesError, UsageError
 from collect_prices.http import SystemClock
 from collect_prices.probe import SITES, format_table
+from collect_prices.report import demo
 from collect_prices.runs import AlreadyRunning, process_lock
 
 EXIT_OK = 0
 EXIT_ERROR = 1
-EXIT_NOT_IMPLEMENTED = 3
 
 log = logging.getLogger("collect_prices")
 
 # Commands of later milestones: name, help, milestone of docs/architecture.md.
-_PLANNED = (("report", "write the HTML reports", 6),)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -127,6 +126,16 @@ def build_parser() -> argparse.ArgumentParser:
     suggest_parser.set_defaults(handler=_match_suggest)
 
     _add_export(commands)
+    report_parser = commands.add_parser(
+        "report", help="write the HTML report pages (basket, items, evolution, quality)"
+    )
+    report_parser.add_argument("directory", type=Path, metavar="OUTDIR")
+    report_parser.set_defaults(handler=_report)
+    demo_parser = commands.add_parser(
+        "demo-report", help="write the report of a synthetic dataset (invented stores)"
+    )
+    demo_parser.add_argument("directory", type=Path, metavar="OUTDIR")
+    demo_parser.set_defaults(handler=_demo_report)
 
     source = commands.add_parser("source", help="manage the sources")
     source_commands = source.add_subparsers(dest="source_command", required=True)
@@ -136,9 +145,6 @@ def build_parser() -> argparse.ArgumentParser:
     reset.add_argument("source", help="source key, as in the configuration")
     reset.set_defaults(handler=_source_reset)
 
-    for name, help_text, milestone in _PLANNED:
-        stub = commands.add_parser(name, help=f"{help_text} (not implemented yet)")
-        stub.set_defaults(handler=_not_implemented(name, milestone))
     return parser
 
 
@@ -331,6 +337,30 @@ def _export(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _report(args: argparse.Namespace) -> int:
+    config = _config(args)
+    conn = db.open_database(config.database)
+    try:
+        data = dataset.report_data(conn)
+    finally:
+        conn.close()
+    for path in report.write_report(data, args.directory, SystemClock().now(), config.report):
+        print(path)
+    return EXIT_OK
+
+
+def _demo_report(args: argparse.Namespace) -> int:
+    conn = demo.demo_database()
+    try:
+        data = dataset.report_data(conn)
+    finally:
+        conn.close()
+    settings = _config(args).report
+    for path in report.write_report(data, args.directory, demo.DEMO_NOW, settings, demo=True):
+        print(path)
+    return EXIT_OK
+
+
 def _match_suggest(args: argparse.Namespace) -> int:
     if args.force:
         answer = _ask(
@@ -371,15 +401,3 @@ def _ask(question: str) -> str:
     except EOFError:
         print()
         return ""
-
-
-def _not_implemented(name: str, milestone: int) -> Callable[[argparse.Namespace], int]:
-    def handler(_args: argparse.Namespace) -> int:
-        print(
-            f"collect-prices: '{name}' is not implemented yet (milestone {milestone}"
-            " of docs/architecture.md)",
-            file=sys.stderr,
-        )
-        return EXIT_NOT_IMPLEMENTED
-
-    return handler

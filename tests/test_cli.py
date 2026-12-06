@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from collect_prices.cli import EXIT_ERROR, EXIT_NOT_IMPLEMENTED, EXIT_OK, main
+from collect_prices.cli import EXIT_ERROR, EXIT_OK, main
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -46,12 +46,6 @@ def test_bad_config(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     path.write_text("[paths]\nstate = 1\n")
     assert main(["--config", str(path), "init-db"]) == EXIT_ERROR
     assert "unknown configuration key: paths.state" in caplog.text
-
-
-@pytest.mark.parametrize("command", ["report"])
-def test_planned_commands_are_stubs(command: str, capsys: pytest.CaptureFixture[str]) -> None:
-    assert main([command]) == EXIT_NOT_IMPLEMENTED
-    assert f"'{command}' is not implemented yet" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("command", [["collect"], ["collect", "--dry-run"], ["probe"]])

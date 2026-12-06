@@ -107,3 +107,8 @@ store_name = "Adonis Verdun"
 # The service account JSON key. Default: google-service-account.json in the systemd
 # credentials directory (LoadCredential=google-service-account.json:/etc/...).
 # credentials_file = "/etc/collect-prices/google-service-account.json"
+
+# collect-prices report OUTDIR: static HTML pages.
+[report]
+number_format = "fr-CA"   # "fr-CA": 2,99 $ ; "en-CA": $2.99
+language = "en"           # the page text; only English for now

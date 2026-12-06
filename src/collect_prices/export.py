@@ -46,7 +46,7 @@ def text_value(value: Any) -> str:
     return str(value)
 
 
-def _replace_atomically(path: Path, write: Callable[[Path], None]) -> None:
+def replace_atomically(path: Path, write: Callable[[Path], None]) -> None:
     temporary = path.with_name(f".{path.name}.tmp")
     try:
         write(temporary)
@@ -69,7 +69,7 @@ def export_csv(tables: Sequence[Table], directory: Path) -> list[Path]:
                 writer.writerow(table.columns)
                 writer.writerows([text_value(v) for v in row] for row in table.rows)
 
-        _replace_atomically(path, write)
+        replace_atomically(path, write)
         written.append(path)
     return written
 
@@ -106,7 +106,7 @@ def export_xlsx(tables: Sequence[Table], path: Path) -> None:
         sheet.auto_filter.ref = sheet.dimensions
     if path.parent != Path():
         path.parent.mkdir(parents=True, exist_ok=True)
-    _replace_atomically(path, workbook.save)
+    replace_atomically(path, workbook.save)
 
 
 class SheetsApi(Protocol):
