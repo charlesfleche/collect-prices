@@ -1,0 +1,7 @@
+200
+server: cloudflare
+cf-ray: 8f1a2b3c4d5e6f70-YUL
+set-cookie: __cf_bm=abc123; path=/; domain=.avril.ca; HttpOnly; Secure
+content-type: text/html; charset=UTF-8
+
+<html lang="fr"><head><title>Lait 2 % 4 L | Avril</title></head><body><h1>Lait 2 % 4 L</h1><span class="price">6,49 $</span></body></html>

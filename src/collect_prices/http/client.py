@@ -1,0 +1,987 @@
+"""The polite HTTP client: the only way for code to reach the network.
+
+It implements docs/politeness.md, which is normative. In short, for each request:
+
+1. The source's circuit breaker must be closed (section 9).
+2. robots.txt of the host must allow the URL, with a copy less than 24 h old (4).
+3. The run, day and week budgets of the host must have room, counted from the
+   ``http_requests`` table (5).
+4. The client waits until the end of the last request to the host plus
+   ``max(min_delay, Crawl-delay) + uniform(0, jitter)``, across runs (2, 5).
+5. One GET with honest headers and no cookies (3, 7). Each redirect hop is a new
+   request, checked against robots.txt and the hosts of the source (4.2, 9.1).
+6. Transient errors are retried with backoff or Retry-After (8). A block trips the
+   breaker at once (9).
+
+Everything that depends on time or chance comes from the injected clock and random
+generator, and the transport is injectable, so tests never use the network.
+"""
+
+import json
+import logging
+import math
+import random
+import re
+import sqlite3
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
+from http.cookiejar import CookieJar, DefaultCookiePolicy
+from importlib.metadata import PackageNotFoundError, version
+from importlib.util import find_spec
+from typing import NoReturn
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
+
+import httpx
+
+from collect_prices.config import Config, NetworkConfig
+from collect_prices.db import TIMESTAMP_FORMAT, format_timestamp
+from collect_prices.http import challenges, raw
+from collect_prices.http.clock import (
+    Clock,
+    SystemClock,
+    day_start,
+    iso_week,
+    previous_iso_week,
+    week_start,
+)
+from collect_prices.http.errors import (
+    Blocked,
+    BudgetExhausted,
+    Disallowed,
+    HostStopped,
+    IdentificationError,
+    RequestFailed,
+)
+from collect_prices.http.robots import Access, RobotsPolicy, decode_robots
+
+log = logging.getLogger(__name__)
+
+HTML_ACCEPT = "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5"
+TRIP_STATUSES = frozenset({401, 403, 407, 418, 429, 451})
+RETRY_STATUSES = frozenset({502, 503, 504})
+REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+GONE_STATUSES = frozenset({404, 410})
+MAX_SHORT_RETRY_AFTER = 900  # seconds; longer stops the host (section 8.3)
+BACKOFF_BASE = 60
+BACKOFF_CAP = 900
+TRANSIENT_STREAK_LIMIT = 3
+UNPARSABLE_STREAK_LIMIT = 3
+ROBOTS_STALE_GRACE = timedelta(days=7)
+ROBOTS_UNREACHABLE_INCIDENT = timedelta(days=30)
+PLACEHOLDER_DOMAINS = ("example.com", "example.org", "example.net", "localhost")
+# Section 3.2: the only request headers, with Host.
+ALLOWED_HEADERS = frozenset(
+    {
+        "host",
+        "user-agent",
+        "from",
+        "accept",
+        "accept-encoding",
+        "accept-language",
+        "if-none-match",
+        "if-modified-since",
+    }
+)
+_SECRET_KEY = re.compile(r"key|token|secret|sig|pass|auth|session|sid|code", re.IGNORECASE)
+_TRANSIENT_ERRORS = frozenset({"timeout", "total_timeout", "connect", "network"})
+
+
+def _package_version() -> str:
+    try:
+        return version("collect-prices")
+    except PackageNotFoundError:  # pragma: no cover - running from a source tree
+        return "0"
+
+
+def accept_encoding() -> str:
+    """gzip and deflate, and br only when a Brotli decoder is installed."""
+    has_brotli = find_spec("brotli") is not None or find_spec("brotlicffi") is not None
+    return "gzip, deflate, br" if has_brotli else "gzip, deflate"
+
+
+def mask_url(url: str) -> str:
+    """Hide query values whose name looks like a secret, for logs and the database."""
+    parts = urlsplit(url)
+    if not parts.query:
+        return url
+    query = [
+        (key, "***" if _SECRET_KEY.search(key) else value)
+        for key, value in parse_qsl(parts.query, keep_blank_values=True)
+    ]
+    return urlunsplit(parts._replace(query=urlencode(query, safe="*")))
+
+
+def _is_placeholder(host: str) -> bool:
+    host = host.lower().rstrip(".")
+    return any(host == domain or host.endswith("." + domain) for domain in PLACEHOLDER_DOMAINS)
+
+
+def check_identification(network: NetworkConfig) -> None:
+    """Refuse to run without a real contact (docs/politeness.md section 3.1)."""
+    parts = urlsplit(network.contact_url)
+    if parts.scheme not in {"http", "https"} or not parts.hostname:
+        raise IdentificationError(
+            "network.contact_url must be the URL of a page about this collector"
+        )
+    if _is_placeholder(parts.hostname):
+        raise IdentificationError(
+            f"network.contact_url uses a placeholder domain: {network.contact_url}"
+        )
+    _, at, domain = network.contact_email.rpartition("@")
+    if not at or not domain or " " in network.contact_email:
+        raise IdentificationError("network.contact_email must be an email address")
+    if _is_placeholder(domain):
+        raise IdentificationError(
+            f"network.contact_email uses a placeholder domain: {network.contact_email}"
+        )
+
+
+def user_agent(network: NetworkConfig) -> str:
+    return f"collect-prices/{_package_version()} (+{network.contact_url}; {network.contact_email})"
+
+
+def parse_retry_after(value: str | None, now: datetime) -> float | None:
+    """Seconds to wait from a Retry-After header, in seconds or as an HTTP date."""
+    if value is None:
+        return None
+    value = value.strip()
+    if value.isdigit():
+        return float(value)
+    try:
+        moment = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return max(0.0, (moment - now).total_seconds())
+
+
+def _host(url: str) -> str:
+    host = urlsplit(url).hostname
+    if not host:
+        raise ValueError(f"URL without host: {url}")
+    return host.lower()
+
+
+def _parse_time(value: str | None) -> datetime | None:
+    if value is None:
+        return None
+    return datetime.strptime(value, TIMESTAMP_FORMAT).replace(tzinfo=UTC)
+
+
+def _ceil_timestamp(moment: datetime) -> str:
+    """Round up to the second, so a stored end time is never earlier than the real one."""
+    if moment.microsecond:
+        moment = moment.replace(microsecond=0) + timedelta(seconds=1)
+    return format_timestamp(moment)
+
+
+def _safe_headers(headers: httpx.Headers) -> str:
+    """Response headers as JSON, without cookie values (section 11.1)."""
+    safe = {}
+    for key, value in headers.multi_items():
+        lowered = key.lower()
+        if lowered in {"set-cookie", "cookie"}:
+            safe.setdefault(lowered, []).append(value.split("=", 1)[0] + "=<removed>")
+        else:
+            safe.setdefault(lowered, []).append(value)
+    return json.dumps(safe, sort_keys=True)
+
+
+@dataclass(frozen=True, slots=True)
+class SourceSpec:
+    """What the client needs to know about a source."""
+
+    key: str
+    hosts: frozenset[str]
+    accept_language: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Response:
+    url: str
+    status: int
+    headers: httpx.Headers
+    body: bytes
+    not_modified: bool = False
+
+
+class _Transient(Exception):
+    def __init__(self, kind: str) -> None:
+        super().__init__(kind)
+        self.kind = kind
+
+
+class PoliteClient:
+    """One client per run. Not thread-safe, on purpose: one request at a time."""
+
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        config: Config,
+        run_id: int,
+        *,
+        clock: Clock | None = None,
+        rng: random.Random | None = None,
+        transport: httpx.BaseTransport | None = None,
+        max_retries: int | None = None,
+        min_gap_between_requests: float = 0.0,
+    ) -> None:
+        check_identification(config.network)
+        self._conn = conn
+        self._net = config.network
+        self._raw_dir = config.raw_dir
+        self._run_id = run_id
+        self._clock: Clock = clock or SystemClock()
+        self._rng = rng or random.Random()  # jitter, not cryptography
+        self._max_retries = self._net.max_retries if max_retries is None else max_retries
+        self._min_gap = min_gap_between_requests
+        self._user_agent = user_agent(self._net)
+        self._accept_encoding = accept_encoding()
+        if transport is None:
+            transport = httpx.HTTPTransport(
+                verify=True,
+                trust_env=False,
+                retries=0,
+                limits=httpx.Limits(max_connections=1, max_keepalive_connections=1),
+            )
+        self._client = httpx.Client(
+            transport=transport,
+            trust_env=False,  # no proxy from the environment (section 7)
+            follow_redirects=False,  # each hop is checked and counted here
+            timeout=httpx.Timeout(
+                connect=self._net.connect_timeout_seconds,
+                read=self._net.read_timeout_seconds,
+                write=self._net.read_timeout_seconds,
+                pool=self._net.connect_timeout_seconds,
+            ),
+            # A cookie jar that accepts no cookie: none is stored, none is sent.
+            cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
+        )
+        self._robots: dict[str, RobotsPolicy] = {}
+        self._last_end: dict[str, datetime] = {}
+        self._last_end_any: datetime | None = None
+        self._transient_streak: dict[str, int] = {}
+        self._stopped: dict[str, str] = {}
+        self._blocked: set[str] = set()
+        self._robots_incident_reported: set[str] = set()
+        self.requests_sent = 0
+
+    def close(self) -> None:
+        self._client.close()
+
+    def __enter__(self) -> "PoliteClient":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+    @property
+    def clock(self) -> Clock:
+        return self._clock
+
+    # ----------------------------------------------------------------- public API
+
+    def get(
+        self, source: SourceSpec, url: str, *, accept: str = HTML_ACCEPT, conditional: bool = True
+    ) -> Response:
+        """GET ``url`` for ``source``. Returns 2xx, 304 (``not_modified``), 404 and 410.
+
+        Raises a ``NetworkError`` subclass for anything else; see ``errors``.
+        """
+        self.check_source(source)
+        if _host(url) not in source.hosts:
+            raise ValueError(f"{url} is not on a host of source {source.key}")
+        for _hop in range(self._net.max_redirects + 1):
+            self._check_robots(source, url)
+            validators = self._validators(url) if conditional else (None, None)
+            response = self._send_with_retries(
+                source, url, accept=accept, validators=validators, retries=self._max_retries
+            )
+            if response.status in REDIRECT_STATUSES and "location" in response.headers:
+                target = urljoin(url, response.headers["location"])
+                reason = challenges.detect_redirect(target)
+                if reason is None and _host(target) not in source.hosts:
+                    reason = "redirect:other-host"
+                if reason is not None:
+                    self._trip(
+                        source,
+                        url,
+                        status=response.status,
+                        signature=reason,
+                        headers=response.headers,
+                        body=b"",
+                    )
+                url = target
+                continue
+            if response.status == 304:
+                return response
+            if 200 <= response.status < 300:
+                self._save_validators(url, response.headers)
+                if self._net.keep_raw:
+                    self._save_raw(source, _host(url), response.body)
+                return response
+            if response.status in GONE_STATUSES:
+                log.warning(
+                    "gone source=%s url=%s status=%d", source.key, mask_url(url), response.status
+                )
+                return response
+            raise RequestFailed(f"status {response.status} for {mask_url(url)}")
+        raise RequestFailed(f"more than {self._net.max_redirects} redirects from {mask_url(url)}")
+
+    def check_source(self, source: SourceSpec) -> None:
+        """Raise ``Blocked`` if the breaker of the source is open or the source disabled."""
+        if source.key in self._blocked:
+            raise Blocked(f"source {source.key} is blocked for this run")
+        row = self._conn.execute(
+            "SELECT breaker, opened_week, reason FROM source_state WHERE source = ?",
+            (source.key,),
+        ).fetchone()
+        if row is None:
+            return
+        if row["breaker"] == "disabled":
+            raise Blocked(
+                f"source {source.key} is disabled after blocks in two weeks in a row"
+                f" ({row['reason']}); a person must run `collect-prices source reset {source.key}`"
+            )
+        if row["breaker"] == "open":
+            if row["opened_week"] == iso_week(self._clock.now()):
+                raise Blocked(f"source {source.key} is blocked until the end of the week")
+            # A new week: the breaker closes by itself for one try (section 9.3).
+            self._conn.execute(
+                "UPDATE source_state SET breaker = 'closed' WHERE source = ?", (source.key,)
+            )
+            log.info("breaker source=%s state=closed reason=new-week", source.key)
+
+    def budget_left(self, host: str) -> int:
+        """Requests left for ``host`` in this run, today and this week (the smallest)."""
+        now = self._clock.now()
+        run_count, day_count, week_count = self._conn.execute(
+            """SELECT
+                 count(*) FILTER (WHERE run_id = ?),
+                 count(*) FILTER (WHERE started_at >= ?),
+                 count(*)
+               FROM http_requests WHERE host = ? AND started_at >= ?""",
+            (
+                self._run_id,
+                format_timestamp(day_start(now)),
+                host,
+                format_timestamp(week_start(now)),
+            ),
+        ).fetchone()
+        return min(
+            self._net.requests_per_run - run_count,
+            self._net.requests_per_day - day_count,
+            self._net.requests_per_week - week_count,
+        )
+
+    def robots_policy(self, source: SourceSpec, host: str) -> RobotsPolicy:
+        """The robots.txt policy of ``host``, fetched if the copy is missing or old."""
+        policy = self._robots.get(host)
+        if policy is None:
+            policy = self._load_robots(source, host)
+            self._robots[host] = policy
+            if policy.crawl_delay is not None:
+                self._conn.execute(
+                    "UPDATE host_state SET crawl_delay_seconds = ? WHERE host = ?",
+                    (policy.crawl_delay, host),
+                )
+        return policy
+
+    def report_unparsable(self, source: SourceSpec, url: str, body: bytes) -> None:
+        """The adapter could not read a page. Three in a row trip the breaker (9.1)."""
+        path = self._save_raw(source, _host(url), body)
+        self._ensure_source_row(source.key)
+        streak = self._conn.execute(
+            "UPDATE source_state SET unparsable_in_row = unparsable_in_row + 1"
+            " WHERE source = ? RETURNING unparsable_in_row",
+            (source.key,),
+        ).fetchone()[0]
+        log.warning(
+            "unparsable source=%s url=%s raw=%s streak=%d", source.key, mask_url(url), path, streak
+        )
+        if streak >= UNPARSABLE_STREAK_LIMIT:
+            self._trip(
+                source,
+                url,
+                status=None,
+                signature=f"{streak} unparsable responses in a row",
+                headers=None,
+                body=body,
+                raw_path=path,
+            )
+
+    def report_parsed(self, source: SourceSpec) -> None:
+        self._conn.execute(
+            "UPDATE source_state SET unparsable_in_row = 0 WHERE source = ?", (source.key,)
+        )
+
+    # ------------------------------------------------------------------- robots
+
+    def _check_robots(self, source: SourceSpec, url: str) -> None:
+        host = _host(url)
+        if host in self._stopped:
+            raise HostStopped(f"{host}: {self._stopped[host]}")
+        policy = self.robots_policy(source, host)
+        if policy.access is Access.DISALLOW_ALL:
+            self._stopped[host] = policy.reason
+            raise HostStopped(f"{host}: {policy.reason}")
+        if not policy.allows(url):
+            self._incident(source.key, host, url, "robots_disallow", signature="robots.txt")
+            log.error("robots-disallow source=%s url=%s", source.key, mask_url(url))
+            raise Disallowed(f"robots.txt of {host} disallows {mask_url(url)}")
+
+    def _load_robots(self, source: SourceSpec, host: str) -> RobotsPolicy:
+        self._conn.execute("INSERT OR IGNORE INTO host_state (host) VALUES (?)", (host,))
+        state = self._host_state(host)
+        now = self._clock.now()
+        fetched_at = _parse_time(state["robots_fetched_at"])
+        max_age = timedelta(hours=self._net.robots_cache_hours)
+        if fetched_at is not None and now - fetched_at < max_age:
+            return self._policy_from_state(state, "cached")
+        return self._fetch_robots(source, host, state)
+
+    @staticmethod
+    def _policy_from_state(state: sqlite3.Row, how: str) -> RobotsPolicy:
+        status = state["robots_status"]
+        if status is not None and 200 <= status < 300:
+            return RobotsPolicy(Access.RULES, f"robots.txt {how}", state["robots_body"])
+        return RobotsPolicy(Access.ALLOW_ALL, f"robots.txt status {status} ({how})")
+
+    def _fetch_robots(self, source: SourceSpec, host: str, state: sqlite3.Row) -> RobotsPolicy:
+        url = f"https://{host}/robots.txt"
+        has_copy = state["robots_body"] is not None
+        validators = (state["robots_etag"], state["robots_last_modified"]) if has_copy else None
+        response: Response | None = None
+        for hop in range(self._net.max_redirects + 1):
+            try:
+                response = self._send_with_retries(
+                    source,
+                    url,
+                    accept="text/plain",
+                    validators=validators if hop == 0 else None,
+                    retries=0,
+                    is_robots=True,
+                )
+            except RequestFailed as error:
+                return self._robots_unreachable(source, host, state, str(error))
+            if response.status in REDIRECT_STATUSES and "location" in response.headers:
+                url = urljoin(url, response.headers["location"])  # may be another host
+                continue
+            break
+        else:
+            reason = f"more than {self._net.max_redirects} redirects for robots.txt"
+            self._incident(source.key, host, url, "robots_redirects", signature=reason)
+            return RobotsPolicy(Access.DISALLOW_ALL, reason)
+        assert response is not None
+        now = format_timestamp(self._clock.now())
+        status = response.status
+        if status == 304:
+            self._conn.execute(
+                "UPDATE host_state SET robots_fetched_at = ?, robots_unreachable_since = NULL"
+                " WHERE host = ?",
+                (now, host),
+            )
+            return self._policy_from_state(state, "not modified")
+        if 200 <= status < 300:
+            body = decode_robots(response.body)
+            self._conn.execute(
+                """UPDATE host_state SET robots_status = ?, robots_body = ?,
+                   robots_fetched_at = ?, robots_etag = ?, robots_last_modified = ?,
+                   robots_unreachable_since = NULL, crawl_delay_seconds = NULL
+                   WHERE host = ?""",
+                (
+                    status,
+                    body,
+                    now,
+                    response.headers.get("etag"),
+                    response.headers.get("last-modified"),
+                    host,
+                ),
+            )
+            return RobotsPolicy(Access.RULES, "robots.txt fetched", body)
+        if 400 <= status < 500:
+            if status not in GONE_STATUSES:
+                log.warning("robots-unavailable host=%s status=%d treated=allow-all", host, status)
+            self._conn.execute(
+                """UPDATE host_state SET robots_status = ?, robots_body = NULL,
+                   robots_fetched_at = ?, robots_etag = NULL, robots_last_modified = NULL,
+                   robots_unreachable_since = NULL, crawl_delay_seconds = NULL
+                   WHERE host = ?""",
+                (status, now, host),
+            )
+            return RobotsPolicy(Access.ALLOW_ALL, f"robots.txt status {status}")
+        return self._robots_unreachable(source, host, state, f"status {status}")
+
+    def _robots_unreachable(
+        self, source: SourceSpec, host: str, state: sqlite3.Row, reason: str
+    ) -> RobotsPolicy:
+        now = self._clock.now()
+        since = _parse_time(state["robots_unreachable_since"]) or now
+        self._conn.execute(
+            "UPDATE host_state SET robots_unreachable_since = ? WHERE host = ?",
+            (format_timestamp(since), host),
+        )
+        log.warning("robots-unreachable host=%s reason=%s", host, reason)
+        if now - since > ROBOTS_UNREACHABLE_INCIDENT and host not in self._robots_incident_reported:
+            self._robots_incident_reported.add(host)
+            self._incident(
+                source.key,
+                host,
+                f"https://{host}/robots.txt",
+                "robots_unreachable",
+                signature=f"unreachable since {format_timestamp(since)}",
+            )
+        fetched_at = _parse_time(state["robots_fetched_at"])
+        status = state["robots_status"]
+        max_age = timedelta(hours=self._net.robots_cache_hours) + ROBOTS_STALE_GRACE
+        has_rules = status is not None and 200 <= status < 300
+        if has_rules and fetched_at is not None and now - fetched_at < max_age:
+            # RFC 9309 section 2.4 allows a cached copy for a while (section 4.3).
+            return self._policy_from_state(state, "stale copy, host unreachable")
+        return RobotsPolicy(Access.DISALLOW_ALL, f"robots.txt unreachable ({reason})")
+
+    # ----------------------------------------------------------------- sending
+
+    def _send_with_retries(
+        self,
+        source: SourceSpec,
+        url: str,
+        *,
+        accept: str,
+        validators: tuple[str | None, str | None] | None,
+        retries: int,
+        is_robots: bool = False,
+    ) -> Response:
+        host = _host(url)
+        headers = self._headers(source, accept, validators)
+        attempt = 0
+        not_before: datetime | None = None
+        while True:
+            try:
+                response = self._send_once(
+                    source,
+                    url,
+                    headers,
+                    attempt=attempt,
+                    not_before=not_before,
+                    is_robots=is_robots,
+                )
+            except _Transient as error:
+                stopped = self._note_transient(host, error.kind)
+                if attempt >= retries:
+                    raise RequestFailed(f"{error.kind} for {mask_url(url)}") from None
+                if stopped:
+                    raise HostStopped(f"{host}: {self._stopped[host]}") from None
+                attempt += 1
+                not_before = self._clock.now() + timedelta(seconds=self._backoff(attempt))
+                log.warning("retry host=%s attempt=%d reason=%s", host, attempt, error.kind)
+                continue
+
+            signature = challenges.detect(response.status, response.headers, response.body)
+            if signature is not None or response.status in TRIP_STATUSES:
+                wait = parse_retry_after(response.headers.get("retry-after"), self._clock.now())
+                if wait is not None:
+                    self._set_not_before(host, wait)
+                reason = signature or f"status:{response.status}"
+                self._trip(
+                    source,
+                    url,
+                    status=response.status,
+                    signature=reason,
+                    headers=response.headers,
+                    body=response.body,
+                )
+
+            if response.status in RETRY_STATUSES or response.status == 408:
+                wait = parse_retry_after(response.headers.get("retry-after"), self._clock.now())
+                if wait is not None and wait > MAX_SHORT_RETRY_AFTER:
+                    self._set_not_before(host, wait)
+                    self._stop_host(host, f"Retry-After of {wait:.0f} s")
+                stopped = self._note_transient(host, f"status {response.status}")
+                limit = min(retries, 1) if response.status == 408 else retries
+                if attempt >= limit:
+                    return response
+                if stopped:
+                    raise HostStopped(f"{host}: {self._stopped[host]}")
+                attempt += 1
+                if wait is None:
+                    wait = self._backoff(attempt)
+                else:
+                    wait += self._rng.uniform(0, self._net.jitter_seconds)
+                not_before = self._clock.now() + timedelta(seconds=wait)
+                log.warning(
+                    "retry host=%s attempt=%d reason=status-%d", host, attempt, response.status
+                )
+                continue
+
+            self._transient_streak[host] = 0
+            return response
+
+    def _send_once(
+        self,
+        source: SourceSpec,
+        url: str,
+        headers: Mapping[str, str],
+        *,
+        attempt: int,
+        not_before: datetime | None,
+        is_robots: bool,
+    ) -> Response:
+        host = _host(url)
+        if host in self._stopped:
+            raise HostStopped(f"{host}: {self._stopped[host]}")
+        self._check_not_before(host)
+        left = self.budget_left(host)
+        if left <= 0:
+            log.warning("budget-exhausted host=%s", host)
+            raise BudgetExhausted(f"request budget of {host} is used up")
+
+        slept = self._wait_for_slot(host, not_before)
+        started_at = self._clock.now()
+        start = self._clock.monotonic()
+        request = self._client.build_request("GET", url, headers=headers)
+        for name in list(request.headers.keys()):
+            if name.lower() not in ALLOWED_HEADERS:
+                del request.headers[name]
+
+        status: int | None = None
+        response_headers = httpx.Headers()
+        body = b""
+        downloaded = 0
+        error_kind: str | None = None
+        try:
+            response = self._client.send(request, stream=True)
+            try:
+                status = response.status_code
+                response_headers = response.headers
+                body, error_kind = self._read_body(response, start)
+                downloaded = response.num_bytes_downloaded
+            finally:
+                response.close()
+        except httpx.TimeoutException:
+            error_kind = "timeout"
+        except httpx.ConnectError:
+            error_kind = "connect"
+        except httpx.DecodingError:
+            error_kind = "decoding"
+        except httpx.TransportError:
+            error_kind = "network"
+        finally:
+            ended_at = self._clock.now()
+            duration_ms = round((self._clock.monotonic() - start) * 1000)
+            self._record(
+                source,
+                url,
+                started_at=started_at,
+                ended_at=ended_at,
+                status=status if error_kind is None else None,
+                error_kind=error_kind,
+                downloaded=downloaded,
+                duration_ms=duration_ms,
+                attempt=attempt,
+                slept=slept,
+                headers=headers,
+                is_robots=is_robots,
+            )
+
+        if error_kind in _TRANSIENT_ERRORS:
+            raise _Transient(error_kind)
+        if error_kind is not None:
+            raise RequestFailed(f"{error_kind} for {mask_url(url)}")
+        assert status is not None
+        return Response(url, status, response_headers, body, not_modified=status == 304)
+
+    def _read_body(self, response: httpx.Response, start: float) -> tuple[bytes, str | None]:
+        chunks = []
+        size = 0
+        for chunk in response.iter_bytes():
+            size += len(chunk)
+            if size > self._net.max_body_bytes:
+                return b"", "too_large"
+            if self._clock.monotonic() - start > self._net.total_timeout_seconds:
+                return b"", "total_timeout"
+            chunks.append(chunk)
+        return b"".join(chunks), None
+
+    def _headers(
+        self,
+        source: SourceSpec,
+        accept: str,
+        validators: tuple[str | None, str | None] | None,
+    ) -> dict[str, str]:
+        headers = {
+            "User-Agent": self._user_agent,
+            "From": self._net.contact_email,
+            "Accept": accept,
+            "Accept-Encoding": self._accept_encoding,
+            "Accept-Language": source.accept_language or self._net.accept_language,
+        }
+        if validators is not None:
+            etag, last_modified = validators
+            if etag:
+                headers["If-None-Match"] = etag
+            if last_modified:
+                headers["If-Modified-Since"] = last_modified
+        return headers
+
+    def _wait_for_slot(self, host: str, not_before: datetime | None) -> float:
+        """Sleep until the host may get the next request. Return the seconds slept."""
+        now = self._clock.now()
+        target = now
+        last_end = self._last_request_end(host)
+        if last_end is not None:
+            delay = max(self._net.min_delay_seconds, self._crawl_delay(host) or 0.0)
+            delay += self._rng.uniform(0, self._net.jitter_seconds)
+            target = max(target, last_end + timedelta(seconds=delay))
+        if not_before is not None:
+            target = max(target, not_before)
+        if self._min_gap and self._last_end_any is not None:
+            target = max(target, self._last_end_any + timedelta(seconds=self._min_gap))
+        seconds = (target - now).total_seconds()
+        if seconds > 0:
+            self._clock.sleep(seconds)
+            return seconds
+        return 0.0
+
+    def _backoff(self, attempt: int) -> float:
+        """Full jitter: uniform(0, min(900, 60 * 2 ** attempt)) (section 8.2)."""
+        return self._rng.uniform(0, min(BACKOFF_CAP, BACKOFF_BASE * 2**attempt))
+
+    def _last_request_end(self, host: str) -> datetime | None:
+        if host in self._last_end:
+            return self._last_end[host]
+        row = self._conn.execute(
+            "SELECT last_request_end_at FROM host_state WHERE host = ?", (host,)
+        ).fetchone()
+        return None if row is None else _parse_time(row[0])
+
+    def _crawl_delay(self, host: str) -> float | None:
+        policy = self._robots.get(host)
+        if policy is not None:
+            return policy.crawl_delay
+        row = self._conn.execute(
+            "SELECT crawl_delay_seconds FROM host_state WHERE host = ?", (host,)
+        ).fetchone()
+        return None if row is None else row[0]
+
+    def _check_not_before(self, host: str) -> None:
+        row = self._conn.execute(
+            "SELECT not_before FROM host_state WHERE host = ?", (host,)
+        ).fetchone()
+        not_before = None if row is None else _parse_time(row[0])
+        if not_before is not None and self._clock.now() < not_before:
+            self._stop_host(host, f"not before {format_timestamp(not_before)} (Retry-After)")
+
+    def _set_not_before(self, host: str, seconds: float) -> None:
+        moment = self._clock.now() + timedelta(seconds=math.ceil(seconds))
+        self._conn.execute("INSERT OR IGNORE INTO host_state (host) VALUES (?)", (host,))
+        self._conn.execute(
+            "UPDATE host_state SET not_before = max(coalesce(not_before, ''), ?) WHERE host = ?",
+            (format_timestamp(moment), host),
+        )
+
+    def _stop_host(self, host: str, reason: str) -> NoReturn:
+        self._stopped[host] = reason
+        log.warning("host-stopped host=%s reason=%s", host, reason)
+        raise HostStopped(f"{host}: {reason}")
+
+    def _note_transient(self, host: str, kind: str) -> bool:
+        """Count a transient error. After 3 in a row, stop the host for the run (8.1).
+
+        Return True if the host is now stopped. The current request still ends as it
+        would (failed after its retries); the next request to the host is refused.
+        """
+        streak = self._transient_streak.get(host, 0) + 1
+        self._transient_streak[host] = streak
+        if streak >= TRANSIENT_STREAK_LIMIT and host not in self._stopped:
+            reason = f"{streak} transient errors in a row (last: {kind})"
+            self._stopped[host] = reason
+            log.warning("host-stopped host=%s reason=%s", host, reason)
+        return host in self._stopped
+
+    def _record(
+        self,
+        source: SourceSpec,
+        url: str,
+        *,
+        started_at: datetime,
+        ended_at: datetime,
+        status: int | None,
+        error_kind: str | None,
+        downloaded: int,
+        duration_ms: int,
+        attempt: int,
+        slept: float,
+        headers: Mapping[str, str],
+        is_robots: bool,
+    ) -> None:
+        host = _host(url)
+        conditional = "If-None-Match" in headers or "If-Modified-Since" in headers
+        cache = "hit-304" if status == 304 and conditional else "miss"
+        self._conn.execute(
+            """INSERT INTO http_requests (run_id, source, host, url, started_at, status,
+               error_kind, bytes, duration_ms, attempt, slept_ms, cache, is_robots)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                self._run_id,
+                source.key,
+                host,
+                mask_url(url),
+                format_timestamp(started_at),
+                status,
+                error_kind,
+                downloaded,
+                duration_ms,
+                attempt,
+                round(slept * 1000),
+                cache,
+                int(is_robots),
+            ),
+        )
+        self._conn.execute("INSERT OR IGNORE INTO host_state (host) VALUES (?)", (host,))
+        self._conn.execute(
+            "UPDATE host_state SET last_request_end_at = ? WHERE host = ?",
+            (_ceil_timestamp(ended_at), host),
+        )
+        self._last_end[host] = ended_at
+        self._last_end_any = ended_at
+        self.requests_sent += 1
+        log.info(
+            "request method=GET host=%s path=%s status=%s bytes=%d ms=%d attempt=%d"
+            " slept_ms=%d cache=%s",
+            host,
+            mask_url(urlunsplit(urlsplit(url)._replace(scheme="", netloc=""))),
+            status if error_kind is None else error_kind,
+            downloaded,
+            duration_ms,
+            attempt,
+            round(slept * 1000),
+            cache,
+        )
+
+    # ------------------------------------------------------------ validators
+
+    def _validators(self, url: str) -> tuple[str | None, str | None]:
+        row = self._conn.execute(
+            "SELECT etag, last_modified FROM url_validators WHERE url = ?", (url,)
+        ).fetchone()
+        return (None, None) if row is None else (row["etag"], row["last_modified"])
+
+    def _save_validators(self, url: str, headers: httpx.Headers) -> None:
+        etag, last_modified = headers.get("etag"), headers.get("last-modified")
+        if etag is None and last_modified is None:
+            return
+        self._conn.execute(
+            """INSERT INTO url_validators (url, etag, last_modified, updated_at)
+               VALUES (?, ?, ?, ?)
+               ON CONFLICT (url) DO UPDATE SET etag = excluded.etag,
+                 last_modified = excluded.last_modified, updated_at = excluded.updated_at""",
+            (url, etag, last_modified, format_timestamp(self._clock.now())),
+        )
+
+    # -------------------------------------------------------------- breaker
+
+    def _ensure_source_row(self, key: str) -> None:
+        self._conn.execute("INSERT OR IGNORE INTO source_state (source) VALUES (?)", (key,))
+
+    def _trip(
+        self,
+        source: SourceSpec,
+        url: str,
+        *,
+        status: int | None,
+        signature: str,
+        headers: httpx.Headers | None,
+        body: bytes,
+        raw_path: str | None = None,
+    ) -> NoReturn:
+        now = self._clock.now()
+        week = iso_week(now)
+        self._ensure_source_row(source.key)
+        row = self._conn.execute(
+            "SELECT opened_week, trip_weeks_in_row FROM source_state WHERE source = ?",
+            (source.key,),
+        ).fetchone()
+        if row["opened_week"] == week:
+            in_row = max(1, row["trip_weeks_in_row"])
+        elif row["opened_week"] == previous_iso_week(now):
+            in_row = row["trip_weeks_in_row"] + 1
+        else:
+            in_row = 1
+        state = "disabled" if in_row >= 2 else "open"
+        self._conn.execute(
+            """UPDATE source_state SET breaker = ?, reason = ?, opened_at = ?, opened_week = ?,
+               trip_weeks_in_row = ?, unparsable_in_row = 0 WHERE source = ?""",
+            (state, signature, format_timestamp(now), week, in_row, source.key),
+        )
+        host = _host(url)
+        if raw_path is None and body:
+            raw_path = self._save_raw(source, host, body)
+        self._incident(
+            source.key,
+            host,
+            url,
+            "breaker",
+            status=status,
+            signature=signature,
+            headers=None if headers is None else _safe_headers(headers),
+            raw_path=raw_path,
+        )
+        self._blocked.add(source.key)
+        log.error(
+            "breaker-trip source=%s host=%s url=%s status=%s signature=%s state=%s",
+            source.key,
+            host,
+            mask_url(url),
+            status,
+            signature,
+            state,
+        )
+        raise Blocked(f"source {source.key} blocked: {signature} on {mask_url(url)}")
+
+    def _incident(
+        self,
+        source: str,
+        host: str | None,
+        url: str | None,
+        kind: str,
+        *,
+        status: int | None = None,
+        signature: str | None = None,
+        headers: str | None = None,
+        raw_path: str | None = None,
+    ) -> None:
+        self._conn.execute(
+            """INSERT INTO incidents (at, run_id, source, host, url, kind, status, signature,
+               headers, raw_path) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                format_timestamp(self._clock.now()),
+                self._run_id,
+                source,
+                host,
+                None if url is None else mask_url(url),
+                kind,
+                status,
+                signature,
+                headers,
+                raw_path,
+            ),
+        )
+        log.error("incident source=%s host=%s kind=%s signature=%s", source, host, kind, signature)
+
+    def _save_raw(self, source: SourceSpec, host: str, body: bytes) -> str:
+        now = self._clock.now()
+        path = raw.save(
+            self._raw_dir, source.key, week=iso_week(now), host=host, moment=now, body=body
+        )
+        return str(path)
+
+    def _host_state(self, host: str) -> sqlite3.Row:
+        return self._conn.execute("SELECT * FROM host_state WHERE host = ?", (host,)).fetchone()
+
+
+def hosts_of(urls: Iterable[str]) -> frozenset[str]:
+    return frozenset(_host(url) for url in urls)

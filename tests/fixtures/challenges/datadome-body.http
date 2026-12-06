@@ -1,0 +1,4 @@
+200
+content-type: text/html
+
+<html><body><iframe src="https://geo.captcha-delivery.com/captcha/?initialCid=x"></iframe></body></html>

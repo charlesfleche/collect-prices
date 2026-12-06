@@ -1,0 +1,5 @@
+404
+server: cloudflare
+content-type: text/html
+
+<html><head><title>Page introuvable | Avril</title></head><body>404</body></html>

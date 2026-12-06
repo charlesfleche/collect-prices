@@ -1,0 +1,676 @@
+"""Tests of docs/politeness.md for the http module, with a fake clock and fake sites."""
+
+import gzip
+import random
+import sqlite3
+from dataclasses import replace
+from datetime import timedelta
+from email.utils import format_datetime
+from pathlib import Path
+
+import httpx
+import pytest
+from fakes import START, FakeClock, FakeWeb, html, robots
+
+from collect_prices import db
+from collect_prices.config import Config, NetworkConfig
+from collect_prices.http import (
+    Blocked,
+    BudgetExhausted,
+    Disallowed,
+    HostStopped,
+    IdentificationError,
+    PoliteClient,
+    RequestFailed,
+    SourceSpec,
+)
+from collect_prices.http.client import mask_url, parse_retry_after
+
+AVRIL = SourceSpec("avril", frozenset({"avril.ca"}))
+ROBOTS = "https://avril.ca/robots.txt"
+PAGE = "https://avril.ca/fr/lait-2-4-l-123.html"
+PAGE2 = "https://avril.ca/fr/oeufs-12-456.html"
+NETWORK = NetworkConfig(
+    contact_url="https://prices.owner.test/about", contact_email="me@owner.test"
+)
+
+
+@pytest.fixture
+def conn() -> sqlite3.Connection:
+    return db.open_database(":memory:")
+
+
+@pytest.fixture
+def clock() -> FakeClock:
+    return FakeClock()
+
+
+@pytest.fixture
+def web(clock: FakeClock) -> FakeWeb:
+    return FakeWeb(clock, {ROBOTS: robots(), PAGE: html(), PAGE2: html()})
+
+
+class Env:
+    """A database, a fake clock and fake sites; ``client()`` starts a new run."""
+
+    def __init__(self, conn: sqlite3.Connection, clock: FakeClock, web: FakeWeb, tmp: Path):
+        self.conn, self.clock, self.web, self.tmp = conn, clock, web, tmp
+        self.network = NETWORK
+
+    def client(self, **kwargs) -> PoliteClient:
+        run_id = self.conn.execute(
+            "INSERT INTO runs (command, started_at) VALUES ('test', ?) RETURNING id",
+            (db.format_timestamp(self.clock.now()),),
+        ).fetchone()[0]
+        config = Config(self.tmp / "state", self.tmp / "db", self.tmp / "b.csv", self.network)
+        return PoliteClient(
+            self.conn,
+            config,
+            run_id,
+            clock=self.clock,
+            rng=random.Random(7),
+            transport=self.web.transport,
+            **kwargs,
+        )
+
+    def configure(self, **network) -> None:
+        self.network = replace(self.network, **network)
+
+    def count(self, table: str, where: str = "1") -> int:
+        return self.conn.execute(f"SELECT count(*) FROM {table} WHERE {where}").fetchone()[0]
+
+
+@pytest.fixture
+def env(conn: sqlite3.Connection, clock: FakeClock, web: FakeWeb, tmp_path: Path) -> Env:
+    return Env(conn, clock, web, tmp_path)
+
+
+# --------------------------------------------------------------- identification
+
+
+@pytest.mark.parametrize(
+    ("url", "email", "key"),
+    [
+        ("", "me@owner.test", "network.contact_url"),
+        ("https://example.org/x", "me@owner.test", "network.contact_url"),
+        ("https://www.example.com/x", "me@owner.test", "network.contact_url"),
+        ("http://localhost:8000/", "me@owner.test", "network.contact_url"),
+        ("https://prices.owner.test", "", "network.contact_email"),
+        ("https://prices.owner.test", "prices@example.org", "network.contact_email"),
+        ("https://prices.owner.test", "not an email", "network.contact_email"),
+    ],
+)
+def test_no_request_without_real_contact(env: Env, url: str, email: str, key: str) -> None:
+    env.configure(contact_url=url, contact_email=email)
+    with pytest.raises(IdentificationError, match=key):
+        env.client()
+    assert env.web.requests == []
+
+
+def test_headers_are_honest_and_complete(env: Env) -> None:
+    with env.client() as client:
+        client.get(AVRIL, PAGE)
+    assert env.web.urls() == [ROBOTS, PAGE]
+    for request in env.web.requests:
+        assert request.headers["user-agent"].startswith("collect-prices/")
+        assert request.headers["user-agent"].endswith(
+            "(+https://prices.owner.test/about; me@owner.test)"
+        )
+        assert request.headers["from"] == "me@owner.test"
+        assert request.headers["accept-language"] == "fr-CA,fr;q=0.9"
+        assert "gzip" in request.headers["accept-encoding"]
+        assert set(request.headers.keys()) <= {
+            "host", "user-agent", "from", "accept", "accept-encoding", "accept-language",
+            "if-none-match", "if-modified-since",
+        }  # fmt: skip
+    assert env.web.requests[0].headers["accept"] == "text/plain"
+    assert env.web.requests[1].headers["accept"].startswith("text/html")
+
+
+def test_no_cookies_are_kept(env: Env) -> None:
+    env.web.routes[PAGE] = html(headers={"set-cookie": "store=42; path=/"})
+    with env.client() as client:
+        client.get(AVRIL, PAGE)
+        client.get(AVRIL, PAGE2)
+    assert all("cookie" not in request.headers for request in env.web.requests)
+
+
+def test_compressed_body_is_decoded(env: Env) -> None:
+    body = gzip.compress(b"<html><title>Lait</title></html>")
+    env.web.routes[PAGE] = httpx.Response(
+        200, headers={"content-encoding": "gzip", "content-type": "text/html"}, content=body
+    )
+    with env.client() as client:
+        assert client.get(AVRIL, PAGE).body == b"<html><title>Lait</title></html>"
+
+
+def test_url_outside_source_is_refused(env: Env) -> None:
+    with env.client() as client, pytest.raises(ValueError, match="not on a host"):
+        client.get(AVRIL, "https://www.metro.ca/")
+    assert env.web.requests == []
+
+
+# ------------------------------------------------------------------ robots.txt
+
+
+def test_disallowed_url_is_never_sent(env: Env) -> None:
+    search = "https://avril.ca/catalogsearch/result/?q=lait"
+    with env.client() as client, pytest.raises(Disallowed):
+        client.get(AVRIL, search)
+    assert env.web.urls() == [ROBOTS]
+    assert env.count("incidents", "kind = 'robots_disallow'") == 1
+
+
+def test_redirect_target_is_checked_against_robots(env: Env) -> None:
+    env.web.routes[PAGE] = httpx.Response(301, headers={"location": "/catalogsearch/result/"})
+    with env.client() as client, pytest.raises(Disallowed):
+        client.get(AVRIL, PAGE)
+    assert env.web.urls() == [ROBOTS, PAGE]
+
+
+def test_allowed_redirect_is_followed_and_counted(env: Env) -> None:
+    env.web.routes[PAGE] = httpx.Response(301, headers={"location": PAGE2})
+    with env.client() as client:
+        assert client.get(AVRIL, PAGE).url == PAGE2
+    assert env.web.urls() == [ROBOTS, PAGE, PAGE2]
+    assert env.count("http_requests") == 3
+
+
+def test_robots_cache_lasts_24_hours_then_conditional(env: Env) -> None:
+    env.web.routes[ROBOTS] = robots(headers={"etag": '"r1"'})
+    with env.client() as client:
+        client.get(AVRIL, PAGE)
+    env.clock.advance(23 * 3600)
+    with env.client() as client:
+        client.get(AVRIL, PAGE)
+    assert env.web.urls().count(ROBOTS) == 1
+    env.clock.advance(2 * 3600)
+    env.web.routes[ROBOTS] = httpx.Response(304)
+    with env.client() as client:
+        client.get(AVRIL, PAGE)
+        with pytest.raises(Disallowed):  # the cached rules still apply after a 304
+            client.get(AVRIL, "https://avril.ca/catalogsearch/x")
+    robots_requests = [r for r in env.web.requests if str(r.url) == ROBOTS]
+    assert robots_requests[-1].headers["if-none-match"] == '"r1"'
+
+
+@pytest.mark.parametrize("status", [404, 410, 400, 405])
+def test_unavailable_robots_allows_all(env: Env, status: int) -> None:
+    env.web.routes[ROBOTS] = robots("", status_code=status)
+    with env.client() as client:
+        assert client.get(AVRIL, "https://avril.ca/catalogsearch/x").status == 404
+    assert env.count("source_state", "breaker != 'closed'") == 0
+
+
+@pytest.mark.parametrize("status", [401, 403, 418, 429])
+def test_refused_robots_trips_breaker(env: Env, status: int) -> None:
+    env.web.routes[ROBOTS] = robots("", status_code=status)
+    with env.client() as client, pytest.raises(Blocked):
+        client.get(AVRIL, PAGE)
+    assert env.web.urls() == [ROBOTS]
+    assert env.count("source_state", "breaker = 'open'") == 1
+
+
+def test_robots_challenge_page_trips_breaker(env: Env) -> None:
+    env.web.routes[ROBOTS] = html("<title>Just a moment...</title>", status_code=200)
+    with env.client() as client, pytest.raises(Blocked):
+        client.get(AVRIL, PAGE)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        robots("", status_code=500),
+        robots("", status_code=503),
+        httpx.ConnectError("refused"),
+        httpx.ReadTimeout("slow"),
+    ],
+)
+def test_unreachable_robots_disallows_host_for_run(env: Env, answer: object) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if isinstance(answer, Exception):
+            raise answer
+        assert isinstance(answer, httpx.Response)
+        return answer
+
+    env.web.routes[ROBOTS] = handler
+    with env.client() as client:
+        with pytest.raises(HostStopped):
+            client.get(AVRIL, PAGE)
+        with pytest.raises(HostStopped):
+            client.get(AVRIL, PAGE2)
+    assert env.web.urls() == [ROBOTS]  # no retry, no page
+    with env.client() as client:  # the next run tries again
+        env.web.routes[ROBOTS] = robots()
+        client.get(AVRIL, PAGE)
+
+
+def test_stale_robots_copy_is_used_for_7_days(env: Env) -> None:
+    with env.client() as client:
+        client.get(AVRIL, PAGE)
+    env.web.routes[ROBOTS] = robots("", status_code=503)
+    env.clock.advance(3 * 86400)
+    with env.client() as client:
+        client.get(AVRIL, PAGE)
+        with pytest.raises(Disallowed):
+            client.get(AVRIL, "https://avril.ca/catalogsearch/x")
+    env.clock.advance(6 * 86400)
+    with env.client() as client, pytest.raises(HostStopped):
+        client.get(AVRIL, PAGE)
+
+
+def test_robots_unreachable_for_30_days_records_incident(env: Env) -> None:
+    env.web.routes[ROBOTS] = robots("", status_code=503)
+    with env.client() as client, pytest.raises(HostStopped):
+        client.get(AVRIL, PAGE)
+    assert env.count("incidents", "kind = 'robots_unreachable'") == 0
+    env.clock.advance(31 * 86400)
+    with env.client() as client, pytest.raises(HostStopped):
+        client.get(AVRIL, PAGE)
+    assert env.count("incidents", "kind = 'robots_unreachable'") == 1
+
+
+def test_robots_redirects_to_other_host_are_followed(env: Env) -> None:
+    cdn = "https://cdn.avril-static.test/robots.txt"
+    env.web.routes[ROBOTS] = httpx.Response(301, headers={"location": cdn})
+    env.web.routes[cdn] = robots("User-agent: *\nDisallow: /fr/\n")
+    with env.client() as client, pytest.raises(Disallowed):
+        client.get(AVRIL, PAGE)
+    assert env.web.urls() == [ROBOTS, cdn]
+
+
+def test_too_many_robots_redirects_disallow_all(env: Env) -> None:
+    for hop in range(7):
+        url = ROBOTS if hop == 0 else f"https://avril.ca/robots{hop}.txt"
+        env.web.routes[url] = httpx.Response(
+            302, headers={"location": f"https://avril.ca/robots{hop + 1}.txt"}
+        )
+    with env.client() as client, pytest.raises(HostStopped):
+        client.get(AVRIL, PAGE)
+    assert len(env.web.requests) == 6  # the first request and 5 redirects
+    assert env.count("incidents", "kind = 'robots_redirects'") == 1
+
+
+# --------------------------------------------------------------------- delays
+
+
+def test_delay_between_requests_to_one_host(env: Env) -> None:
+    with env.client() as client:
+        for url in [PAGE, PAGE2, PAGE, PAGE2]:
+            client.get(AVRIL, url)
+    gaps = [(b - a).total_seconds() for a, b in zip(env.web.times, env.web.times[1:], strict=False)]
+    assert len(gaps) == 4
+    assert all(45 <= gap <= 75 for gap in gaps)
+    assert len({round(gap, 3) for gap in gaps}) > 1  # jitter changes each time
+
+
+def test_crawl_delay_larger_than_min_delay(env: Env) -> None:
+    env.web.routes[ROBOTS] = robots("User-agent: *\nCrawl-delay: 120\n")
+    with env.client() as client:
+        client.get(AVRIL, PAGE)
+        client.get(AVRIL, PAGE2)
+    gap = (env.web.times[2] - env.web.times[1]).total_seconds()
+    assert 120 <= gap <= 150
+
+
+def test_crawl_delay_smaller_than_min_delay_is_ignored(env: Env) -> None:
+    env.web.routes[ROBOTS] = robots("User-agent: *\nCrawl-delay: 2\n")
+    with env.client() as client:
+        client.get(AVRIL, PAGE)
+    assert (env.web.times[1] - env.web.times[0]).total_seconds() >= 45
+
+
+def test_delay_is_kept_across_runs(env: Env) -> None:
+    with env.client() as client:
+        client.get(AVRIL, PAGE)
+    env.clock.advance(5)
+    with env.client() as client:  # a new run, a new client: the delay comes from the db
+        client.get(AVRIL, PAGE2)
+    assert (env.web.times[-1] - env.web.times[-2]).total_seconds() >= 45
+
+
+def test_jitter_is_in_range(env: Env) -> None:
+    env.configure(jitter_seconds=0)
+    with env.client() as client:
+        client.get(AVRIL, PAGE)
+        client.get(AVRIL, PAGE2)
+    assert (env.web.times[2] - env.web.times[1]).total_seconds() == 45
+
+
+# -------------------------------------------------------------------- budgets
+
+
+def test_run_budget_counts_robots_and_redirects(env: Env) -> None:
+    env.configure(requests_per_run=3)
+    env.web.routes[PAGE] = httpx.Response(301, headers={"location": PAGE2})
+    with env.client() as client:
+        client.get(AVRIL, PAGE)  # robots.txt, PAGE, PAGE2: 3 requests
+        assert client.budget_left("avril.ca") == 0
+        with pytest.raises(BudgetExhausted):
+            client.get(AVRIL, PAGE2)
+    assert len(env.web.requests) == 3
+    with env.client() as client:  # a new run has a new run budget
+        client.get(AVRIL, PAGE2)
+
+
+def test_day_budget_is_read_from_the_database(env: Env) -> None:
+    env.configure(requests_per_day=3)
+    with env.client() as client:
+        client.get(AVRIL, PAGE)
+        client.get(AVRIL, PAGE2)
+    with env.client() as client, pytest.raises(BudgetExhausted):
+        client.get(AVRIL, PAGE)
+    env.clock.advance(86400)  # next day in Montreal
+    with env.client() as client:
+        client.get(AVRIL, PAGE)
+
+
+def test_week_budget(env: Env) -> None:
+    env.configure(requests_per_week=5)
+    with env.client() as client:
+        client.get(AVRIL, PAGE)  # robots.txt and the page
+    env.clock.advance(86400)  # Tuesday: robots.txt is 24 h old, fetched again
+    with env.client() as client:
+        client.get(AVRIL, PAGE)
+        client.get(AVRIL, PAGE2)  # fifth request of the week
+    env.clock.advance(86400)
+    with env.client() as client, pytest.raises(BudgetExhausted):
+        client.get(AVRIL, PAGE)
+    env.clock.advance(5 * 86400)  # next Monday
+    with env.client() as client:
+        client.get(AVRIL, PAGE)
+
+
+def test_retries_count_against_budget(env: Env) -> None:
+    env.configure(requests_per_run=3)
+    env.web.routes[PAGE] = [html(status_code=503), html(status_code=503), html()]
+    with env.client() as client, pytest.raises(BudgetExhausted):
+        client.get(AVRIL, PAGE)
+    assert len(env.web.requests) == 3
+
+
+# -------------------------------------------------------------------- retries
+
+
+@pytest.mark.parametrize("status", [502, 503, 504])
+def test_transient_status_is_retried_with_backoff(env: Env, status: int) -> None:
+    env.web.routes[PAGE] = [html(status_code=status), html()]
+    with env.client() as client:
+        assert client.get(AVRIL, PAGE).status == 200
+    assert env.web.urls() == [ROBOTS, PAGE, PAGE]
+    gap = (env.web.times[2] - env.web.times[1]).total_seconds()
+    assert 45 <= gap <= 120 + 30  # max(delay, backoff of attempt 1: 0..120 s)
+
+
+def test_retries_give_up_after_two(env: Env) -> None:
+    env.web.routes[PAGE] = html(status_code=503)
+    with env.client() as client:
+        with pytest.raises(RequestFailed):
+            client.get(AVRIL, PAGE)
+        with pytest.raises(HostStopped):  # three transient errors in a row
+            client.get(AVRIL, PAGE2)
+    assert env.web.urls().count(PAGE) == 3
+
+
+def test_three_transient_errors_stop_the_host(env: Env) -> None:
+    env.configure(max_retries=1)
+    env.web.routes[PAGE] = html(status_code=503)
+    with env.client() as client:
+        with pytest.raises(RequestFailed):
+            client.get(AVRIL, PAGE)  # two failures
+        with pytest.raises(HostStopped):
+            client.get(AVRIL, PAGE)  # third failure stops the host
+        with pytest.raises(HostStopped):
+            client.get(AVRIL, PAGE2)
+    assert env.web.urls().count(PAGE) == 3
+
+
+def test_408_is_retried_once(env: Env) -> None:
+    env.web.routes[PAGE] = html(status_code=408)
+    with env.client() as client, pytest.raises(RequestFailed):
+        client.get(AVRIL, PAGE)
+    assert env.web.urls().count(PAGE) == 2
+
+
+@pytest.mark.parametrize("status", [500, 501, 400, 405])
+def test_other_errors_are_not_retried(env: Env, status: int) -> None:
+    env.web.routes[PAGE] = html(status_code=status)
+    with env.client() as client, pytest.raises(RequestFailed):
+        client.get(AVRIL, PAGE)
+    assert env.web.urls().count(PAGE) == 1
+
+
+@pytest.mark.parametrize("status", [404, 410])
+def test_gone_is_returned_without_retry(env: Env, status: int) -> None:
+    env.web.routes[PAGE] = html(status_code=status)
+    with env.client() as client:
+        assert client.get(AVRIL, PAGE).status == status
+    assert env.web.urls().count(PAGE) == 1
+
+
+def test_network_errors_are_retried(env: Env) -> None:
+    calls = []
+
+    def flaky(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if len(calls) == 1:
+            raise httpx.ConnectTimeout("slow")
+        return html()
+
+    env.web.routes[PAGE] = flaky
+    with env.client() as client:
+        assert client.get(AVRIL, PAGE).status == 200
+    assert env.count("http_requests", "error_kind = 'timeout'") == 1
+
+
+def test_retry_after_in_seconds(env: Env) -> None:
+    env.web.routes[PAGE] = [html(status_code=503, headers={"retry-after": "600"}), html()]
+    with env.client() as client:
+        client.get(AVRIL, PAGE)
+    gap = (env.web.times[2] - env.web.times[1]).total_seconds()
+    assert 600 <= gap <= 630
+
+
+def test_retry_after_as_date(env: Env) -> None:
+    answers = []
+
+    def later(request: httpx.Request) -> httpx.Response:
+        answers.append(request)
+        if len(answers) > 1:
+            return html()
+        moment = env.clock.now() + timedelta(seconds=300)
+        return html(status_code=503, headers={"retry-after": format_datetime(moment, usegmt=True)})
+
+    env.web.routes[PAGE] = later
+    with env.client() as client:
+        client.get(AVRIL, PAGE)
+    gap = (env.web.times[2] - env.web.times[1]).total_seconds()
+    assert 300 <= gap <= 330
+
+
+def test_long_retry_after_sets_not_before(env: Env) -> None:
+    env.web.routes[PAGE] = html(status_code=503, headers={"retry-after": "7200"})
+    with env.client() as client:
+        with pytest.raises(HostStopped):
+            client.get(AVRIL, PAGE)
+        with pytest.raises(HostStopped):
+            client.get(AVRIL, PAGE2)
+    sent = len(env.web.requests)
+    env.clock.advance(3600)
+    with env.client() as client, pytest.raises(HostStopped):
+        client.get(AVRIL, PAGE)
+    assert len(env.web.requests) == sent
+    env.clock.advance(3601)
+    env.web.routes[PAGE] = html()
+    with env.client() as client:
+        client.get(AVRIL, PAGE)
+
+
+def test_parse_retry_after() -> None:
+    assert parse_retry_after("120", START) == 120
+    assert (
+        parse_retry_after(format_datetime(START + timedelta(minutes=2), usegmt=True), START) == 120
+    )
+    assert parse_retry_after(format_datetime(START - timedelta(minutes=2), usegmt=True), START) == 0
+    assert parse_retry_after("soon", START) is None
+    assert parse_retry_after(None, START) is None
+
+
+def test_body_too_large_fails_without_retry(env: Env) -> None:
+    env.configure(max_body_bytes=1024)
+    env.web.routes[PAGE] = html("x" * 5000)
+    with env.client() as client, pytest.raises(RequestFailed, match="too_large"):
+        client.get(AVRIL, PAGE)
+    assert env.web.urls().count(PAGE) == 1
+
+
+# -------------------------------------------------------------------- breaker
+
+
+@pytest.mark.parametrize("status", [401, 403, 407, 418, 429, 451])
+def test_blocking_status_trips_the_breaker(env: Env, status: int) -> None:
+    env.web.routes[PAGE] = html("<p>no</p>", status_code=status, headers={"retry-after": "60"})
+    with env.client() as client:
+        with pytest.raises(Blocked):
+            client.get(AVRIL, PAGE)
+        with pytest.raises(Blocked):
+            client.get(AVRIL, PAGE2)
+    assert env.web.urls() == [ROBOTS, PAGE]  # never retried
+    incident = env.conn.execute("SELECT * FROM incidents").fetchone()
+    assert (incident["kind"], incident["status"]) == ("breaker", status)
+    assert Path(incident["raw_path"]).is_file()
+    with env.client() as client, pytest.raises(Blocked):  # closed for the rest of the week
+        client.get(AVRIL, PAGE)
+    assert len(env.web.requests) == 2
+
+
+def test_challenge_with_200_trips_the_breaker(env: Env) -> None:
+    env.web.routes[PAGE] = html('<div class="g-recaptcha"></div>')
+    with env.client() as client, pytest.raises(Blocked, match="captcha:body"):
+        client.get(AVRIL, PAGE)
+
+
+def test_normal_cloudflare_page_does_not_trip(env: Env) -> None:
+    env.web.routes[PAGE] = html(headers={"server": "cloudflare", "set-cookie": "__cf_bm=x"})
+    with env.client() as client:
+        assert client.get(AVRIL, PAGE).status == 200
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "https://avril.ca/cdn-cgi/challenge-platform/x",
+        "https://avril.ca/fr/customer/account/login/",
+        "https://other-host.test/fr/page.html",
+    ],
+)
+def test_bad_redirect_trips_the_breaker(env: Env, location: str) -> None:
+    env.web.routes[PAGE] = httpx.Response(302, headers={"location": location})
+    with env.client() as client, pytest.raises(Blocked):
+        client.get(AVRIL, PAGE)
+    assert location not in env.web.urls()
+
+
+def test_breaker_closes_next_week_then_disables_on_second_trip(env: Env) -> None:
+    env.web.routes[PAGE] = html(status_code=403)
+    with env.client() as client, pytest.raises(Blocked):
+        client.get(AVRIL, PAGE)
+    env.clock.advance(7 * 86400)
+    env.web.routes[PAGE] = html()
+    with env.client() as client:  # one try in the new week
+        client.get(AVRIL, PAGE)
+    env.web.routes[PAGE] = html(status_code=403)
+    with env.client() as client, pytest.raises(Blocked):
+        client.get(AVRIL, PAGE2)
+        client.get(AVRIL, PAGE)
+    with env.client() as client, pytest.raises(Blocked):
+        client.get(AVRIL, PAGE2)
+    env.web.routes[PAGE2] = html(status_code=403)
+    with env.client() as client, pytest.raises(Blocked):
+        client.get(AVRIL, PAGE2)
+    state = env.conn.execute("SELECT breaker FROM source_state").fetchone()[0]
+    assert state == "disabled"
+    env.clock.advance(14 * 86400)
+    sent = len(env.web.requests)
+    with env.client() as client, pytest.raises(Blocked, match="source reset"):
+        client.get(AVRIL, PAGE)
+    assert len(env.web.requests) == sent
+
+
+def test_trip_in_non_consecutive_weeks_does_not_disable(env: Env) -> None:
+    env.web.routes[PAGE] = html(status_code=403)
+    with env.client() as client, pytest.raises(Blocked):
+        client.get(AVRIL, PAGE)
+    env.clock.advance(14 * 86400)
+    with env.client() as client, pytest.raises(Blocked):
+        client.get(AVRIL, PAGE)
+    assert env.conn.execute("SELECT breaker FROM source_state").fetchone()[0] == "open"
+
+
+def test_three_unparsable_pages_trip_the_breaker(env: Env) -> None:
+    with env.client() as client:
+        client.report_unparsable(AVRIL, PAGE, b"<html>?</html>")
+        client.report_parsed(AVRIL)
+        client.report_unparsable(AVRIL, PAGE, b"<html>?</html>")
+        client.report_unparsable(AVRIL, PAGE, b"<html>?</html>")
+        assert env.count("source_state", "breaker = 'closed'") == 1
+        with pytest.raises(Blocked, match="3 unparsable"):
+            client.report_unparsable(AVRIL, PAGE, b"<html>?</html>")
+    assert len(list((env.tmp / "state" / "raw").rglob("*.gz"))) == 4
+
+
+def test_incident_headers_have_no_cookie_value(env: Env) -> None:
+    env.web.routes[PAGE] = html(status_code=403, headers={"set-cookie": "session=SECRET"})
+    with env.client() as client, pytest.raises(Blocked):
+        client.get(AVRIL, PAGE)
+    headers = env.conn.execute("SELECT headers FROM incidents").fetchone()[0]
+    assert "SECRET" not in headers
+    assert "session=<removed>" in headers
+
+
+# ------------------------------------------------------- conditional requests
+
+
+def test_etag_and_last_modified_are_sent_back(env: Env) -> None:
+    validators = {"etag": '"v1"', "last-modified": "Mon, 07 Dec 2026 10:00:00 GMT"}
+    env.web.routes[PAGE] = [html(headers=validators), httpx.Response(304)]
+    with env.client() as client:
+        assert not client.get(AVRIL, PAGE).not_modified
+        response = client.get(AVRIL, PAGE)
+    assert response.not_modified
+    last = env.web.requests[-1]
+    assert last.headers["if-none-match"] == '"v1"'
+    assert last.headers["if-modified-since"] == "Mon, 07 Dec 2026 10:00:00 GMT"
+    assert env.count("http_requests", "cache = 'hit-304'") == 1
+
+
+# ---------------------------------------------------------------------- misc
+
+
+def test_request_rows_and_masked_urls(env: Env) -> None:
+    url = "https://avril.ca/fr/page.html?token=abc&q=lait"
+    env.web.routes[url] = html()
+    with env.client() as client:
+        client.get(AVRIL, url)
+    stored = env.conn.execute("SELECT url FROM http_requests WHERE is_robots = 0").fetchone()[0]
+    assert "abc" not in stored
+    assert mask_url(url) == "https://avril.ca/fr/page.html?token=***&q=lait"
+    assert mask_url(PAGE) == PAGE
+
+
+def test_keep_raw_saves_successful_bodies(env: Env) -> None:
+    env.configure(keep_raw=True)
+    with env.client() as client:
+        client.get(AVRIL, PAGE)
+    assert len(list((env.tmp / "state" / "raw" / "avril").rglob("*.gz"))) == 1
+
+
+def test_min_gap_between_hosts(env: Env) -> None:
+    other = SourceSpec("other", frozenset({"other.test"}))
+    env.web.routes["https://other.test/robots.txt"] = robots("", status_code=404)
+    env.web.routes["https://other.test/"] = html()
+    with env.client(min_gap_between_requests=10) as client:
+        client.get(AVRIL, PAGE)
+        client.get(other, "https://other.test/")
+    gaps = [(b - a).total_seconds() for a, b in zip(env.web.times, env.web.times[1:], strict=False)]
+    assert gaps[1] >= 10  # avril page, then other.test robots.txt
