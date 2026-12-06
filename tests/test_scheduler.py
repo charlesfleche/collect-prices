@@ -239,3 +239,52 @@ def test_finish_task_rejects_unknown_state(tmp_path: Path) -> None:
     task = scheduler.Task(1, "avril", "2026-W50", None, "https://avril.ca/", 0)
     with pytest.raises(ValueError, match="final"):
         scheduler.finish_task(conn, task, "pending", MONDAY)
+
+
+def test_a_match_accepted_during_the_week_joins_the_list(tmp_path: Path) -> None:
+    """Review of milestone 2, Q3."""
+    world = World(tmp_path, 4)
+    world.run_at(MONDAY + timedelta(hours=2))
+    extra = "https://avril.ca/fr/new.html"
+    world.web.routes[extra] = html()
+    world.candidates = [*world.candidates[1:], (None, extra)]  # one removed, one added
+    world.run_at(MONDAY + timedelta(days=1, hours=2))
+    rows = dict(world.conn.execute("SELECT url, state FROM tasks WHERE iso_week = '2026-W50'"))
+    assert extra in rows
+    first = urls(4)[0]
+    assert rows[first] in {"done", "skipped"}
+    if rows[first] == "skipped":
+        reason = world.conn.execute("SELECT reason FROM tasks WHERE url = ?", (first,))
+        assert reason.fetchone()[0] == "match removed"
+
+
+def test_two_products_with_one_url_warn(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """Review of milestone 2, N5."""
+    world = World(tmp_path, 1)
+    world.candidates = [(None, urls(1)[0]), (None, urls(1)[0])]
+    world.run_at(MONDAY + timedelta(hours=2))
+    assert "duplicate-url source=avril" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("monday", "hours"),
+    [
+        (datetime(2026, 10, 26, tzinfo=MONTREAL), 169),  # 2026-W44: fall back, 25-hour day
+        (datetime(2027, 3, 8, tzinfo=MONTREAL), 167),  # 2027-W10: spring forward
+        (datetime(2026, 12, 28, tzinfo=MONTREAL), 168),  # 2026-W53
+    ],
+)
+def test_dst_weeks_and_week_53(monday: datetime, hours: int) -> None:
+    """Review of milestone 2, N4: what the reviewer checked by hand stays checked."""
+    from collect_prices.http.clock import week_end, week_start
+
+    start = monday.astimezone(UTC)
+    assert scheduler.runs_left(start, DEFAULT_TIMER_STARTS) == 29
+    assert week_end(start) - week_start(start) == timedelta(hours=hours)
+    assert week_start(start) == start
+
+
+def test_new_year_is_in_week_53() -> None:
+    from collect_prices.http.clock import iso_week
+
+    assert iso_week(datetime(2027, 1, 1, 12, tzinfo=UTC)) == "2026-W53"

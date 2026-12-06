@@ -4,7 +4,8 @@ Each enabled source has one task list per ISO week, built from the accepted prod
 matches. At each run, for each source:
 
 1. Close the lists of past weeks: their pending tasks become ``skipped`` ("week ended").
-2. Create the list of the current week if there is none.
+2. Create the list of the current week, or bring it in line with the accepted
+   matches: new matches join it, pending tasks of removed matches are skipped.
 3. Reset the tasks left ``running`` by an interrupted run to ``pending``.
 4. ``quota = min(ceil(pending / runs_left), budget left)``, where ``runs_left`` counts
    the planned timer starts until the end of the week, this run included.
@@ -140,6 +141,65 @@ def preview(
         return plan(conn, client, job, timer_starts, rng)
 
 
+def _sync_week_list(
+    conn: sqlite3.Connection, job: SourceJob, week: str, stamp: str, week_budget: int
+) -> None:
+    """Make the task list of the week follow the accepted matches (review m2, Q3).
+
+    A match accepted during the week joins the list at the next run, and the quota
+    of each run is computed again from the pending tasks. A pending task whose match
+    is gone (removed, or its basket item made inactive) becomes ``skipped``. Tasks
+    already run this week stay as they are.
+    """
+    key = job.spec.key
+    by_url: dict[str, list[int | None]] = {}
+    for product_id, url in job.candidates:
+        by_url.setdefault(url, []).append(product_id)
+    for url, products in by_url.items():
+        if len(products) > 1:
+            # One request serves one product: the others get no observation (m2, N5).
+            log.warning(
+                "duplicate-url source=%s url=%s products=%s: only the first one is read;"
+                " fix the matches",
+                key,
+                url,
+                products,
+            )
+    known = {
+        row[0]: row[1]
+        for row in conn.execute(
+            "SELECT url, state FROM tasks WHERE source = ? AND iso_week = ?", (key, week)
+        )
+    }
+    new = [(key, week, products[0], url, stamp) for url, products in by_url.items()
+           if url not in known]  # fmt: skip
+    conn.executemany(
+        """INSERT INTO tasks (source, iso_week, product_id, url, updated_at)
+           VALUES (?, ?, ?, ?, ?)""",
+        new,
+    )
+    removed = [url for url, state in known.items() if url not in by_url and state == "pending"]
+    conn.executemany(
+        """UPDATE tasks SET state = 'skipped', reason = 'match removed', updated_at = ?
+           WHERE source = ? AND iso_week = ? AND url = ?""",
+        [(stamp, key, week, url) for url in removed],
+    )
+    if not known:
+        log.info("week-list source=%s week=%s tasks=%d", key, week, len(new))
+    elif new or removed:
+        log.info("week-list-changed source=%s added=%d removed=%d", key, len(new), len(removed))
+    if not known or new:
+        count = len(by_url)
+        if count > week_budget:
+            log.warning(
+                "week-list-too-long source=%s tasks=%d week_budget=%d: shorten the"
+                " list or raise network.requests_per_week (within the hard limit)",
+                key,
+                count,
+                week_budget,
+            )
+
+
 def _prepare_week(conn: sqlite3.Connection, job: SourceJob, now: datetime, week_budget: int) -> str:
     week = iso_week(now)
     stamp = db.format_timestamp(now)
@@ -149,25 +209,7 @@ def _prepare_week(conn: sqlite3.Connection, job: SourceJob, now: datetime, week_
            WHERE source = ? AND iso_week < ? AND state IN ('pending', 'running')""",
         (stamp, key, week),
     ).rowcount
-    exists = conn.execute(
-        "SELECT 1 FROM tasks WHERE source = ? AND iso_week = ? LIMIT 1", (key, week)
-    ).fetchone()
-    if exists is None:
-        conn.executemany(
-            """INSERT OR IGNORE INTO tasks (source, iso_week, product_id, url, updated_at)
-               VALUES (?, ?, ?, ?, ?)""",
-            [(key, week, product_id, url, stamp) for product_id, url in job.candidates],
-        )
-        count = len(job.candidates)
-        log.info("week-list source=%s week=%s tasks=%d", key, week, count)
-        if count > week_budget:
-            log.warning(
-                "week-list-too-long source=%s tasks=%d week_budget=%d: shorten the"
-                " list or raise network.requests_per_week (within the hard limit)",
-                key,
-                count,
-                week_budget,
-            )
+    _sync_week_list(conn, job, week, stamp, week_budget)
     reset = conn.execute(
         """UPDATE tasks SET state = 'pending', updated_at = ?
            WHERE source = ? AND iso_week = ? AND state = 'running'""",

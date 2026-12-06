@@ -54,6 +54,10 @@ The reference CSV files (the basket, the StatCan product list, and later the acc
 
 A systemd timer starts the collector several times a day at random times. At each start, the scheduler computes the work that is still due for the current ISO week. It does a share of that work in proportion to the time left in the week. Each host has a request budget per run and per day, and a minimum delay with random jitter between two requests. All values come from the configuration, with safe defaults from `docs/politeness.md`.
 
+The task list of a week follows the accepted matches. At each run, a new match joins the list, and the pending task of a removed match becomes `skipped`. The quota of each run is computed again from the pending tasks. So a match that a person accepts on Tuesday is read in the same week. Tasks that already ran this week do not run again.
+
+The planned timer starts (`schedule.timer_starts`) and the `OnCalendar=` lines of the timer unit are the same data. In milestone 7, one Ansible variable writes both files, so they cannot differ. The program does not read the timer unit: it cannot run `systemctl` (no external program outside the `http` module, and the service runs as a `DynamicUser`).
+
 ## Deployment
 
 The repository contains a draft Ansible role in `deploy/ansible/collect_prices/`. It follows the `slack_metrics` role of the owner's `ansible-automation` repository: a `DynamicUser` service, `StateDirectory=collect-prices` for the database and the reports, `LoadCredential` for the Google service account key, and a hardened unit. The owner copies the role into `ansible-automation` after a test with Molecule.
