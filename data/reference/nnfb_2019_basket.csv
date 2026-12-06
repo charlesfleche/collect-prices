@@ -1,4 +1,4 @@
-item_id,source_id,name_en,name_fr,category,reference_quantity,reference_unit,normalization_unit,size_basis,statcan_product,statcan_match,statcan_vector_quebec,statcan_vector_canada,notes
+item_id,official_name,name_en,name_fr,category,reference_quantity,reference_unit,normalization_unit,size_basis,statcan_product,statcan_match,statcan_vector_quebec,statcan_vector_canada,notes
 green_beans_frozen,"Green beans, frozen","Green beans, frozen",Haricots verts surgelés,vegetables_and_fruit,750,g,kg,statcan,"Frozen green beans, 750 grams",exact,v1353834505,v1353834321,"Plain cut or whole green beans, no sauce. Store brand OK. Common bags 500 g to 1 kg."
 broccoli_frozen,"Broccoli, frozen","Broccoli, frozen",Brocoli surgelé,vegetables_and_fruit,500,g,kg,statcan,"Frozen broccoli, 500 grams",exact,v1353834506,v1353834322,"Florets or cuts, no sauce or cheese. Store brand OK."
 peas_frozen,"Peas, frozen","Green peas, frozen",Pois verts surgelés,vegetables_and_fruit,750,g,kg,statcan,"Frozen peas, 750 grams",exact,v1353834509,v1353834325,"Plain green peas, no sauce. Store brand OK."

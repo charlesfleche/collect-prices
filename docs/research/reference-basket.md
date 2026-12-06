@@ -133,7 +133,7 @@ Note: some product names in the CSV end with a space (for example `"Brown rice, 
 
 ## Files
 
-- `data/reference/nnfb_2019_basket.csv`: 61 items. Columns: `item_id`, `source_id` (official Health Canada name),
+- `data/reference/nnfb_2019_basket.csv`: 61 items. Columns: `item_id`, `official_name` (official Health Canada name),
   `name_en`, `name_fr`, `category`, `reference_quantity`, `reference_unit`, `normalization_unit`, `size_basis`,
   `statcan_product`, `statcan_match`, `statcan_vector_quebec`, `statcan_vector_canada`, `notes`.
 - `data/reference/statcan_18100245_products.csv`: 110 StatCan products. Columns: `statcan_member_id`,

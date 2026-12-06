@@ -23,7 +23,7 @@ from collect_prices.units import (
 
 CSV_COLUMNS = (
     "item_id",
-    "source_id",
+    "official_name",
     "name_en",
     "name_fr",
     "category",
@@ -37,9 +37,8 @@ CSV_COLUMNS = (
     "statcan_vector_canada",
     "notes",
 )
-# Database columns, in the order of CSV_COLUMNS. The CSV calls the official Health
-# Canada name "source_id"; the database calls it "official_name".
-DB_COLUMNS = ("official_name", *CSV_COLUMNS[2:])
+# Database columns besides item_id: the same names as the CSV.
+DB_COLUMNS = CSV_COLUMNS[1:]
 _OPTIONAL = frozenset({"statcan_product", "statcan_vector_quebec", "statcan_vector_canada"})
 _ITEM_ID = re.compile(r"^[a-z0-9]+(?:_[a-z0-9]+)*$")
 _VECTOR = re.compile(r"^v\d+$")

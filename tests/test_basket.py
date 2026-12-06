@@ -12,7 +12,7 @@ BASKET_CSV = REPO / "data" / "reference" / "nnfb_2019_basket.csv"
 
 ROW = {
     "item_id": "milk_2pct",
-    "source_id": "Milk, 2% M.F.",
+    "official_name": "Milk, 2% M.F.",
     "name_en": "Milk, 2% M.F.",
     "name_fr": "Lait 2 % M.G.",
     "category": "protein_foods",
