@@ -1,5 +1,6 @@
 """match suggest: the sitemap of robots.txt, one request per 30 days, never search."""
 
+import contextlib
 import gzip
 import random
 from pathlib import Path
@@ -91,6 +92,38 @@ def test_suggest_reads_the_french_sitemap_once(
     assert len(web.requests) == 2
     clock.advance(2 * 86400)
     suggest.match_suggest(config, "avril", env, limit=2)
+    assert web.urls().count(SITEMAP) == 2
+
+
+@pytest.mark.parametrize(
+    ("answer", "error"),
+    [
+        (httpx.Response(200, content=b"x" * 6 * 1024 * 1024), "RequestFailed"),  # too large
+        (httpx.Response(200, content=b"<urlset><url>"), "not valid XML"),
+        (httpx.Response(500), "status 500"),
+    ],
+)
+def test_a_failed_attempt_counts_for_the_30_day_rule(
+    config: Config, env: operations.Environment, web: FakeWeb, answer: httpx.Response, error: str
+) -> None:
+    """Politeness review m3 S1: no new download on the next command."""
+    web.routes[SITEMAP] = answer
+    with pytest.raises(Exception):  # noqa: B017 - each failure has its own type
+        suggest.match_suggest(config, "avril", env, limit=2)
+    first = web.urls().count(SITEMAP)
+    with contextlib.suppress(Exception):
+        suggest.match_suggest(config, "avril", env, limit=2)
+    assert web.urls().count(SITEMAP) == first
+    conn = db.open_database(config.database)
+    stored = conn.execute("SELECT url_count, error FROM sitemap_fetches").fetchall()
+    assert len(stored) == 1
+    assert stored[0][0] == 0
+    assert error in stored[0][1]
+
+
+def test_force_fetches_again(config: Config, env: operations.Environment, web: FakeWeb) -> None:
+    suggest.match_suggest(config, "avril", env, limit=2)
+    suggest.match_suggest(config, "avril", env, limit=2, force=True)
     assert web.urls().count(SITEMAP) == 2
 
 

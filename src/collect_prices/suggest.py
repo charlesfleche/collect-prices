@@ -93,6 +93,10 @@ def _last_fetch(conn: sqlite3.Connection, source: str) -> datetime | None:
     return None if row[0] is None else db.parse_timestamp(row[0])
 
 
+def _attempt_error(conn: sqlite3.Connection, attempt: int, error: str) -> None:
+    conn.execute("UPDATE sitemap_fetches SET error = ? WHERE id = ?", (error[:500], attempt))
+
+
 def _choose_sitemap(adapter: WebAdapter, listed: list[str]) -> str | None:
     own = [url for url in listed if urlsplit(url).hostname in adapter.hosts]
     if adapter.sitemap_hint:
@@ -116,32 +120,40 @@ def fetch_sitemap(
             f"robots.txt of {host} lists no sitemap on the hosts of {source}:"
             f" find the product URLs by hand and write them in the matches file"
         )
-    response = client.get(spec, url, accept=SITEMAP_ACCEPT, conditional=False)
-    # The fetch counts for the 30-day rule even if the file is not usable.
+    # The attempt counts for the 30-day rule before the request, so a failure
+    # (error, block, body too large, invalid XML) never leads to a new attempt on the
+    # next command (politeness 10.1).
     stamp = db.format_timestamp(now)
+    attempt = conn.execute(
+        "INSERT INTO sitemap_fetches (source, url, fetched_at, url_count, error)"
+        " VALUES (?, ?, ?, 0, 'no answer') RETURNING id",
+        (source, url, stamp),
+    ).fetchone()[0]
+    try:
+        response = client.get(spec, url, accept=SITEMAP_ACCEPT, conditional=False)
+    except Exception as error:
+        _attempt_error(conn, attempt, f"{type(error).__name__}: {error}")
+        raise
     if not 200 <= response.status < 300:
-        conn.execute(
-            "INSERT INTO sitemap_fetches (source, url, fetched_at, url_count) VALUES (?, ?, ?, 0)",
-            (source, url, stamp),
-        )
+        _attempt_error(conn, attempt, f"status {response.status}")
         raise SitemapError(f"{url} answered {response.status}")
-    pages, children = [], []
     try:
         pages, children = parse_sitemap(response.body)
-    finally:
-        products = sorted({page for page in pages if adapter.is_product_url(page)})
-        with db.transaction(conn):
-            conn.execute(
-                "INSERT INTO sitemap_fetches (source, url, fetched_at, url_count)"
-                " VALUES (?, ?, ?, ?)",
-                (source, url, stamp, len(products)),
+    except Exception as error:
+        _attempt_error(conn, attempt, f"{type(error).__name__}: {error}")
+        raise
+    products = sorted({page for page in pages if adapter.is_product_url(page)})
+    with db.transaction(conn):
+        conn.execute(
+            "UPDATE sitemap_fetches SET url_count = ?, error = NULL WHERE id = ?",
+            (len(products), attempt),
+        )
+        if products:
+            conn.execute("DELETE FROM sitemap_urls WHERE source = ?", (source,))
+            conn.executemany(
+                "INSERT INTO sitemap_urls (source, url, fetched_at) VALUES (?, ?, ?)",
+                [(source, page, stamp) for page in products],
             )
-            if products:
-                conn.execute("DELETE FROM sitemap_urls WHERE source = ?", (source,))
-                conn.executemany(
-                    "INSERT INTO sitemap_urls (source, url, fetched_at) VALUES (?, ?, ?)",
-                    [(source, page, stamp) for page in products],
-                )
     if children:
         # One request per discovery: the child sitemaps are not fetched.
         raise SitemapError(
@@ -194,7 +206,13 @@ def match_suggest(
     env: Environment,
     *,
     limit: int,
+    force: bool = False,
 ) -> list[Suggestion]:
+    """Suggestions from the stored sitemap; fetch it if the last attempt is 30 days old.
+
+    ``force`` fetches it now: after a fix of the configuration, when the person
+    confirmed it (the CLI asks for a "yes").
+    """
     require_file(config, "match suggest")
     source = config.sources.get(source_key)
     if source is None or not source.enabled:
@@ -210,7 +228,7 @@ def match_suggest(
         try:
             last = _last_fetch(conn, source_key)
             now = env.clock.now()
-            if last is None or now - last >= SITEMAP_INTERVAL:
+            if force or last is None or now - last >= SITEMAP_INTERVAL:
                 _fetch_in_run(conn, config, adapter, source_key, env)
             else:
                 log.info(
