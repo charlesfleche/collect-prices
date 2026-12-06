@@ -164,6 +164,39 @@ def parse_size(text: str) -> Quantity:
     return Quantity(amount=amount, dimension=dimension, pieces=pieces)
 
 
+def find_size(name: str) -> tuple[str, Quantity] | None:
+    """Find the size at the end of a product name: "Lait 2 % 4 L" gives "4 L".
+
+    Many sites put the size only in the name. The longest tail of up to 4 words that
+    ``parse_size`` fully understands, that has a digit, and that does not follow a
+    number or an "x", wins; a size in parentheses
+    at the end counts too ("Tomates en dés (796 ml)"). Return None when there is none:
+    the caller records the price without a size, never a guessed one.
+    """
+    text = normalize_text(name)
+    candidates = []
+    if match := re.search(r"\(([^()]*)\)\s*$", text):
+        candidates.append(match[1].strip())
+        text = text[: match.start()].strip()
+    words = text.split()
+    tails = []
+    for count in range(min(4, len(words)), 0, -1):
+        before = words[-count - 1] if count < len(words) else ""
+        # "2 x 6 x 355 ml" must not give "6 x 355 ml": the word before the size
+        # must not continue a number or a multipack.
+        if before == "x" or re.search(r"\d", before):
+            continue
+        tails.append(" ".join(words[-count:]))
+    for candidate in [*candidates, *tails]:
+        if not re.search(r"\d", candidate):
+            continue
+        try:
+            return candidate, parse_size(candidate)
+        except UnitParseError:
+            continue
+    return None
+
+
 def _parse_number(number: str, unit: tuple[Dimension, Decimal], text: str) -> Decimal:
     """Read a number with a comma or a dot as decimal separator.
 

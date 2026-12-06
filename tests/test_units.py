@@ -10,6 +10,7 @@ from collect_prices.units import (
     UnitParseError,
     UnitPrice,
     convert,
+    find_size,
     parse_size,
     parse_unit_price,
     price_per,
@@ -285,3 +286,39 @@ def test_quantity_str() -> None:
     assert str(parse_size("1,36 kg")) == "1360 g"
     assert str(parse_size("12 x 355 mL")) == "4260 ml (12 pieces)"
     assert str(parse_size("250 mg")) == "0.25 g"
+
+
+@pytest.mark.parametrize(
+    ("name", "size"),
+    [
+        ("Lait 2 % 4 L", "4 L"),
+        ("Tomates en dés 796 ml", "796 ml"),
+        ("Oeufs gros 12 un.", "12 un."),
+        ("Bière 12 x 355 ml", "12 x 355 ml"),
+        ("Pommes Gala 3 lb", "3 lb"),
+        ("Tomates en dés (796 ml)", "796 ml"),
+        ("Carottes 3 lb (1,36 kg)", "1,36 kg"),
+        ("Lentilles vertes 1,8 kg", "1,8 kg"),
+        ("Farine de blé entier 2,5kg", "2,5 kg"),
+        ("Margarine molle 907 G", "907 g"),
+    ],
+)
+def test_find_size(name: str, size: str) -> None:
+    found = find_size(name)
+    assert found is not None
+    assert found[1] == parse_size(size)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Biscuits pacanes et érable surgelés",
+        "Lait 2%",
+        "Oeufs gros 12",
+        "Boisson 2 x 6 x 355 ml",  # refused rather than 6 x 355 ml
+        "Pain kg",  # a unit without a number is not a size in a name
+        "",
+    ],
+)
+def test_find_size_none(name: str) -> None:
+    assert find_size(name) is None
