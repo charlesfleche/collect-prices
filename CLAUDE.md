@@ -42,6 +42,12 @@ does not block a commit. Every commit must pass them.
 - Writes go in `with db.transaction(conn):` (the connection is in autocommit mode).
 - A schema change is a new migration file. Never edit a committed migration, and never
   put BEGIN or COMMIT in one.
+- Network: only `collect_prices.http` may import httpx or another network library,
+  sleep, or read the clock for a network decision (`tests/test_network_isolation.py`
+  enforces it). Everything else gets a `PoliteClient`, a `Clock` and a
+  `random.Random`. Tests use `tests/fakes.py` (`FakeClock`, `FakeWeb`), never the
+  network. Never run `probe` or `collect` against real sites from a development
+  machine.
 - Configuration keys are checked: unknown keys are errors. Document new keys in
   `config.example.toml`.
 - Code, comments and docs in English. Commit each logical step separately; stage files
