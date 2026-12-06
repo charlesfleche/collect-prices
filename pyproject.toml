@@ -43,6 +43,7 @@ select = [
     "C4",   # flake8-comprehensions
     "DTZ",  # naive datetimes: timestamps must be timezone-aware UTC
     "S608", # SQL built with string formatting
+    "TID251", # banned APIs: the network, sleeping and the clock belong to collect_prices.http
 ]
 ignore = [
     "PLR0911", # too many return statements: parsers return early by design
@@ -52,7 +53,35 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["PLC0415", "S608"]
+"tests/**" = ["PLC0415", "S608", "TID251"]
+# The http package is the one place that reaches the network, sleeps and reads the
+# clock. db.py reads the clock for bookkeeping (utc_now), never for a network decision.
+"src/collect_prices/http/**" = ["TID251"]
+"src/collect_prices/db.py" = ["TID251"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"httpx".msg = "only collect_prices.http reaches the network (docs/politeness.md section 12)"
+"requests".msg = "only collect_prices.http reaches the network"
+"urllib3".msg = "only collect_prices.http reaches the network"
+"urllib.request".msg = "only collect_prices.http reaches the network"
+"http.client".msg = "only collect_prices.http reaches the network"
+"aiohttp".msg = "only collect_prices.http reaches the network"
+"socket".msg = "only collect_prices.http reaches the network"
+"ssl".msg = "only collect_prices.http reaches the network"
+"subprocess".msg = "no external program may reach the network (curl, wget)"
+"asyncio".msg = "one request at a time: no asyncio"
+"threading".msg = "one request at a time: no threads, no Event().wait()"
+"importlib.import_module".msg = "import modules by name so that the isolation checks see them"
+"os.system".msg = "no external program may reach the network"
+"os.popen".msg = "no external program may reach the network"
+"time.sleep".msg = "sleep through the Clock of collect_prices.http"
+"time.time".msg = "read the time through the Clock of collect_prices.http"
+"time.monotonic".msg = "read the time through the Clock of collect_prices.http"
+"time.perf_counter".msg = "read the time through the Clock of collect_prices.http"
+"datetime.datetime.now".msg = "read the time through the Clock of collect_prices.http"
+"datetime.datetime.utcnow".msg = "read the time through the Clock of collect_prices.http"
+"datetime.datetime.today".msg = "read the time through the Clock of collect_prices.http"
+"datetime.date.today".msg = "read the time through the Clock of collect_prices.http"
 
 [tool.ruff.format]
 docstring-code-format = true
