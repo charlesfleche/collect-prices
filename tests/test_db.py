@@ -203,3 +203,108 @@ def test_transaction_keeps_the_original_error(conn: sqlite3.Connection) -> None:
         conn.execute("ROLLBACK")
         raise RuntimeError("original")
     assert not conn.in_transaction
+
+
+def _fill(conn: sqlite3.Connection, version: int, *, old_sizes: bool = True) -> None:
+    """Rows that a database at ``version`` can hold, in the forms of that time."""
+    _insert_observation_chain(conn)
+    # Milestone 1 wrote str(Decimal): "4000.00", not "4000" (review of milestone 2, S1).
+    amount = "4000.00" if old_sizes else "4000"
+    conn.execute(
+        "UPDATE products SET size_text = '4 L', size_amount = ?, size_unit = 'ml', size_pieces = 1",
+        (amount,),
+    )
+    if old_sizes:
+        conn.execute(
+            "INSERT INTO products (id, source_id, source_product_id, name, size_text,"
+            " size_amount, size_unit, size_pieces, first_seen_at, last_seen_at)"
+            " VALUES (2, 1, 'p2', 'Odd', '1e3 g', '1E+3', 'g', 1, ?, ?)",
+            (NOW, NOW),
+        )
+    conn.execute(
+        "INSERT INTO basket_items (item_id, official_name, name_en, name_fr, category,"
+        " reference_quantity, reference_unit, normalization_unit, size_basis, statcan_match,"
+        " created_at, updated_at) VALUES ('milk', 'Milk', 'Milk', 'Lait', 'dairy', '4', 'L',"
+        " 'L', 'proposed', 'none', ?, ?)",
+        (NOW, NOW),
+    )
+    conn.execute(
+        "INSERT INTO item_matches (item_id, product_id, confidence, accepted_by, accepted_at)"
+        " VALUES ('milk', 1, 'exact', 'me', ?)",
+        (NOW,),
+    )
+    if version == 1:
+        conn.execute(
+            "INSERT INTO observations (run_id, product_id, observed_at, shelf_price_cents,"
+            " on_sale) VALUES (1, 1, ?, 649, 0)",
+            (NOW,),
+        )
+    if version >= 2:
+        conn.execute(
+            "INSERT INTO tasks (source, iso_week, product_id, url, updated_at)"
+            " VALUES ('s', '2026-W49', 1, 'https://s.test/1', ?)",
+            (NOW,),
+        )
+        conn.execute(
+            "INSERT INTO host_state (host, last_request_end_at) VALUES ('s.test', ?)", (NOW,)
+        )
+        conn.execute(
+            "INSERT INTO source_state (source, breaker, opened_at, opened_week)"
+            " VALUES ('s', 'open', ?, '2026-W49')",
+            (NOW,),
+        )
+        conn.execute(
+            "INSERT INTO url_validators (url, etag, updated_at)"
+            " VALUES ('https://s.test/1', 'x', ?)",
+            (NOW,),
+        )
+
+
+@pytest.mark.parametrize("version", [1, 2, 3, 4])
+def test_upgrade_from_each_committed_version(tmp_path: Path, version: int) -> None:
+    conn = db.connect(tmp_path / "old.sqlite")
+    db.migrate(conn, db.load_migrations()[:version])
+    _fill(conn, version)
+    db.migrate(conn)
+    assert db.schema_version(conn) == len(db.load_migrations())
+    assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    sizes = conn.execute("SELECT id, size_text, size_amount, size_unit FROM products ORDER BY id")
+    assert [tuple(row) for row in sizes] == [
+        (1, "4 L", "4000", "ml"),
+        (2, "1e3 g", None, None),  # cannot be normalized: the text stays, the parse goes
+    ]
+    assert conn.execute("SELECT count(*) FROM item_matches").fetchone()[0] == 1
+    if version == 1:
+        row = conn.execute("SELECT size_amount FROM observations").fetchone()
+        assert row["size_amount"] == "4000"
+    if version >= 2:
+        assert conn.execute("SELECT product_id FROM tasks").fetchone()[0] == 1
+        assert conn.execute("SELECT blocked_by FROM host_state").fetchone()[0] is None
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("DELETE FROM products WHERE id = 1")  # still referenced
+
+
+@pytest.mark.parametrize(
+    ("table", "column"),
+    [
+        ("host_state", "last_request_end_at"),
+        ("host_state", "not_before"),
+        ("tasks", "updated_at"),
+        ("url_validators", "updated_at"),
+        ("source_state", "opened_at"),
+    ],
+)
+def test_network_timestamps_are_checked(conn: sqlite3.Connection, table: str, column: str) -> None:
+    """Review of milestone 2, N3."""
+    _fill(conn, 4, old_sizes=False)
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(f"UPDATE {table} SET {column} = '2026-12-06 13:00:00'")
+
+
+def test_product_size_amount_is_normalized(conn: sqlite3.Connection) -> None:
+    _insert_observation_chain(conn)
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(
+            "UPDATE products SET size_amount = '4000.00', size_unit = 'ml', size_pieces = 1"
+        )

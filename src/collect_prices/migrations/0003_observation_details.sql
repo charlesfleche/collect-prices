@@ -11,7 +11,9 @@
 --   several shop visits.
 -- * Decimal strings are normalized: "1360", not "1360.00" or "1.36E+3".
 --
--- No program wrote observations before this migration; the copy keeps any row anyway.
+-- No program wrote observations before this migration. The copy normalizes the size of
+-- the product ("4000.00" becomes "4000"); a size that still does not fit the CHECK is
+-- copied as text only (review of milestone 2, S1).
 
 CREATE TABLE observations_new (
     id INTEGER PRIMARY KEY,
@@ -65,7 +67,10 @@ SELECT o.id, o.run_id, o.product_id, o.observed_at, o.shelf_price_cents,
          ELSE rtrim(rtrim(printf('%d.%02d', o.unit_price_cents / 100, o.unit_price_cents % 100), '0'), '.')
     END,
     o.unit_price_basis, o.normalized_price_cents, o.normalization_unit,
-    p.size_text, p.size_amount, p.size_unit, p.size_pieces
+    p.size_text,
+    CASE WHEN (CASE WHEN p.size_amount GLOB '*.*' THEN rtrim(rtrim(p.size_amount, '0'), '.') ELSE p.size_amount END) GLOB '[0-9]*' AND (CASE WHEN p.size_amount GLOB '*.*' THEN rtrim(rtrim(p.size_amount, '0'), '.') ELSE p.size_amount END) NOT GLOB '*[^0-9.]*' AND (CASE WHEN p.size_amount GLOB '*.*' THEN rtrim(rtrim(p.size_amount, '0'), '.') ELSE p.size_amount END) NOT GLOB '*.*.*' AND (CASE WHEN p.size_amount GLOB '*.*' THEN rtrim(rtrim(p.size_amount, '0'), '.') ELSE p.size_amount END) NOT GLOB '*.' AND (CASE WHEN p.size_amount GLOB '*.*' THEN rtrim(rtrim(p.size_amount, '0'), '.') ELSE p.size_amount END) NOT GLOB '*.*0' AND (CASE WHEN p.size_amount GLOB '*.*' THEN rtrim(rtrim(p.size_amount, '0'), '.') ELSE p.size_amount END) NOT GLOB '0[0-9]*' THEN CASE WHEN p.size_amount GLOB '*.*' THEN rtrim(rtrim(p.size_amount, '0'), '.') ELSE p.size_amount END END,
+    CASE WHEN (CASE WHEN p.size_amount GLOB '*.*' THEN rtrim(rtrim(p.size_amount, '0'), '.') ELSE p.size_amount END) GLOB '[0-9]*' AND (CASE WHEN p.size_amount GLOB '*.*' THEN rtrim(rtrim(p.size_amount, '0'), '.') ELSE p.size_amount END) NOT GLOB '*[^0-9.]*' AND (CASE WHEN p.size_amount GLOB '*.*' THEN rtrim(rtrim(p.size_amount, '0'), '.') ELSE p.size_amount END) NOT GLOB '*.*.*' AND (CASE WHEN p.size_amount GLOB '*.*' THEN rtrim(rtrim(p.size_amount, '0'), '.') ELSE p.size_amount END) NOT GLOB '*.' AND (CASE WHEN p.size_amount GLOB '*.*' THEN rtrim(rtrim(p.size_amount, '0'), '.') ELSE p.size_amount END) NOT GLOB '*.*0' AND (CASE WHEN p.size_amount GLOB '*.*' THEN rtrim(rtrim(p.size_amount, '0'), '.') ELSE p.size_amount END) NOT GLOB '0[0-9]*' THEN p.size_unit END,
+    CASE WHEN (CASE WHEN p.size_amount GLOB '*.*' THEN rtrim(rtrim(p.size_amount, '0'), '.') ELSE p.size_amount END) GLOB '[0-9]*' AND (CASE WHEN p.size_amount GLOB '*.*' THEN rtrim(rtrim(p.size_amount, '0'), '.') ELSE p.size_amount END) NOT GLOB '*[^0-9.]*' AND (CASE WHEN p.size_amount GLOB '*.*' THEN rtrim(rtrim(p.size_amount, '0'), '.') ELSE p.size_amount END) NOT GLOB '*.*.*' AND (CASE WHEN p.size_amount GLOB '*.*' THEN rtrim(rtrim(p.size_amount, '0'), '.') ELSE p.size_amount END) NOT GLOB '*.' AND (CASE WHEN p.size_amount GLOB '*.*' THEN rtrim(rtrim(p.size_amount, '0'), '.') ELSE p.size_amount END) NOT GLOB '*.*0' AND (CASE WHEN p.size_amount GLOB '*.*' THEN rtrim(rtrim(p.size_amount, '0'), '.') ELSE p.size_amount END) NOT GLOB '0[0-9]*' THEN p.size_pieces END
 FROM observations o JOIN products p ON p.id = o.product_id;
 
 DROP TABLE observations;

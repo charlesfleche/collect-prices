@@ -146,28 +146,39 @@ def migrate(conn: sqlite3.Connection, migrations: list[Migration] | None = None)
             f"database schema version {current} is newer than this program ({latest})"
         )
     applied = []
-    for migration in migrations[current:]:
-        try:
-            # In autocommit mode executescript() adds no transaction control: the
-            # file runs inside this BEGIN, and must not contain BEGIN or COMMIT.
-            conn.executescript(f"BEGIN IMMEDIATE;\n{migration.sql}")
-            # Foreign keys are checked at each statement, but a migration that
-            # rebuilds a table can leave dangling references.
-            if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
-                raise DatabaseError(f"migration {migration.name} breaks a foreign key")
-            conn.execute(
-                "INSERT INTO schema_version (version, name, applied_at) VALUES (?, ?, ?)",
-                (migration.version, migration.name, utc_now()),
-            )
-            conn.execute("COMMIT")
-        except BaseException as error:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            if isinstance(error, sqlite3.Error):
-                raise DatabaseError(f"migration {migration.name} failed: {error}") from error
-            raise
-        applied.append(migration.version)
+    # A migration may rebuild a table that others reference (the SQLite "12 steps"):
+    # foreign keys are off meanwhile, and foreign_key_check below guards the result.
+    # The pragma has no effect inside a transaction, so it is set here.
+    foreign_keys = conn.execute("PRAGMA foreign_keys").fetchone()[0]
+    conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        for migration in migrations[current:]:
+            _apply(conn, migration)
+            applied.append(migration.version)
+    finally:
+        conn.execute(f"PRAGMA foreign_keys = {'ON' if foreign_keys else 'OFF'}")
     return applied
+
+
+def _apply(conn: sqlite3.Connection, migration: Migration) -> None:
+    try:
+        # In autocommit mode executescript() adds no transaction control: the
+        # file runs inside this BEGIN, and must not contain BEGIN or COMMIT.
+        conn.executescript(f"BEGIN IMMEDIATE;\n{migration.sql}")
+        # Foreign keys are off during migrations: check them all before COMMIT.
+        if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
+            raise DatabaseError(f"migration {migration.name} breaks a foreign key")
+        conn.execute(
+            "INSERT INTO schema_version (version, name, applied_at) VALUES (?, ?, ?)",
+            (migration.version, migration.name, utc_now()),
+        )
+        conn.execute("COMMIT")
+    except BaseException as error:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        if isinstance(error, sqlite3.Error):
+            raise DatabaseError(f"migration {migration.name} failed: {error}") from error
+        raise
 
 
 def open_database(path: Path | str) -> sqlite3.Connection:
