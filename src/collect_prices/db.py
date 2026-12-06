@@ -90,7 +90,10 @@ def transaction(conn: sqlite3.Connection) -> Generator[sqlite3.Connection]:
     try:
         yield conn
     except BaseException:
-        conn.execute("ROLLBACK")
+        # SQLite may have rolled back already (SQLITE_FULL, an interrupt): a second
+        # ROLLBACK would raise and hide the original error.
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
         raise
     conn.execute("COMMIT")
 

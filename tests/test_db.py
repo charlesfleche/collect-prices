@@ -163,3 +163,11 @@ def test_nested_transaction_is_a_savepoint(conn: sqlite3.Connection) -> None:
     conn.execute("ROLLBACK TO outer")
     conn.execute("RELEASE outer")
     assert conn.execute("SELECT count(*) FROM sources").fetchone()[0] == 0
+
+
+def test_transaction_keeps_the_original_error(conn: sqlite3.Connection) -> None:
+    # The block ends the transaction itself, as SQLite does on SQLITE_FULL.
+    with pytest.raises(RuntimeError, match="original"), db.transaction(conn):
+        conn.execute("ROLLBACK")
+        raise RuntimeError("original")
+    assert not conn.in_transaction
