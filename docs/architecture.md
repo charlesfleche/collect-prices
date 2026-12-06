@@ -1,0 +1,69 @@
+# Architecture and decisions
+
+The orchestrator wrote this document after the two research reports in `docs/research/`. The developer implements it. The reviewer and the good-citizen agent can challenge it. If a decision changes, the agent that changes it updates this file in the same commit.
+
+## Decisions taken without the owner
+
+The owner was away when the team started. The orchestrator took these decisions. Each one can change when the owner answers the questions in `docs/owner-questions.md`.
+
+1. The reference basket is Health Canada's 2019 National Nutritious Food Basket, in `data/reference/nnfb_2019_basket.csv`. Statistics Canada table 18-10-0245-01 is the benchmark.
+2. The collector never gets around a technical protection. It obeys robots.txt. It does not use a headless browser to pass a Cloudflare or Akamai challenge. It does not fake a browser User-Agent. If a site refuses the server, the source stays disabled until the owner decides.
+3. The first automatic source is Avril, because it is the only nearby store that answered a plain client and that robots.txt allows.
+4. A manual source lets a person enter shelf prices from a CSV file. It covers Le Détour, Adonis, Rachelle-Béry, Costco and the check of online prices against shelf prices.
+5. A `probe` command sends one polite request per candidate site from the server. Its result decides which other adapters the team writes. The research requests went out through a data-centre network, so the result from the server can be different.
+6. Flipp, the PC Express API and Walmart search are not implemented, because their terms or their robots.txt forbid the access.
+
+## Components
+
+The code is a Python package, `collect_prices`, in a `src/` layout, with one command line tool, `collect-prices`.
+
+| Component | Role |
+|---|---|
+| `config` | Reads a TOML configuration file: database path, enabled sources, store identifiers, contact information for the User-Agent, rate limits, Google Sheet identifier. |
+| `db` | SQLite schema and migrations (a `schema_version` table and numbered SQL steps). |
+| `basket` | Loads the reference basket CSV into the database. |
+| `units` | Parses sizes such as "4 L", "12 x 355 ml", "1.36 kg", "dozen". Converts quantities and computes the price per normalization unit. |
+| `http` | The only way for code to reach the network. Owned by the good-citizen agent's rules in `docs/politeness.md`. |
+| `scheduler` | Spreads the weekly work over the week. Keeps its state in the database, so a stopped run continues at the next run. |
+| `sources` | One module per source, with a common interface and a registry. A new source is one new module plus one configuration entry. |
+| `matching` | Links each basket item to one or more products of each source. Search helpers propose candidates. A person confirms them in `data/matches/<source>.csv`, which is under version control. |
+| `benchmark` | Imports the Statistics Canada Quebec series for the basket items. |
+| `export` | CSV files, an Excel workbook (openpyxl), and an update of a Google Sheet (Google service account, optional dependency). |
+| `report` | Standalone HTML pages with inline SVG and no JavaScript library: basket cost per store, price per normalized unit per item, evolution over time, comparison with the StatCan benchmark. |
+
+## Data model
+
+- `sources`: a banner and a store (name, address, the identifier the website uses).
+- `basket_items`: the rows of the reference basket.
+- `products`: a product of one source (source product id, name, brand, size text, parsed quantity and unit, URL).
+- `item_matches`: basket item to product, with a confidence and the person who confirmed it.
+- `runs`: each collector run, with start, end, counts and errors.
+- `observations`: one price reading. It holds the shelf price, the regular price, a sale flag, the unit price and unit as the store shows them, the normalized price that the collector computes, the observation time, and the run.
+- `benchmark_prices`: StatCan product, geography, month, price.
+
+The database keeps every observation. Reports and exports compute from it, so a change in normalization rules does not need a new collection.
+
+## Weekly spread
+
+A systemd timer starts the collector several times a day at random times. At each start, the scheduler computes the work that is still due for the current ISO week. It does a share of that work in proportion to the time left in the week. Each host has a request budget per run and per day, and a minimum delay with random jitter between two requests. All values come from the configuration, with safe defaults from `docs/politeness.md`.
+
+## Deployment
+
+The repository contains a draft Ansible role in `deploy/ansible/collect_prices/`. It follows the `slack_metrics` role of the owner's `ansible-automation` repository: a `DynamicUser` service, `StateDirectory=collect-prices` for the database and the reports, `LoadCredential` for the Google service account key, and a hardened unit. The owner copies the role into `ansible-automation` after a test with Molecule.
+
+## Quality rules
+
+- uv for the environment and the lock file. ruff for lint and format. ty for type checking. pytest for tests.
+- Tests never use the network. Source adapters are tested against recorded responses in `tests/fixtures/`.
+- Each commit passes `uv run ruff check`, `uv run ruff format --check`, `uv run ty check` and `uv run pytest`.
+- Code, comments and documentation are in English.
+
+## Milestones
+
+1. Skeleton: project files, configuration, database and migrations, basket loader, units module, command line skeleton.
+2. Network: `http` module, scheduler, `probe` command.
+3. Sources: the source interface and registry, the manual source, the Avril adapter, the matching workflow.
+4. Benchmark: the StatCan importer.
+5. Exports: CSV, Excel, Google Sheet.
+6. Reports: HTML and SVG pages.
+7. Deployment: systemd units, the Ansible role draft, the README.
