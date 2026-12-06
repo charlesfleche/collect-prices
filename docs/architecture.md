@@ -4,7 +4,7 @@ The orchestrator wrote this document after the two research reports in `docs/res
 
 ## Decisions taken without the owner
 
-The owner was away when the team started. The orchestrator took these decisions. Each one can change when the owner answers the questions in `docs/owner-questions.md`.
+At the start of the project, the owner was away. The orchestrator took these decisions. After the owner answers the questions in `docs/owner-questions.md`, each decision can change.
 
 1. The reference basket is Health Canada's 2019 National Nutritious Food Basket, in `data/reference/nnfb_2019_basket.csv`. Statistics Canada table 18-10-0245-01 is the benchmark.
 2. The collector never gets around a technical protection. It obeys robots.txt. It does not use a headless browser to pass a Cloudflare or Akamai challenge. It does not fake a browser User-Agent. If a site refuses the server, the source stays disabled until the owner decides.
@@ -26,7 +26,7 @@ The code is a Python package, `collect_prices`, in a `src/` layout, with one com
 | `http` | The only way for code to reach the network. Owned by the good-citizen agent's rules in `docs/politeness.md`. |
 | `scheduler` | Spreads the weekly work over the week. Keeps its state in the database, so a stopped run continues at the next run. |
 | `sources` | One module per source, with a common interface and a registry. A new source is one new module plus one configuration entry. |
-| `matching` | Links each basket item to one or more products of each source. Search helpers propose candidates. A person confirms them in `data/matches/<source>.csv`, which is under version control. |
+| `matching` | Links each basket item to one or more products of each source. Search helpers propose candidates. A person accepts them in `data/matches/<source>.csv`, which is under version control. |
 | `benchmark` | Imports the Statistics Canada Quebec series for the basket items. |
 | `export` | CSV files, an Excel workbook (openpyxl), and an update of a Google Sheet (Google service account, optional dependency). |
 | `report` | Standalone HTML pages with inline SVG and no JavaScript library: basket cost per store, price per normalized unit per item, evolution over time, comparison with the StatCan benchmark. |
@@ -36,9 +36,9 @@ The code is a Python package, `collect_prices`, in a `src/` layout, with one com
 - `sources`: a banner and a store (name, address, the identifier the website uses).
 - `basket_items`: the rows of the reference basket.
 - `products`: a product of one source (source product id, name, brand, size text, parsed quantity and unit, URL).
-- `item_matches`: basket item to product, with a confidence and the person who confirmed it.
+- `item_matches`: basket item to product, with a confidence and the person who accepted it.
 - `runs`: each collector run, with start, end, counts and errors.
-- `observations`: one price reading. It holds the shelf price, the regular price, a sale flag, the unit price and unit as the store shows them, the normalized price that the collector computes, the observation time, and the run.
+- `observations`: one price reading. It holds the shelf price, the regular price, a sale flag, and the unit price as the store shows it. It also holds the normalized price that the collector computes, the observation time, and the run.
 - `benchmark_prices`: StatCan product, geography, month, price.
 
 The database keeps every observation. Reports and exports compute from it, so a change in normalization rules does not need a new collection.
