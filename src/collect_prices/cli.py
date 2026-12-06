@@ -6,14 +6,18 @@ Exit codes: 0 success, 1 error (configuration, data, database), 2 usage error
 
 import argparse
 import logging
+import os
 import sqlite3
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from collect_prices import db
+from collect_prices import db, operations
 from collect_prices.basket import BasketError, load_basket
 from collect_prices.config import Config, ConfigError, load_config
+from collect_prices.http import NetworkError
+from collect_prices.probe import SITES, format_table
+from collect_prices.runs import AlreadyRunning
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -23,8 +27,6 @@ log = logging.getLogger("collect_prices")
 
 # Commands of later milestones: name, help, milestone of docs/architecture.md.
 _PLANNED = (
-    ("collect", "collect the prices that are due this week", 2),
-    ("probe", "send one polite request to each candidate site", 2),
     ("import-manual", "import shelf prices entered by a person in a CSV file", 3),
     ("import-statcan", "import the Statistics Canada benchmark prices", 4),
     ("export", "export the data to CSV, Excel or a Google Sheet", 5),
@@ -52,6 +54,35 @@ def build_parser() -> argparse.ArgumentParser:
     basket.add_argument("csv", nargs="?", type=Path, help="basket CSV (default: from config)")
     basket.set_defaults(handler=_load_basket)
 
+    collect = commands.add_parser(
+        "collect", help="collect this run's share of the prices due this week"
+    )
+    collect.add_argument(
+        "--dry-run", action="store_true", help="print the plan and send no request"
+    )
+    collect.set_defaults(handler=_collect)
+
+    probe_parser = commands.add_parser(
+        "probe",
+        help="send one polite request to each candidate site (run by hand only)",
+    )
+    probe_parser.add_argument(
+        "sites", nargs="*", metavar="SITE",
+        help=f"sites to probe (default: all): {', '.join(s.key for s in SITES)}",
+    )  # fmt: skip
+    probe_parser.add_argument(
+        "--force", action="store_true", help="probe a host probed less than 30 days ago"
+    )
+    probe_parser.set_defaults(handler=_probe)
+
+    source = commands.add_parser("source", help="manage the sources")
+    source_commands = source.add_subparsers(dest="source_command", required=True)
+    reset = source_commands.add_parser(
+        "reset", help="show the incidents of a source and close its breaker after a yes"
+    )
+    reset.add_argument("source", help="source key, as in the configuration")
+    reset.set_defaults(handler=_source_reset)
+
     for name, help_text, milestone in _PLANNED:
         stub = commands.add_parser(name, help=f"{help_text} (not implemented yet)")
         stub.set_defaults(handler=_not_implemented(name, milestone))
@@ -69,7 +100,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return handler(args)
     # Expected failures get one clear line, not a traceback.
-    except (ConfigError, BasketError, db.DatabaseError, sqlite3.Error, OSError) as error:
+    except AlreadyRunning as error:
+        log.info("%s; nothing to do", error)  # section 5: exit with success
+        return EXIT_OK
+    except (
+        ConfigError,
+        BasketError,
+        db.DatabaseError,
+        NetworkError,
+        ValueError,
+        sqlite3.Error,
+        OSError,
+    ) as error:
         log.error("%s", error)
         return EXIT_ERROR
 
@@ -108,6 +150,33 @@ def _load_basket(args: argparse.Namespace) -> int:
         result.unchanged,
         result.deactivated,
     )
+    return EXIT_OK
+
+
+def _collect(args: argparse.Namespace) -> int:
+    operations.collect(_config(args), operations.Environment(), dry_run=args.dry_run)
+    return EXIT_OK
+
+
+def _probe(args: argparse.Namespace) -> int:
+    if os.environ.get("INVOCATION_ID"):
+        # systemd sets INVOCATION_ID in its services: probe must never run from a timer.
+        log.error("probe is for a person at a shell, not for a systemd service")
+        return EXIT_ERROR
+    results = operations.run_probe(
+        _config(args), operations.Environment(), args.sites, force=args.force
+    )
+    print(format_table(results))
+    return EXIT_OK
+
+
+def _source_reset(args: argparse.Namespace) -> int:
+    config = _config(args)
+    conn = db.open_database(config.database)
+    try:
+        operations.reset_source(conn, args.source, input, print, db.utc_now())
+    finally:
+        conn.close()
     return EXIT_OK
 
 

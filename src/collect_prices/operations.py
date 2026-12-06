@@ -1,0 +1,200 @@
+"""The network commands: collect, probe and source reset.
+
+The command line parses arguments and calls these functions. Tests call them with a
+fake clock and a fake transport.
+"""
+
+import logging
+import random
+import sqlite3
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from datetime import timedelta
+
+from collect_prices import db, metrics, probe, runs, scheduler
+from collect_prices.config import Config
+from collect_prices.http import Clock, PoliteClient, SystemClock, Transport, raw
+
+log = logging.getLogger(__name__)
+
+
+@dataclass(slots=True)
+class Environment:
+    """What a network command needs besides the configuration; tests replace it."""
+
+    clock: Clock = field(default_factory=SystemClock)
+    rng: random.Random = field(default_factory=random.Random)
+    transport: Transport | None = None
+
+
+# Source adapters (milestone 3) turn an enabled source of the configuration into a job.
+JobFactory = Callable[[sqlite3.Connection, PoliteClient, Config, str], scheduler.SourceJob]
+ADAPTERS: dict[str, JobFactory] = {}
+
+
+def _end_of_run(
+    conn: sqlite3.Connection,
+    config: Config,
+    run_id: int,
+    env: Environment,
+    started: float,
+    *,
+    success: bool,
+) -> None:
+    now = env.clock.now()
+    runs.log_summary(conn, run_id)
+    deleted = raw.prune(
+        config.raw_dir,
+        now,
+        timedelta(days=config.network.raw_retention_days),
+        config.network.raw_max_bytes,
+    )
+    if deleted:
+        log.info("raw-pruned files=%d", len(deleted))
+    if config.metrics_textfile is not None:
+        info = metrics.RunInfo(now, env.clock.monotonic() - started, success)
+        metrics.write_textfile(config.metrics_textfile, metrics.render(conn, info))
+
+
+def collect(config: Config, env: Environment, *, dry_run: bool = False) -> int:
+    """One scheduled run over the enabled sources. Return the number of tasks run."""
+    with runs.process_lock(config.state_dir):
+        conn = db.open_database(config.database)
+        started = env.clock.monotonic()
+        run_id = runs.start_run(
+            conn, "collect --dry-run" if dry_run else "collect", env.clock.now()
+        )
+        done = 0
+        success = False
+        try:
+            with PoliteClient(
+                conn, config, run_id, clock=env.clock, rng=env.rng, transport=env.transport
+            ) as client:
+                for key, source in sorted(config.sources.items()):
+                    if not source.enabled:
+                        continue
+                    factory = ADAPTERS.get(key)
+                    if factory is None:
+                        log.warning("no-adapter source=%s (milestone 3)", key)
+                        continue
+                    job = factory(conn, client, config, key)
+                    if dry_run:
+                        _print_plan(conn, client, job, config, env)
+                        continue
+                    result = scheduler.run_source(
+                        conn,
+                        client,
+                        job,
+                        timer_starts=config.timer_starts,
+                        rng=env.rng,
+                        week_budget=config.network.requests_per_week,
+                    )
+                    done += result.done
+            success = True
+        finally:
+            status = "ok" if success else "failed"
+            runs.finish_run(conn, run_id, env.clock.now(), status=status, observations=done)
+            _end_of_run(conn, config, run_id, env, started, success=success)
+            conn.close()
+        return done
+
+
+def _print_plan(
+    conn: sqlite3.Connection,
+    client: PoliteClient,
+    job: scheduler.SourceJob,
+    config: Config,
+    env: Environment,
+) -> None:
+    """--dry-run: show the plan and send nothing. The database changes are rolled back."""
+    conn.execute("SAVEPOINT dry_run")
+    try:
+        scheduler.prepare_week(conn, job, env.clock.now(), config.network.requests_per_week)
+        the_plan = scheduler.plan(conn, client, job, config.timer_starts, env.rng)
+    finally:
+        conn.execute("ROLLBACK TO dry_run")
+        conn.execute("RELEASE dry_run")
+    print(
+        f"{the_plan.source}: week {the_plan.week}, {the_plan.pending} pending,"
+        f" {the_plan.runs_left} runs left, budget {the_plan.budget_left},"
+        f" quota {the_plan.quota}"
+    )
+    for task in the_plan.tasks:
+        print(f"  {task.url}")
+
+
+def run_probe(
+    config: Config, env: Environment, sites: Sequence[str] = (), *, force: bool = False
+) -> list[probe.ProbeResult]:
+    """Probe the candidate sites (all, or the given keys) once each."""
+    chosen = [site for site in probe.SITES if not sites or site.key in sites]
+    unknown = set(sites) - {site.key for site in probe.SITES}
+    if unknown:
+        raise ValueError(f"unknown site: {', '.join(sorted(unknown))}")
+    results = []
+    with runs.process_lock(config.state_dir):
+        conn = db.open_database(config.database)
+        started = env.clock.monotonic()
+        run_id = runs.start_run(conn, "probe", env.clock.now())
+        success = False
+        try:
+            with PoliteClient(
+                conn,
+                config,
+                run_id,
+                clock=env.clock,
+                rng=env.rng,
+                transport=env.transport,
+                max_retries=0,
+                min_gap_between_requests=probe.MIN_GAP_SECONDS,
+            ) as client:
+                for site in chosen:
+                    results.append(probe.probe_site(conn, client, run_id, site, force=force))
+            success = True
+        finally:
+            runs.finish_run(conn, run_id, env.clock.now(), status="ok" if success else "failed")
+            _end_of_run(conn, config, run_id, env, started, success=success)
+            conn.close()
+    return results
+
+
+def reset_source(
+    conn: sqlite3.Connection,
+    key: str,
+    ask: Callable[[str], str],
+    show: Callable[[str], None],
+    now_text: str,
+) -> bool:
+    """Show the open incidents of a source, then close its breaker after a "yes"."""
+    row = conn.execute("SELECT * FROM source_state WHERE source = ?", (key,)).fetchone()
+    incidents = conn.execute(
+        "SELECT at, kind, host, url, status, signature, raw_path FROM incidents"
+        " WHERE source = ? AND acknowledged = 0 ORDER BY at",
+        (key,),
+    ).fetchall()
+    if row is None and not incidents:
+        show(f"{key}: no breaker state and no open incident; nothing to reset")
+        return False
+    if row is not None:
+        show(f"{key}: breaker {row['breaker']} since {row['opened_at']} ({row['reason']})")
+    for incident in incidents:
+        show(
+            f"  {incident['at']} {incident['kind']} {incident['host']} {incident['url']}"
+            f" status={incident['status']} signature={incident['signature']}"
+            f" raw={incident['raw_path']}"
+        )
+    answer = ask(
+        f"Close the breaker of {key} and acknowledge {len(incidents)} incident(s)? Type yes: "
+    )
+    if answer.strip().lower() != "yes":
+        show("Nothing changed.")
+        return False
+    with db.transaction(conn):
+        conn.execute(
+            """UPDATE source_state SET breaker = 'closed', reason = ?, trip_weeks_in_row = 0,
+               unparsable_in_row = 0 WHERE source = ?""",
+            (f"reset by a person at {now_text}", key),
+        )
+        conn.execute("UPDATE incidents SET acknowledged = 1 WHERE source = ?", (key,))
+    show(f"{key}: breaker closed.")
+    return True

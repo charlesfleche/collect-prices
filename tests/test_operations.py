@@ -1,0 +1,261 @@
+import random
+import sqlite3
+from pathlib import Path
+
+import httpx
+import pytest
+from fakes import FakeClock, FakeWeb, html, robots
+
+from collect_prices import cli, db, operations, probe, runs, scheduler
+from collect_prices.config import Config, NetworkConfig, SourceConfig
+from collect_prices.http import PoliteClient, SourceSpec
+
+NETWORK = NetworkConfig(
+    contact_url="https://prices.owner.test/about", contact_email="me@owner.test"
+)
+
+
+@pytest.fixture
+def clock() -> FakeClock:
+    return FakeClock()
+
+
+@pytest.fixture
+def web(clock: FakeClock) -> FakeWeb:
+    return FakeWeb(clock)
+
+
+@pytest.fixture
+def config(tmp_path: Path) -> Config:
+    return Config(
+        tmp_path / "state",
+        tmp_path / "state" / "db.sqlite",
+        tmp_path / "b.csv",
+        NETWORK,
+        metrics_textfile=tmp_path / "metrics" / "cp.prom",
+        sources={"avril": SourceConfig("avril", True), "manual": SourceConfig("manual", True)},
+    )
+
+
+@pytest.fixture
+def env(clock: FakeClock, web: FakeWeb) -> operations.Environment:
+    return operations.Environment(clock, random.Random(3), web.transport)
+
+
+def query(config: Config, sql: str) -> list[sqlite3.Row]:
+    conn = db.open_database(config.database)
+    try:
+        return conn.execute(sql).fetchall()
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------- probe
+
+
+def setup_sites(web: FakeWeb) -> None:
+    web.routes.update(
+        {
+            "https://www.maxi.ca/robots.txt": robots("User-agent: *\nDisallow: /search\n"),
+            "https://www.maxi.ca/fr": html(status_code=403, headers={"server": "AkamaiGHost"}),
+            "https://www.provigo.ca/robots.txt": robots("", status_code=403),
+            "https://www.metro.ca/robots.txt": html("error code: 1005", status_code=403),
+            "https://www.superc.ca/robots.txt": html("<title>Just a moment...</title>",
+                                                     status_code=503),
+            "https://www.iga.net/robots.txt": robots("", status_code=404),
+            "https://www.iga.net/": html(),
+            "https://www.walmart.ca/robots.txt": robots("User-agent: *\nDisallow: /fr\n"),
+            "https://avril.ca/robots.txt": robots(),
+            "https://avril.ca/fr": html(headers={"server": "cloudflare"}),
+        }
+    )  # fmt: skip
+
+
+def test_probe_all_sites(config: Config, env: operations.Environment, web: FakeWeb) -> None:
+    setup_sites(web)
+    results = {r.site: r for r in operations.run_probe(config, env)}
+    assert results["maxi"].page_status == 403
+    assert results["maxi"].challenge  # Akamai signature
+    assert results["provigo"].robots_result == "blocked"
+    assert results["provigo"].page_status is None
+    assert results["metro"].challenge
+    assert results["superc"].robots_result == "blocked"
+    assert results["iga"].robots_result == "unavailable (allow all)"
+    assert results["iga"].page_status == 200
+    assert results["walmart"].robots_result == "disallow"
+    assert results["walmart"].page_status is None
+    assert results["avril"].page_status == 200
+    assert not results["avril"].challenge
+    # One request per host and robots.txt, never a retry.
+    assert len(web.requests) == 10
+    assert len(set(web.urls())) == 10
+    gaps = [(b - a).total_seconds() for a, b in zip(web.times, web.times[1:], strict=False)]
+    assert min(gaps) >= probe.MIN_GAP_SECONDS
+    assert len(query(config, "SELECT * FROM probes")) == 7
+    table = probe.format_table(list(results.values()))
+    assert "challenge" in table.splitlines()[0]
+    assert (config.metrics_textfile or Path()).is_file()
+
+
+def test_probe_refuses_a_recent_host_and_a_blocked_site(
+    config: Config, env: operations.Environment, web: FakeWeb, clock: FakeClock
+) -> None:
+    setup_sites(web)
+    operations.run_probe(config, env, ["avril", "maxi"])
+    sent = len(web.requests)
+    clock.advance(86400)
+    results = operations.run_probe(config, env, ["avril", "maxi"])
+    assert len(web.requests) == sent
+    assert all(r.robots_result == "not probed" for r in results)
+    clock.advance(40 * 86400)
+    results = {r.site: r for r in operations.run_probe(config, env, ["avril", "maxi"])}
+    assert results["avril"].page_status == 200
+    # Maxi blocked us: the breaker is open or disabled, and probe never retries it.
+    assert results["maxi"].robots_result == "not probed"
+    results = {r.site: r for r in operations.run_probe(config, env, ["maxi"], force=True)}
+    assert results["maxi"].robots_result == "not probed"
+
+
+def test_probe_force_skips_the_30_day_rule(
+    config: Config, env: operations.Environment, web: FakeWeb, clock: FakeClock
+) -> None:
+    setup_sites(web)
+    operations.run_probe(config, env, ["avril"])
+    clock.advance(86400)
+    results = operations.run_probe(config, env, ["avril"], force=True)
+    assert results[0].page_status == 200
+
+
+def test_probe_unknown_site(config: Config, env: operations.Environment) -> None:
+    with pytest.raises(ValueError, match="unknown site: lidl"):
+        operations.run_probe(config, env, ["lidl"])
+
+
+def test_probe_command_refuses_systemd(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("INVOCATION_ID", "abc")
+    assert cli.main(["probe"]) == cli.EXIT_ERROR
+
+
+# -------------------------------------------------------------------- collect
+
+
+def test_collect_runs_the_scheduler(
+    config: Config,
+    env: operations.Environment,
+    web: FakeWeb,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    pages = [f"https://avril.ca/fr/p{n}.html" for n in range(60)]
+    web.routes["https://avril.ca/robots.txt"] = robots()
+    web.routes.update({page: html() for page in pages})
+    spec = SourceSpec("avril", frozenset({"avril.ca"}))
+
+    def factory(
+        conn: sqlite3.Connection, client: PoliteClient, cfg: Config, key: str
+    ) -> scheduler.SourceJob:
+        def execute(task: scheduler.Task) -> str:
+            client.get(spec, task.url)
+            return "done"
+
+        return scheduler.SourceJob(spec, [(None, page) for page in pages], execute)
+
+    monkeypatch.setitem(operations.ADAPTERS, "avril", factory)
+    caplog.set_level("INFO")
+    done = operations.collect(config, env)
+    assert 0 < done <= 15
+    assert "no-adapter source=manual" in caplog.text
+    assert "summary run=" in caplog.text
+    run = query(config, "SELECT status, requests_count FROM runs")[0]
+    assert run["status"] == "ok"
+    assert run["requests_count"] == done + 1  # and robots.txt
+
+    sent = len(web.requests)
+    caplog.clear()
+    operations.collect(config, env, dry_run=True)
+    assert len(web.requests) == sent
+    tasks = query(config, "SELECT count(*) FROM tasks WHERE state = 'done'")[0][0]
+    assert tasks == done  # the dry run changed nothing
+
+
+def test_collect_dry_run_prints_plan(
+    config: Config,
+    env: operations.Environment,
+    web: FakeWeb,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    spec = SourceSpec("avril", frozenset({"avril.ca"}))
+
+    def factory(
+        conn: sqlite3.Connection, client: PoliteClient, cfg: Config, key: str
+    ) -> scheduler.SourceJob:
+        return scheduler.SourceJob(spec, [(None, "https://avril.ca/fr/a.html")], lambda t: "done")
+
+    monkeypatch.setitem(operations.ADAPTERS, "avril", factory)
+    operations.collect(config, env, dry_run=True)
+    out = capsys.readouterr().out
+    assert "avril: week 2026-W50, 1 pending" in out
+    assert "https://avril.ca/fr/a.html" in out
+    assert web.requests == []
+    assert query(config, "SELECT count(*) FROM tasks")[0][0] == 0
+
+
+def test_collect_while_another_run_holds_the_lock(
+    config: Config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text(
+        f'[paths]\nstate_dir = "{config.state_dir}"\n'
+        '[network]\ncontact_url = "https://prices.owner.test/"\n'
+        'contact_email = "me@owner.test"\n'
+    )
+    with runs.process_lock(config.state_dir):
+        assert cli.main(["--config", str(path), "collect"]) == cli.EXIT_OK
+
+
+def test_collect_refuses_placeholder_contact(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text('[network]\ncontact_url = "https://example.org/"\n')
+    assert cli.main(["--config", str(path), "collect"]) == cli.EXIT_ERROR
+
+
+# --------------------------------------------------------------- source reset
+
+
+def test_source_reset(config: Config) -> None:
+    conn = db.open_database(config.database)
+    conn.execute(
+        "INSERT INTO source_state (source, breaker, reason, opened_week, trip_weeks_in_row)"
+        " VALUES ('avril', 'disabled', 'status:403', '2026-W50', 2)"
+    )
+    conn.execute(
+        "INSERT INTO incidents (at, source, host, kind, status, signature)"
+        " VALUES ('2026-12-07T15:00:00Z', 'avril', 'avril.ca', 'breaker', 403, 'status:403')"
+    )
+    shown: list[str] = []
+    assert not operations.reset_source(conn, "avril", lambda _q: "no", shown.append, "now")
+    assert "status=403" in "\n".join(shown)
+    assert conn.execute("SELECT breaker FROM source_state").fetchone()[0] == "disabled"
+    assert operations.reset_source(conn, "avril", lambda _q: "yes", shown.append, "now")
+    row = conn.execute("SELECT breaker, trip_weeks_in_row FROM source_state").fetchone()
+    assert tuple(row) == ("closed", 0)
+    assert conn.execute("SELECT acknowledged FROM incidents").fetchone()[0] == 1
+    assert not operations.reset_source(conn, "metro", lambda _q: "yes", shown.append, "now")
+
+
+def test_source_reset_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text('[paths]\nstate_dir = "state"\n')
+    monkeypatch.setattr("builtins.input", lambda _prompt: "yes")
+    assert cli.main(["--config", str(path), "source", "reset", "avril"]) == cli.EXIT_OK
+
+
+def test_robots_blocked_page_is_not_sent(
+    config: Config, env: operations.Environment, web: FakeWeb
+) -> None:
+    web.routes["https://avril.ca/robots.txt"] = robots("User-agent: collect-prices\nDisallow: /\n")
+    web.routes["https://avril.ca/fr"] = httpx.Response(200)
+    results = operations.run_probe(config, env, ["avril"])
+    assert results[0].robots_result == "disallow"
+    assert web.urls() == ["https://avril.ca/robots.txt"]

@@ -4,6 +4,8 @@ No module outside this package creates an HTTP client, sleeps, or reads the cloc
 a network decision; ``tests/test_network_isolation.py`` enforces it.
 """
 
+from httpx import BaseTransport as Transport
+
 from collect_prices.http.client import HTML_ACCEPT, PoliteClient, Response, SourceSpec
 from collect_prices.http.clock import Clock, SystemClock
 from collect_prices.http.errors import (
@@ -30,4 +32,5 @@ __all__ = [
     "Response",
     "SourceSpec",
     "SystemClock",
+    "Transport",
 ]
