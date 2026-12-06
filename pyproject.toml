@@ -6,7 +6,10 @@ authors = [
     { name = "Charles Flèche", email = "charles.fleche@free.fr" }
 ]
 requires-python = ">=3.13"
-dependencies = []
+dependencies = [
+    "httpx>=0.29.0",
+    "protego>=0.7.0",
+]
 
 [project.scripts]
 collect-prices = "collect_prices.cli:main"

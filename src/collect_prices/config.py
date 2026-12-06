@@ -5,13 +5,15 @@ environment variable, then ``config.toml`` in the current directory. Without any
 them, the defaults apply, which suits a development checkout.
 
 Unknown keys are errors: a typing mistake must not silently fall back to a default.
-Later milestones add their sections (``[network]`` limits, ``[metrics]``, exports).
+Network values outside the hard limits of ``docs/politeness.md`` (section 2) are
+errors too: the limits protect the owner from a typing mistake.
 """
 
 import os
+import re
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -23,6 +25,26 @@ STATE_DIRECTORY_ENV = "STATE_DIRECTORY"
 DEFAULT_STATE_DIR = Path("state")
 DEFAULT_DATABASE = Path("collect-prices.sqlite")
 DEFAULT_BASKET_CSV = Path("data/reference/nnfb_2019_basket.csv")
+MIB = 1024 * 1024
+
+# docs/politeness.md section 13.4: these sources stay disabled until the owner decides
+# and the good-citizen agent updates that section.
+DISABLED_SOURCES = MappingProxyType(
+    {
+        "maxi": "PC Express: Akamai 403, api.pcexpress.ca robots.txt allows Googlebot only",
+        "provigo": "PC Express: Akamai 403, api.pcexpress.ca robots.txt allows Googlebot only",
+        "pcexpress": "api.pcexpress.ca robots.txt allows Googlebot only",
+        "metro": "Cloudflare error 1005 (network ban) on every page",
+        "superc": "Cloudflare JavaScript challenge, which needs a browser",
+        "iga": "Akamai 403 on every page",
+        "walmart": "Akamai 418; robots.txt disallows search",
+        "flipp": "terms of use forbid scraping and storing the content",
+    }
+)
+
+# Default planned timer starts (docs/politeness.md section 6.1), America/Montreal.
+DEFAULT_TIMER_STARTS = ("01:23", "06:47", "11:11", "14:37")
+MAX_TIMER_STARTS = 8
 
 
 class ConfigError(Exception):
@@ -38,14 +60,54 @@ class SourceConfig:
     options: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
 
 
+def _limit(default: float, low: float, high: float | None = None) -> Any:
+    """A network setting with its default and its hard limits (inclusive)."""
+    return field(default=default, metadata={"low": low, "high": high})
+
+
+@dataclass(frozen=True, slots=True)
+class NetworkConfig:
+    """The ``[network]`` section. Defaults and hard limits: docs/politeness.md section 2.
+
+    One connection per host and in total is not a setting: the client is sequential.
+    """
+
+    contact_url: str = ""
+    contact_email: str = ""
+    accept_language: str = "fr-CA,fr;q=0.9"
+    keep_raw: bool = False
+    min_delay_seconds: float = _limit(45, 10)
+    jitter_seconds: float = _limit(30, 0, 600)
+    requests_per_run: int = _limit(15, 1, 60)
+    requests_per_day: int = _limit(40, 1, 200)
+    requests_per_week: int = _limit(250, 1, 1000)
+    connect_timeout_seconds: float = _limit(10, 1, 30)
+    read_timeout_seconds: float = _limit(30, 1, 60)
+    total_timeout_seconds: float = _limit(60, 1, 120)
+    max_body_bytes: int = _limit(5 * MIB, 1024, 20 * MIB)
+    max_redirects: int = _limit(5, 0, 5)
+    max_retries: int = _limit(2, 0, 3)
+    robots_cache_hours: float = _limit(24, 1, 24)
+    raw_retention_days: int = _limit(30, 1, 90)
+    raw_max_bytes: int = _limit(200 * MIB, MIB, 1024 * MIB)
+
+
 @dataclass(frozen=True, slots=True)
 class Config:
     state_dir: Path
     database: Path
     basket_csv: Path
-    contact_url: str = ""
-    contact_email: str = ""
+    network: NetworkConfig = field(default_factory=NetworkConfig)
+    # Planned timer starts, "HH:MM" in America/Montreal, sorted. The scheduler counts
+    # the starts left in the week to split the work (docs/politeness.md section 6.2).
+    timer_starts: tuple[str, ...] = DEFAULT_TIMER_STARTS
+    # node_exporter textfile; None means no metrics file.
+    metrics_textfile: Path | None = None
     sources: Mapping[str, SourceConfig] = field(default_factory=lambda: MappingProxyType({}))
+
+    @property
+    def raw_dir(self) -> Path:
+        return self.state_dir / "raw"
 
 
 def find_config_file(option: Path | None, environ: Mapping[str, str]) -> Path | None:
@@ -85,11 +147,9 @@ def parse_config(
     configuration file, except ``database``, which is relative to the state directory.
     """
     environ = os.environ if environ is None else environ
-    _check_keys(data, {"paths", "network", "sources"}, "")
+    _check_keys(data, {"paths", "network", "schedule", "metrics", "sources"}, "")
     paths = _table(data, "paths")
     _check_keys(paths, {"state_dir", "database", "basket_csv"}, "paths.")
-    network = _table(data, "network")
-    _check_keys(network, {"contact_url", "contact_email"}, "network.")
 
     if "state_dir" in paths:
         state_dir = base_dir / _string(paths, "state_dir", "paths.")
@@ -100,24 +160,75 @@ def parse_config(
     database = state_dir / _string(paths, "database", "paths.", default=str(DEFAULT_DATABASE))
     basket_csv = base_dir / _string(paths, "basket_csv", "paths.", default=str(DEFAULT_BASKET_CSV))
 
+    metrics = _table(data, "metrics")
+    _check_keys(metrics, {"textfile_path"}, "metrics.")
+    textfile = _string(metrics, "textfile_path", "metrics.", default="")
+
+    return Config(
+        state_dir=state_dir,
+        database=database,
+        basket_csv=basket_csv,
+        network=_parse_network(_table(data, "network")),
+        timer_starts=_parse_schedule(_table(data, "schedule")),
+        metrics_textfile=base_dir / textfile if textfile else None,
+        sources=_parse_sources(_table(data, "sources")),
+    )
+
+
+def _parse_network(table: Mapping[str, Any]) -> NetworkConfig:
+    known = {f.name: f for f in fields(NetworkConfig)}
+    _check_keys(table, set(known), "network.")
+    values: dict[str, Any] = {}
+    for key, value in table.items():
+        kind = known[key].type
+        name = f"network.{key}"
+        if kind is bool:
+            if not isinstance(value, bool):
+                raise ConfigError(f"{name} must be true or false")
+        elif kind is str:
+            if not isinstance(value, str):
+                raise ConfigError(f"{name} must be a string")
+        else:
+            expected = int if kind is int else (int, float)
+            if isinstance(value, bool) or not isinstance(value, expected):
+                raise ConfigError(f"{name} must be {'an integer' if kind is int else 'a number'}")
+            low, high = known[key].metadata["low"], known[key].metadata["high"]
+            if value < low or (high is not None and value > high):
+                bounds = f"at least {low}" if high is None else f"between {low} and {high}"
+                raise ConfigError(f"{name} = {value} is outside the hard limit: {bounds}")
+        values[key] = value
+    return NetworkConfig(**values)
+
+
+def _parse_schedule(table: Mapping[str, Any]) -> tuple[str, ...]:
+    _check_keys(table, {"timer_starts"}, "schedule.")
+    starts = table.get("timer_starts", list(DEFAULT_TIMER_STARTS))
+    if not isinstance(starts, list) or not starts:
+        raise ConfigError("schedule.timer_starts must be a non-empty list of 'HH:MM'")
+    for start in starts:
+        if not isinstance(start, str) or not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", start):
+            raise ConfigError(f"schedule.timer_starts: {start!r} is not 'HH:MM'")
+    if len(set(starts)) > MAX_TIMER_STARTS:
+        raise ConfigError(f"schedule.timer_starts: at most {MAX_TIMER_STARTS} starts per day")
+    return tuple(sorted(set(starts)))
+
+
+def _parse_sources(table: Mapping[str, Any]) -> Mapping[str, SourceConfig]:
     sources: dict[str, SourceConfig] = {}
-    for key, value in _table(data, "sources").items():
+    for key, value in table.items():
         if not isinstance(value, dict):
             raise ConfigError(f"sources.{key} must be a table")
         options = dict(value)
         enabled = options.pop("enabled", None)
         if not isinstance(enabled, bool):
             raise ConfigError(f"sources.{key}.enabled must be true or false")
+        if enabled and key in DISABLED_SOURCES:
+            raise ConfigError(
+                f"sources.{key} cannot be enabled: {DISABLED_SOURCES[key]}"
+                " (docs/politeness.md section 13.4)"
+            )
         sources[key] = SourceConfig(key, enabled, MappingProxyType(options))
-
-    return Config(
-        state_dir=state_dir,
-        database=database,
-        basket_csv=basket_csv,
-        contact_url=_string(network, "contact_url", "network.", default=""),
-        contact_email=_string(network, "contact_email", "network.", default=""),
-        sources=MappingProxyType(sources),
-    )
+    return MappingProxyType(sources)
 
 
 def _check_keys(table: Mapping[str, Any], allowed: set[str], prefix: str) -> None:

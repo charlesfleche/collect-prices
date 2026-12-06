@@ -25,8 +25,42 @@
 contact_url = "https://example.org/collect-prices"
 contact_email = "prices@example.org"
 
+# Accept-Language of every request. Read one language only, matching the URLs.
+# accept_language = "fr-CA,fr;q=0.9"
+
+# Save the raw body of successful responses too (always saved: blocks and pages
+# that fail to parse), in <state_dir>/raw/<source>/<iso-week>/.
+# keep_raw = false
+
+# Limits. The values below are the defaults; the comment gives the hard limit,
+# which the program enforces (docs/politeness.md, section 2).
+# min_delay_seconds = 45          # between two requests to one host; at least 10
+# jitter_seconds = 30             # uniform random 0..jitter added to the delay
+# requests_per_run = 15           # per host; at most 60
+# requests_per_day = 40           # per host, America/Montreal day; at most 200
+# requests_per_week = 250         # per host, ISO week; at most 1000
+# connect_timeout_seconds = 10    # at most 30
+# read_timeout_seconds = 30       # at most 60
+# total_timeout_seconds = 60      # for one request; at most 120
+# max_body_bytes = 5242880        # 5 MiB; at most 20 MiB
+# max_redirects = 5               # at most 5
+# max_retries = 2                 # after a transient error; at most 3
+# robots_cache_hours = 24         # at most 24
+# raw_retention_days = 30         # at most 90
+# raw_max_bytes = 209715200       # 200 MiB; at most 1 GiB
+
+[schedule]
+# The OnCalendar times of the systemd timer, America/Montreal. The scheduler counts
+# the starts left in the ISO week to split the work. At most 8.
+# timer_starts = ["01:23", "06:47", "11:11", "14:37"]
+
+[metrics]
+# node_exporter textfile collector file, written at the end of each run. Empty: off.
+# textfile_path = "/var/lib/prometheus/node-exporter/collect_prices.prom"
+
 # One table per source. "enabled" is required; the other keys belong to the adapter
-# of the source (milestone 3) and are checked by it.
+# of the source (milestone 3) and are checked by it. maxi, provigo, pcexpress, metro,
+# superc, iga, walmart and flipp cannot be enabled (docs/politeness.md, 13.4).
 [sources.manual]
 enabled = true
 

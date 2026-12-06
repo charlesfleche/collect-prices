@@ -20,7 +20,10 @@ def test_example_config_loads() -> None:
     assert config.database == REPO / "state" / "collect-prices.sqlite"
     assert config.basket_csv == REPO / "data/reference/nnfb_2019_basket.csv"
     assert config.basket_csv.is_file()
-    assert config.contact_email == "prices@example.org"
+    assert config.network.contact_email == "prices@example.org"
+    assert config.network.min_delay_seconds == 45
+    assert config.timer_starts == ("01:23", "06:47", "11:11", "14:37")
+    assert config.metrics_textfile is None
     assert config.sources["manual"].enabled
     assert not config.sources["avril"].enabled
 
@@ -30,7 +33,7 @@ def test_defaults_without_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     config = load_config(environ={})
     assert config.state_dir == tmp_path / "state"
     assert config.database == tmp_path / "state" / "collect-prices.sqlite"
-    assert config.contact_url == ""
+    assert config.network.contact_url == ""
     assert config.sources == {}
 
 
@@ -74,11 +77,54 @@ def test_find_config_file_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
         ({"sources": {"avril": True}}, "sources.avril must be a table"),
         ({"sources": {"avril": {}}}, "sources.avril.enabled must be true or false"),
         ({"sources": {"avril": {"enabled": "yes"}}}, "sources.avril.enabled must be true"),
+        ({"sources": {"metro": {"enabled": True}}}, "sources.metro cannot be enabled"),
+        ({"network": {"min_delay_seconds": 9}}, "outside the hard limit: at least 10"),
+        ({"network": {"requests_per_run": 61}}, "between 1 and 60"),
+        ({"network": {"requests_per_day": 201}}, "between 1 and 200"),
+        ({"network": {"requests_per_week": 1001}}, "between 1 and 1000"),
+        ({"network": {"connect_timeout_seconds": 31}}, "between 1 and 30"),
+        ({"network": {"read_timeout_seconds": 61}}, "between 1 and 60"),
+        ({"network": {"total_timeout_seconds": 121}}, "between 1 and 120"),
+        ({"network": {"max_body_bytes": 21 * 1024 * 1024}}, "max_body_bytes"),
+        ({"network": {"max_redirects": 6}}, "between 0 and 5"),
+        ({"network": {"max_retries": 4}}, "between 0 and 3"),
+        ({"network": {"robots_cache_hours": 25}}, "between 1 and 24"),
+        ({"network": {"raw_retention_days": 91}}, "between 1 and 90"),
+        ({"network": {"raw_max_bytes": 2 * 1024**3}}, "raw_max_bytes"),
+        ({"network": {"jitter_seconds": -1}}, "jitter_seconds"),
+        ({"network": {"requests_per_run": 1.5}}, "must be an integer"),
+        ({"network": {"min_delay_seconds": "45"}}, "must be a number"),
+        ({"network": {"min_delay_seconds": True}}, "must be a number"),
+        ({"network": {"keep_raw": 1}}, "must be true or false"),
+        ({"schedule": {"timer_starts": []}}, "non-empty list"),
+        ({"schedule": {"timer_starts": ["1:23"]}}, "is not 'HH:MM'"),
+        ({"schedule": {"timer_starts": ["24:00"]}}, "is not 'HH:MM'"),
+        ({"schedule": {"timer_starts": [f"0{h}:01" for h in range(9)]}}, "at most 8"),
+        ({"metrics": {"path": "x"}}, "unknown configuration key: metrics.path"),
     ],
 )
 def test_invalid_values(data: dict[str, object], message: str, tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match=message):
         parse_config(data, base_dir=tmp_path, environ={})
+
+
+def test_network_values_within_limits(tmp_path: Path) -> None:
+    data = {
+        "network": {"min_delay_seconds": 60.5, "requests_per_run": 60, "keep_raw": True},
+        "schedule": {"timer_starts": ["14:37", "01:23"]},
+        "metrics": {"textfile_path": "metrics/cp.prom"},
+    }
+    config = parse_config(data, base_dir=tmp_path, environ={})
+    assert config.network.min_delay_seconds == 60.5
+    assert config.network.requests_per_run == 60
+    assert config.network.keep_raw
+    assert config.timer_starts == ("01:23", "14:37")
+    assert config.metrics_textfile == tmp_path / "metrics/cp.prom"
+
+
+def test_disabled_source_can_stay_disabled(tmp_path: Path) -> None:
+    data = {"sources": {"metro": {"enabled": False}}}
+    assert not parse_config(data, base_dir=tmp_path, environ={}).sources["metro"].enabled
 
 
 def test_source_options_are_kept(tmp_path: Path) -> None:
