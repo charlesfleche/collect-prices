@@ -2,7 +2,7 @@ from decimal import Decimal
 
 import pytest
 
-from collect_prices.money import PriceParseError, from_cents, parse_price, to_cents
+from collect_prices.money import PriceParseError, from_cents, parse_amount, parse_price, to_cents
 
 
 @pytest.mark.parametrize(
@@ -28,7 +28,26 @@ def test_parse_price(text: str, expected: str) -> None:
     assert parse_price(text) == Decimal(expected)
 
 
-@pytest.mark.parametrize("text", ["", "$", "free", "2/5,00 $", "2 for $5", "-2.99", "2,99 €"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "$",
+        "free",
+        "2/5,00 $",
+        "2 for $5",
+        "-2.99",
+        "2,99 €",
+        # Review B1: digits split by a space that are not a strict thousands group
+        "2 99 $",
+        "12 34 $",
+        "1 2345 $",
+        "01 299 $",
+        # Review Q4: a shelf price has at most two decimals
+        "$1,299",
+        "2.999",
+    ],
+)
 def test_parse_price_refuses(text: str) -> None:
     with pytest.raises(PriceParseError):
         parse_price(text)
@@ -54,3 +73,10 @@ def test_from_cents() -> None:
     assert from_cents(299) == Decimal("2.99")
     assert str(from_cents(500)) == "5.00"
     assert to_cents(from_cents(12345)) == 12345
+
+
+def test_parse_amount_allows_more_decimals() -> None:
+    assert parse_amount("0,149 $") == Decimal("0.149")
+    assert parse_amount("0,6 ¢") == Decimal("0.006")
+    with pytest.raises(PriceParseError):
+        parse_amount("0,149 $", max_decimals=2)

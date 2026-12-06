@@ -58,10 +58,6 @@ def _round(value: Decimal) -> Decimal:
         ("1 livre", "453.59237", MASS),
         ("16 oz", "453.59237", MASS),
         ("8 onces", "226.796185", MASS),
-        # French thousands with plain, no-break and narrow no-break spaces
-        ("1 500 g", "1500", MASS),
-        ("1\u00a0500 g", "1500", MASS),
-        ("1\u202f500 g", "1500", MASS),
         # English thousands: only for grams and millilitres
         ("1,000 g", "1000", MASS),
         ("1,500 ml", "1500", VOLUME),
@@ -152,6 +148,12 @@ def test_parse_size_multipack(text: str, amount: str, dimension: Dimension, piec
         "4 L jug",
         "per",
         "1 kg - 2 kg",
+        # Digits split by a space: thousands or a lost "x"? Refused (review B1).
+        "1 500 g",
+        "1\u00a0500 g",
+        "1\u202f500 g",
+        "6 355 ml",
+        "1 500 500 g",
     ],
 )
 def test_parse_size_refuses(text: str) -> None:
@@ -241,6 +243,8 @@ def test_price_per_is_consistent_across_sizes() -> None:
         ("0.25 $/100 ml", "0.25", "100 ml"),
         ("99¢/100 g", "0.99", "100 g"),
         ("1 299,00 $/kg", "1299.00", "kg"),
+        ("0,149 $/100 ml", "0.149", "100 ml"),
+        ("0,6 ¢/g", "0.006", "g"),
     ],
 )
 def test_parse_unit_price(text: str, price: str, basis: str) -> None:
@@ -249,7 +253,16 @@ def test_parse_unit_price(text: str, price: str, basis: str) -> None:
 
 @pytest.mark.parametrize(
     "text",
-    ["", "2,99 $", "/kg", "free/kg", "2/5,00 $", "2,99 $/12 x 355 ml", "2,99 $/gallon"],
+    [
+        "",
+        "2,99 $",
+        "/kg",
+        "free/kg",
+        "2/5,00 $",
+        "2,99 $/12 x 355 ml",
+        "2,99 $/gallon",
+        "2 99 $/kg",  # superscript cents flattened: refused, not 299 $
+    ],
 )
 def test_parse_unit_price_refuses(text: str) -> None:
     with pytest.raises(UnitParseError):

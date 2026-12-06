@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 
-from collect_prices.money import parse_price
+from collect_prices.money import NUMBER, parse_amount
 from collect_prices.textnorm import normalize_text
 
 
@@ -87,8 +87,6 @@ _UNITS: dict[str, tuple[Dimension, Decimal]] = {
 }
 
 _PARENTHESES = re.compile(r"\([^)]*\)")
-# French typography groups thousands with a (no-break) space: "1 500 g".
-_THOUSANDS_SPACE = re.compile(r"(?<=\d) (?=\d{3}(?!\d))")
 # "per kg", "/100 g", "le kg", "env. 1,2 kg": words that come before a size.
 _PREFIX = re.compile(r"^(?:(?:approx\.?|environ|env\.|about|per|par|pour|le|la)\s+|l'\s*|[/~]\s*)")
 _SIZE = re.compile(
@@ -140,12 +138,14 @@ def parse_size(text: str) -> Quantity:
     """Parse a package size or a sale unit.
 
     Accepted forms, among others: ``"4 L"``, ``"500g"``, ``"1,36 kg"``, ``"1.36 kg"``,
-    ``"12 x 355 mL"``, ``"355 ml x 12"``, ``"1 500 g"``, ``"3 lb"``, ``"dozen"``,
+    ``"12 x 355 mL"``, ``"355 ml x 12"``, ``"3 lb"``, ``"dozen"``,
     ``"1 douzaine"``, ``"12 un."``, ``"per kg"``, ``"/100 g"``, ``"le kg"``, ``"la lb"``,
     ``"env. 1,2 kg"``, ``"500 g (1.1 lb)"``. A unit without a number is one of that unit.
+
+    Digits separated by a space are refused: "1 500 g" (French thousands) and
+    "6 355 ml" (a six-pack whose "x" was lost) cannot be told apart.
     """
     normalized = _PARENTHESES.sub(" ", normalize_text(text)).strip()
-    normalized = _THOUSANDS_SPACE.sub("", normalized)
     while (stripped := _PREFIX.sub("", normalized, count=1)) != normalized and stripped:
         normalized = stripped
     match = _SIZE.fullmatch(normalized)
@@ -218,7 +218,7 @@ def price_per(price: Decimal, quantity: Quantity, unit: str) -> Decimal:
     return price / convert(quantity, unit)
 
 
-_UNIT_PRICE = re.compile(r"^(?P<price>\$?\s*\d[\d ]*(?:[.,]\d+)?\s*(?:\$|¢)?)\s*(?P<basis>\S.*)$")
+_UNIT_PRICE = re.compile(rf"^(?P<price>\$?\s*{NUMBER}\s*(?:\$|¢)?)\s*(?P<basis>\S.*)$")
 
 
 def parse_unit_price(text: str) -> UnitPrice:
@@ -231,7 +231,8 @@ def parse_unit_price(text: str) -> UnitPrice:
     if match is None:
         raise UnitParseError(f"not a unit price: {text!r}")
     try:
-        price = parse_price(match["price"])
+        # A unit price can have more than two decimals: "0,149 $/100 ml".
+        price = parse_amount(match["price"])
     except ValueError as error:
         raise UnitParseError(f"not a unit price: {text!r}") from error
     basis = parse_size(match["basis"])

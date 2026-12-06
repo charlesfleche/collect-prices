@@ -11,10 +11,15 @@ from collect_prices.textnorm import normalize_text
 
 CENT = Decimal("0.01")
 
+# A space separates thousands only in the strict form "1 299": a first group of 1 to 3
+# digits without a leading zero, then groups of exactly 3. So "2 99 $" (cents shown as
+# a superscript, then flattened) is refused instead of read as 299 $.
+NUMBER = r"(?:[1-9]\d{0,2}(?:[ ]\d{3})+|\d+)(?:[.,]\d+)?"
+
 _PRICE = re.compile(
-    r"""
+    rf"""
     ^(?:\$|ca\$|cad)?\s*            # optional currency before: $2.99, CA$2.99
-    (?P<number>\d[\d ]*(?:[.,]\d+)?)
+    (?P<number>{NUMBER})
     \s*(?P<suffix>\$|¢|c|cad)?$     # optional currency after: 2,99 $, 99¢
     """,
     re.VERBOSE,
@@ -25,17 +30,20 @@ class PriceParseError(ValueError):
     """The text is not a price that this module understands."""
 
 
-def parse_price(text: str) -> Decimal:
-    """Parse a shelf price such as ``"2,99 $"``, ``"$2.99"``, ``"1 299,00 $"`` or ``"99¢"``.
+def parse_amount(text: str, *, max_decimals: int | None = None) -> Decimal:
+    """Parse an amount in dollars or cents: ``"2,99 $"``, ``"$2.99"``, ``"0,6 ¢"``.
 
-    A comma or a dot is the decimal separator. A space separates thousands. Multi-buy
-    offers such as ``"2/5,00 $"`` are not prices: they raise ``PriceParseError``.
+    A comma or a dot is the decimal separator; a space separates thousands in the
+    strict form only. ``max_decimals`` limits the digits after the separator.
     """
     normalized = normalize_text(text)
     match = _PRICE.fullmatch(normalized)
     if match is None:
         raise PriceParseError(f"not a price: {text!r}")
     number = match["number"].replace(" ", "").replace(",", ".")
+    decimals = len(number.partition(".")[2])
+    if max_decimals is not None and decimals > max_decimals:
+        raise PriceParseError(f"more than {max_decimals} decimals in a price: {text!r}")
     try:
         value = Decimal(number)
     except InvalidOperation as error:  # pragma: no cover - the regex prevents it
@@ -43,6 +51,16 @@ def parse_price(text: str) -> Decimal:
     if match["suffix"] in {"¢", "c"}:
         value = value / 100
     return value
+
+
+def parse_price(text: str) -> Decimal:
+    """Parse a shelf price such as ``"2,99 $"``, ``"$2.99"``, ``"1 299,00 $"`` or ``"99¢"``.
+
+    At most two decimals: ``"$1,299"`` and ``"2.999"`` are refused, since a shelf price
+    has cents only and the comma could be an English thousands separator. Multi-buy
+    offers such as ``"2/5,00 $"`` are not prices: see ``parse_multibuy``.
+    """
+    return parse_amount(text, max_decimals=2)
 
 
 def to_cents(amount: Decimal) -> int:
