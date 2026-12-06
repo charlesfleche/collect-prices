@@ -298,6 +298,12 @@ def _add_export(commands: "argparse._SubParsersAction[argparse.ArgumentParser]")
     export_commands = exports.add_subparsers(dest="export_command", required=True)
     to_csv = export_commands.add_parser("csv", help="one CSV file per table in DIR")
     to_csv.add_argument("directory", type=Path, metavar="DIR")
+    to_csv.add_argument(
+        "--csv-dialect",
+        choices=export.CSV_DIALECTS,
+        default="en",
+        help="en: commas and 6.49 (for programs); fr: semicolons and 6,49 (Excel in French)",
+    )
     to_csv.set_defaults(handler=_export)
     to_xlsx = export_commands.add_parser(
         "xlsx", help="an Excel workbook, one sheet per table (extra xlsx)"
@@ -313,22 +319,27 @@ def _add_export(commands: "argparse._SubParsersAction[argparse.ArgumentParser]")
 
 def _export(args: argparse.Namespace) -> int:
     config = _config(args)
-    api = export.google_api(config) if args.export_command == "gsheet" else None
-    conn = db.open_database(config.database)
+    success = False
     try:
-        tables = dataset.all_tables(conn)
+        api = export.google_api(config) if args.export_command == "gsheet" else None
+        conn = db.open_database(config.database)
+        try:
+            tables = dataset.all_tables(conn, config.report.min_coverage)
+        finally:
+            conn.close()
+        if args.export_command == "csv":
+            for path in export.export_csv(tables, args.directory, args.csv_dialect):
+                print(path)
+        elif args.export_command == "xlsx":
+            export.export_xlsx(tables, args.file)
+            print(args.file)
+        else:
+            assert api is not None
+            export.export_gsheet(tables, api)
+            print(f"https://docs.google.com/spreadsheets/d/{config.gsheet.spreadsheet_id}")
+        success = True
     finally:
-        conn.close()
-    if args.export_command == "csv":
-        for path in export.export_csv(tables, args.directory):
-            print(path)
-    elif args.export_command == "xlsx":
-        export.export_xlsx(tables, args.file)
-        print(args.file)
-    else:
-        assert api is not None
-        export.export_gsheet(tables, api)
-        print(f"https://docs.google.com/spreadsheets/d/{config.gsheet.spreadsheet_id}")
+        export.write_metrics(config, SystemClock().now(), success=success)
     log.info(
         "export %s: %s",
         args.export_command,
