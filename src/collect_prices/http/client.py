@@ -24,7 +24,7 @@ import random
 import re
 import sqlite3
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from http.cookiejar import CookieJar, DefaultCookiePolicy
@@ -220,6 +220,15 @@ class Response:
     headers: httpx.Headers
     body: bytes
     not_modified: bool = False
+
+
+@dataclass(slots=True)
+class _Transfer:
+    status: int | None = None
+    headers: httpx.Headers = field(default_factory=httpx.Headers)
+    body: bytes = b""
+    downloaded: int = 0
+    error_kind: str | None = None
 
 
 class _Transient(Exception):
@@ -690,36 +699,25 @@ class PoliteClient:
         for name in list(request.headers.keys()):
             if name.lower() not in ALLOWED_HEADERS:
                 del request.headers[name]
+        # The row exists before the request goes out: a crash over-counts, never
+        # under-counts (politeness 11.2).
+        row_id = self._record_start(
+            source, url, started_at=started_at, attempt=attempt, slept=slept, is_robots=is_robots
+        )
 
-        status: int | None = None
-        response_headers = httpx.Headers()
-        body = b""
-        downloaded = 0
-        error_kind: str | None = None
+        result = _Transfer()
         try:
-            response = self._client.send(request, stream=True)
-            try:
-                status = response.status_code
-                response_headers = response.headers
-                body, error_kind = self._read_body(response, start)
-                downloaded = response.num_bytes_downloaded
-            finally:
-                response.close()
-        except httpx.TimeoutException:
-            error_kind = "timeout"
-        except httpx.ConnectError:
-            error_kind = "connect"
-        except httpx.DecodingError:
-            error_kind = "decoding"
-        except httpx.TransportError:
-            error_kind = "network"
+            self._transfer(request, start, result)
         finally:
+            status, error_kind = result.status, result.error_kind
+            if status is None and error_kind is None:
+                error_kind = "interrupted"  # SIGTERM, Ctrl-C or a bug during the request
+            downloaded = result.downloaded
             ended_at = self._clock.now()
             duration_ms = round((self._clock.monotonic() - start) * 1000)
-            self._record(
-                source,
+            self._record_end(
+                row_id,
                 url,
-                started_at=started_at,
                 ended_at=ended_at,
                 status=status if error_kind is None else None,
                 error_kind=error_kind,
@@ -728,7 +726,6 @@ class PoliteClient:
                 attempt=attempt,
                 slept=slept,
                 headers=headers,
-                is_robots=is_robots,
             )
 
         if error_kind in _TRANSIENT_ERRORS:
@@ -736,7 +733,27 @@ class PoliteClient:
         if error_kind is not None:
             raise RequestFailed(f"{error_kind} for {mask_url(url)}")
         assert status is not None
-        return Response(url, status, response_headers, body, not_modified=status == 304)
+        return Response(url, status, result.headers, result.body, not_modified=status == 304)
+
+    def _transfer(self, request: httpx.Request, start: float, result: "_Transfer") -> None:
+        """Send one request and read the body into ``result``; map network errors."""
+        try:
+            response = self._client.send(request, stream=True)
+            try:
+                result.status = response.status_code
+                result.headers = response.headers
+                result.body, result.error_kind = self._read_body(response, start)
+                result.downloaded = response.num_bytes_downloaded
+            finally:
+                response.close()
+        except httpx.TimeoutException:
+            result.error_kind = "timeout"
+        except httpx.ConnectError:
+            result.error_kind = "connect"
+        except httpx.DecodingError:
+            result.error_kind = "decoding"
+        except httpx.TransportError:
+            result.error_kind = "network"
 
     def _read_body(self, response: httpx.Response, start: float) -> tuple[bytes, str | None]:
         chunks = []
@@ -846,12 +863,51 @@ class PoliteClient:
             log.warning("host-stopped host=%s reason=%s", host, reason)
         return host in self._stopped
 
-    def _record(
+    def _record_start(
         self,
         source: SourceSpec,
         url: str,
         *,
         started_at: datetime,
+        attempt: int,
+        slept: float,
+        is_robots: bool,
+    ) -> int:
+        """Write the request row ("in_flight") and the host's last request time."""
+        host = _host(url)
+        row_id = self._conn.execute(
+            """INSERT INTO http_requests (run_id, source, host, url, started_at, error_kind,
+               attempt, slept_ms, is_robots) VALUES (?, ?, ?, ?, ?, 'in_flight', ?, ?, ?)
+               RETURNING id""",
+            (
+                self._run_id,
+                source.key,
+                host,
+                mask_url(url),
+                format_timestamp(started_at),
+                attempt,
+                round(slept * 1000),
+                int(is_robots),
+            ),
+        ).fetchone()[0]
+        self._set_last_end(host, started_at)
+        self.requests_sent += 1
+        return row_id
+
+    def _set_last_end(self, host: str, moment: datetime) -> None:
+        self._conn.execute("INSERT OR IGNORE INTO host_state (host) VALUES (?)", (host,))
+        self._conn.execute(
+            "UPDATE host_state SET last_request_end_at = ? WHERE host = ?",
+            (_ceil_timestamp(moment), host),
+        )
+        self._last_end[host] = moment
+        self._last_end_any = moment
+
+    def _record_end(
+        self,
+        row_id: int,
+        url: str,
+        *,
         ended_at: datetime,
         status: int | None,
         error_kind: str | None,
@@ -860,39 +916,16 @@ class PoliteClient:
         attempt: int,
         slept: float,
         headers: Mapping[str, str],
-        is_robots: bool,
     ) -> None:
         host = _host(url)
         conditional = "If-None-Match" in headers or "If-Modified-Since" in headers
         cache = "hit-304" if status == 304 and conditional else "miss"
         self._conn.execute(
-            """INSERT INTO http_requests (run_id, source, host, url, started_at, status,
-               error_kind, bytes, duration_ms, attempt, slept_ms, cache, is_robots)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                self._run_id,
-                source.key,
-                host,
-                mask_url(url),
-                format_timestamp(started_at),
-                status,
-                error_kind,
-                downloaded,
-                duration_ms,
-                attempt,
-                round(slept * 1000),
-                cache,
-                int(is_robots),
-            ),
+            """UPDATE http_requests SET status = ?, error_kind = ?, bytes = ?,
+               duration_ms = ?, cache = ? WHERE id = ?""",
+            (status, error_kind, downloaded, duration_ms, cache, row_id),
         )
-        self._conn.execute("INSERT OR IGNORE INTO host_state (host) VALUES (?)", (host,))
-        self._conn.execute(
-            "UPDATE host_state SET last_request_end_at = ? WHERE host = ?",
-            (_ceil_timestamp(ended_at), host),
-        )
-        self._last_end[host] = ended_at
-        self._last_end_any = ended_at
-        self.requests_sent += 1
+        self._set_last_end(host, ended_at)
         log.info(
             "request method=GET host=%s path=%s status=%s bytes=%d ms=%d attempt=%d"
             " slept_ms=%d cache=%s",

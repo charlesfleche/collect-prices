@@ -277,3 +277,57 @@ def test_robots_blocked_page_is_not_sent(
     results = operations.run_probe(config, env, ["avril"])
     assert results[0].robots_result == "disallow"
     assert web.urls() == ["https://avril.ca/robots.txt"]
+
+
+# ------------------------------------------------------------ interruptions
+
+
+def test_sigterm_during_collect_closes_the_run(
+    config: Config,
+    env: operations.Environment,
+    web: FakeWeb,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review of milestone 2 (S3, politeness S1): a stop by systemd raises SystemExit
+    through the handler of the CLI, so the run is closed and the metrics are written."""
+    import os
+    import signal
+
+    page = "https://avril.ca/fr/a.html"
+    web.routes["https://avril.ca/robots.txt"] = robots()
+
+    def terminated(request: httpx.Request) -> httpx.Response:
+        os.kill(os.getpid(), signal.SIGTERM)  # arrives during the request
+        return html()
+
+    web.routes[page] = terminated
+    spec = SourceSpec("avril", frozenset({"avril.ca"}))
+
+    def factory(conn, client, cfg, key) -> scheduler.SourceJob:
+        return scheduler.SourceJob(spec, [(None, page)], lambda t: client.get(spec, t.url) and None)
+
+    monkeypatch.setitem(operations.ADAPTERS, "avril", factory)
+    previous = signal.signal(signal.SIGTERM, cli._on_sigterm)
+    try:
+        with pytest.raises(SystemExit) as stopped:
+            operations.collect(config, env)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    assert stopped.value.code == 128 + signal.SIGTERM
+    run = query(config, "SELECT status, error_text, finished_at FROM runs")[0]
+    assert (run["status"], run["error_text"]) == ("failed", "interrupted")
+    request = query(config, "SELECT status, error_kind FROM http_requests WHERE is_robots = 0")
+    assert [tuple(row) for row in request] == [(None, "interrupted")]
+    assert (config.metrics_textfile or Path()).is_file()
+    task = query(config, "SELECT state FROM tasks")[0][0]
+    assert task in {"running", "pending"}  # the next run does it again
+
+
+def test_a_killed_run_is_closed_by_the_next_one(config: Config, clock: FakeClock) -> None:
+    conn = db.open_database(config.database)
+    stale = runs.start_run(conn, "collect", clock.now())  # then SIGKILL: no finally
+    clock.advance(3600)
+    runs.start_run(conn, "collect", clock.now())
+    row = conn.execute("SELECT status, error_text FROM runs WHERE id = ?", (stale,)).fetchone()
+    assert tuple(row) == ("failed", "interrupted")
+    conn.close()

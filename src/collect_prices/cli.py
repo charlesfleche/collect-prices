@@ -6,10 +6,12 @@ Exit codes: 0 success, 1 error (configuration, data, database), 2 usage error
 
 import argparse
 import logging
+import signal
 import sqlite3
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import NoReturn
 
 from collect_prices import db, operations
 from collect_prices.basket import BasketError, load_basket
@@ -95,7 +97,18 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+class Terminated(SystemExit):
+    """SIGTERM from systemd (stop, shutdown, RuntimeMaxSec)."""
+
+
+def _on_sigterm(signum: int, _frame: object) -> NoReturn:
+    # An exception, so that the finally blocks run: the request row is completed,
+    # the run is closed and the metrics are written (politeness 11.2).
+    raise Terminated(128 + signum)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
+    signal.signal(signal.SIGTERM, _on_sigterm)
     args = build_parser().parse_args(argv)
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,

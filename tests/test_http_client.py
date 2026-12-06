@@ -716,3 +716,20 @@ def test_client_refuses_to_run_inside_a_transaction(env: Env) -> None:
         with db.transaction(env.conn), pytest.raises(RuntimeError, match="transaction"):
             client.report_unparsable(AVRIL, PAGE, b"x")
     assert env.web.requests == []
+
+
+def test_request_row_exists_before_the_answer(env: Env) -> None:
+    """Politeness S1: an interrupted request is counted, and the host gets its delay."""
+    seen = []
+
+    def interrupted(request: httpx.Request) -> httpx.Response:
+        seen.append(env.conn.execute("SELECT error_kind FROM http_requests").fetchall())
+        raise KeyboardInterrupt
+
+    env.web.routes[PAGE] = interrupted
+    with env.client() as client, pytest.raises(KeyboardInterrupt):
+        client.get(AVRIL, PAGE)
+    assert [row[0] for row in seen[0]] == [None, "in_flight"]  # robots.txt, then the page
+    rows = env.conn.execute("SELECT status, error_kind FROM http_requests").fetchall()
+    assert [tuple(row) for row in rows] == [(200, None), (None, "interrupted")]
+    assert env.conn.execute("SELECT last_request_end_at FROM host_state").fetchone()[0]

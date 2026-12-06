@@ -35,6 +35,20 @@ def process_lock(state_dir: Path) -> Generator[None]:
 
 
 def start_run(conn: sqlite3.Connection, command: str, now: datetime) -> int:
+    """Insert the ``runs`` row of a new run. Call it under ``process_lock``.
+
+    A row still ``running`` belongs to a process that died without its ``finally``
+    blocks (SIGKILL, power loss). The lock proves that no other run is active, so such
+    a row is closed as failed and "interrupted" (review of milestone 2, S3).
+    """
+    stamp = db.format_timestamp(now)
+    closed = conn.execute(
+        """UPDATE runs SET status = 'failed', finished_at = max(started_at, ?),
+             error_text = 'interrupted' WHERE status = 'running'""",
+        (stamp,),
+    ).rowcount
+    if closed:
+        log.warning("runs-interrupted count=%d closed as failed", closed)
     return conn.execute(
         "INSERT INTO runs (command, started_at) VALUES (?, ?) RETURNING id",
         (command, db.format_timestamp(now)),

@@ -56,6 +56,12 @@ def _end_of_run(
         metrics.write_textfile(config.metrics_textfile, metrics.render(conn, info))
 
 
+def _error_text(error: BaseException) -> str:
+    if isinstance(error, (SystemExit, KeyboardInterrupt)):
+        return "interrupted"
+    return f"{type(error).__name__}: {error}"
+
+
 def collect(config: Config, env: Environment, *, dry_run: bool = False) -> int:
     """One scheduled run over the enabled sources. Return the number of tasks run."""
     with runs.process_lock(config.state_dir):
@@ -66,6 +72,7 @@ def collect(config: Config, env: Environment, *, dry_run: bool = False) -> int:
         )
         done = 0
         success = False
+        error_text: str | None = None
         try:
             with PoliteClient(
                 conn, config, run_id, clock=env.clock, rng=env.rng, transport=env.transport
@@ -91,9 +98,19 @@ def collect(config: Config, env: Environment, *, dry_run: bool = False) -> int:
                     )
                     done += result.done
             success = True
+        except BaseException as error:
+            error_text = _error_text(error)
+            raise
         finally:
             status = "ok" if success else "failed"
-            runs.finish_run(conn, run_id, env.clock.now(), status=status, observations=done)
+            runs.finish_run(
+                conn,
+                run_id,
+                env.clock.now(),
+                status=status,
+                observations=done,
+                error_text=error_text,
+            )
             _end_of_run(conn, config, run_id, env, started, success=success)
             conn.close()
         return done
@@ -154,6 +171,7 @@ def run_probe(
         started = env.clock.monotonic()
         run_id = runs.start_run(conn, "probe", env.clock.now())
         success = False
+        error_text: str | None = None
         try:
             with PoliteClient(
                 conn,
@@ -168,8 +186,12 @@ def run_probe(
                 for site in chosen:
                     results.append(probe.probe_site(conn, client, run_id, site, force=force))
             success = True
+        except BaseException as error:
+            error_text = _error_text(error)
+            raise
         finally:
-            runs.finish_run(conn, run_id, env.clock.now(), status="ok" if success else "failed")
+            status = "ok" if success else "failed"
+            runs.finish_run(conn, run_id, env.clock.now(), status=status, error_text=error_text)
             _end_of_run(conn, config, run_id, env, started, success=success)
             conn.close()
     return results

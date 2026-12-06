@@ -55,7 +55,7 @@ Developer answer: Fixed, all four points. (1) `collect` (with or without `--dry-
   2. Insert the `http_requests` row (with `started_at`) and set `last_request_end_at = started_at` before `self._client.send`. Update the row after the response. A crash then over-counts by one request at worst, never under-counts. The `CHECK ((status IS NULL) != (error_kind IS NULL))` constraint needs an `in_flight` error kind for that first state.
   3. A test with a transport that raises `KeyboardInterrupt` in the middle: the request must be in the table.
 
-Developer answer:
+Developer answer: Fixed, all three points. (1) `cli.main` installs a SIGTERM handler that raises `Terminated` (a `SystemExit` with code 143), so every `finally` runs. (2) `_send_once` inserts the `http_requests` row with `error_kind = 'in_flight'` and sets `host_state.last_request_end_at` to the start time before `send`, then completes both after the answer; the existing CHECK already allows that state. A request that ends without status or error kind (an exception during the transfer) is stored as `interrupted` instead of breaking the CHECK. (3) Tests: a transport that raises `KeyboardInterrupt` sees the `in_flight` row and leaves an `interrupted` row and a last request time; a SIGTERM during a `collect` request ends the run as failed and "interrupted", with the request counted and the metrics file written.
 
 ### S2. Repeated 500s and other failures do not stop the host
 
