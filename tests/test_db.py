@@ -27,7 +27,9 @@ def test_connection_settings(conn: sqlite3.Connection) -> None:
 def test_migrate_is_idempotent(conn: sqlite3.Connection) -> None:
     assert db.migrate(conn) == []
     rows = conn.execute("SELECT version, name FROM schema_version").fetchall()
-    assert [tuple(row) for row in rows] == [(1, "0001_initial.sql")]
+    expected = [(m.version, m.name) for m in db.load_migrations()]
+    assert [tuple(row) for row in rows] == expected
+    assert expected[0] == (1, "0001_initial.sql")
 
 
 def test_reopen_keeps_data(tmp_path: Path) -> None:
