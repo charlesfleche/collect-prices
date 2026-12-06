@@ -47,6 +47,11 @@ def format_timestamp(moment: datetime) -> str:
     return moment.astimezone(UTC).strftime(TIMESTAMP_FORMAT)
 
 
+def parse_timestamp(text: str) -> datetime:
+    """Read a timestamp of the database back into an aware UTC datetime."""
+    return datetime.strptime(text, TIMESTAMP_FORMAT).replace(tzinfo=UTC)
+
+
 def connect(path: Path | str) -> sqlite3.Connection:
     """Open the database with the settings that every connection needs.
 

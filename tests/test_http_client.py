@@ -512,8 +512,32 @@ def test_parse_retry_after() -> None:
         parse_retry_after(format_datetime(START + timedelta(minutes=2), usegmt=True), START) == 120
     )
     assert parse_retry_after(format_datetime(START - timedelta(minutes=2), usegmt=True), START) == 0
-    assert parse_retry_after("soon", START) is None
     assert parse_retry_after(None, START) is None
+    day, month = 86400, 30 * 86400
+    assert parse_retry_after("soon", START) == day  # unreadable counts as long
+    assert parse_retry_after("-5", START) == day
+    assert parse_retry_after("999999999999", START) == month
+    assert parse_retry_after("Fri, 31 Dec 9999 23:59:59 GMT", START) == month
+
+
+@pytest.mark.parametrize("value", ["999999999999", "Fri, 31 Dec 9999 23:59:59 GMT", "never"])
+@pytest.mark.parametrize("status", [429, 503])
+def test_bad_retry_after_never_prevents_the_stop(env: Env, status: int, value: str) -> None:
+    """Review of milestone 2 (politeness B1): a huge Retry-After crashed the client."""
+    env.web.routes[PAGE] = html(status_code=status, headers={"retry-after": value})
+    with env.client() as client, pytest.raises(Blocked if status == 429 else HostStopped):
+        client.get(AVRIL, PAGE)
+    not_before = env.conn.execute("SELECT not_before FROM host_state").fetchone()[0]
+    assert not_before is not None
+    if status == 429:
+        assert env.count("incidents", "kind = 'breaker'") == 1
+    wait_days = 1 if value == "never" else 30
+    expected = env.clock.now() + timedelta(days=wait_days)
+    assert abs((db.parse_timestamp(not_before) - expected).total_seconds()) < 5
+    env.clock.advance(wait_days * 86400 - 3600)  # the host still waits
+    with env.client() as client, pytest.raises((HostStopped, Blocked)):
+        client.get(AVRIL, PAGE)
+    assert env.web.urls().count(PAGE) == 1
 
 
 def test_body_too_large_fails_without_retry(env: Env) -> None:

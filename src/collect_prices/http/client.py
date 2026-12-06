@@ -64,6 +64,9 @@ RETRY_STATUSES = frozenset({502, 503, 504})
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 GONE_STATUSES = frozenset({404, 410})
 MAX_SHORT_RETRY_AFTER = 900  # seconds; longer stops the host (section 8.3)
+MAX_RETRY_AFTER = 30 * 86400  # the clamp of section 8.3
+# A Retry-After that cannot be read counts as long: the host stops for a day.
+UNREADABLE_RETRY_AFTER = 86400
 BACKOFF_BASE = 60
 BACKOFF_CAP = 900
 TRANSIENT_STREAK_LIMIT = 3
@@ -143,19 +146,30 @@ def user_agent(network: NetworkConfig) -> str:
 
 
 def parse_retry_after(value: str | None, now: datetime) -> float | None:
-    """Seconds to wait from a Retry-After header, in seconds or as an HTTP date."""
+    """Seconds to wait from a Retry-After header, in seconds or as an HTTP date.
+
+    None when there is no header. The result is clamped to 30 days, and a value that
+    cannot be read, or a negative number, counts as long (section 8.3), so that a bad
+    header never raises.
+
+    >>> now = datetime(2026, 12, 7, tzinfo=UTC)
+    >>> parse_retry_after("120", now), parse_retry_after("999999999999", now) == MAX_RETRY_AFTER
+    (120.0, True)
+    >>> parse_retry_after("soon", now) == parse_retry_after("-5", now) == UNREADABLE_RETRY_AFTER
+    True
+    """
     if value is None:
         return None
     value = value.strip()
-    if value.isdigit():
-        return float(value)
+    if value.isascii() and value.isdigit():
+        return float(min(int(value), MAX_RETRY_AFTER))
     try:
         moment = parsedate_to_datetime(value)
-    except (TypeError, ValueError):
-        return None
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return float(UNREADABLE_RETRY_AFTER)
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=UTC)
-    return max(0.0, (moment - now).total_seconds())
+    return min(max(0.0, (moment - now).total_seconds()), float(MAX_RETRY_AFTER))
 
 
 def _host(url: str) -> str:
@@ -602,15 +616,12 @@ class PoliteClient:
 
             signature = challenges.detect(response.status, response.headers, response.body)
             if signature is not None or response.status in TRIP_STATUSES:
-                wait = parse_retry_after(response.headers.get("retry-after"), self._clock.now())
-                if wait is not None:
-                    self._set_not_before(host, wait)
-                reason = signature or f"status:{response.status}"
+                # The trip comes first; _trip reads Retry-After itself (section 8.3).
                 self._trip(
                     source,
                     url,
                     status=response.status,
-                    signature=reason,
+                    signature=signature or f"status:{response.status}",
                     headers=response.headers,
                     body=response.body,
                 )
@@ -951,6 +962,13 @@ class PoliteClient:
             raw_path=raw_path,
         )
         self._blocked.add(source.key)
+        if headers is not None:
+            try:
+                wait = parse_retry_after(headers.get("retry-after"), now)
+                if wait is not None:
+                    self._set_not_before(host, wait)
+            except Exception:  # a bad header must never cancel a trip
+                log.exception("retry-after host=%s could not be stored", host)
         log.error(
             "breaker-trip source=%s host=%s url=%s status=%s signature=%s state=%s",
             source.key,

@@ -23,7 +23,7 @@ I found two blocking problems. A 429 with a very large `Retry-After` crashes the
   2. Clamp `parse_retry_after` to a maximum (30 days is enough). Treat a value it cannot read, a negative value, or a value over the maximum as "long" (stop the host). Do not ignore it.
   3. Add tests: 429 and 503 with `Retry-After: 999999999999`, with a date in year 9999, and with a non-numeric value.
 
-Developer answer:
+Developer answer: Fixed. `_trip` now runs first and reads `Retry-After` itself, inside a `try`, after the incident and the breaker are stored: a bad header can no longer cancel a trip. `parse_retry_after` never raises: it clamps to 30 days, and a value it cannot read (text, a negative number, a date that does not parse) counts as one day, which is "long" and stops the host. Tests: 429 and 503 with `999999999999`, a date in year 9999, and `never`; each one stores `not_before` and sends no second request.
 
 ### B2. A shell run uses another database: no breaker, no delay, no budget shared with the service
 
