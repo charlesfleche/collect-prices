@@ -179,7 +179,7 @@ A task in state `failed` (after the retries of section 8) goes back to `pending`
 
 ### 6.3 Manual runs
 
-A manual command (`collect-prices run`) must use the same scheduler, the same quota and the same budgets. There must be no "collect everything now" option. A `--dry-run` option must print the plan (tasks, quotas, earliest request times) and send no request.
+A manual run (`collect-prices collect`, the same command as the timer) must use the same scheduler, the same quota and the same budgets. There must be no "collect everything now" option. A `--dry-run` option must print the plan (tasks, quotas, earliest request times) and send no request.
 
 ## 7. No evasion
 
