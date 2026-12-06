@@ -184,17 +184,19 @@ def test_default_timestamp_matches_format(conn: sqlite3.Connection) -> None:
     datetime.strptime(created_at, db.TIMESTAMP_FORMAT)  # noqa: DTZ007
 
 
-def test_nested_transaction_is_a_savepoint(conn: sqlite3.Connection) -> None:
-    conn.execute("SAVEPOINT outer")
-    with db.transaction(conn):
+def test_nested_transaction_fails_loudly(conn: sqlite3.Connection) -> None:
+    """Review of milestone 2, S2: an inner commit must not hide in an outer rollback."""
+    with db.transaction(conn), pytest.raises(RuntimeError, match="inside an open"):  # noqa: SIM117
+        with db.transaction(conn):
+            pass
+
+
+def test_rolled_back_changes_nothing(conn: sqlite3.Connection) -> None:
+    with db.rolled_back(conn):
         conn.execute("INSERT INTO sources (key, banner, store_name) VALUES ('a', 'A', 'A')")
-    with pytest.raises(sqlite3.IntegrityError), db.transaction(conn):
-        conn.execute("INSERT INTO sources (key, banner, store_name) VALUES ('b', 'B', 'B')")
-        conn.execute("INSERT INTO sources (key, banner, store_name) VALUES ('a', 'A', 'A')")
-    assert [row[0] for row in conn.execute("SELECT key FROM sources")] == ["a"]
-    conn.execute("ROLLBACK TO outer")
-    conn.execute("RELEASE outer")
+        assert conn.execute("SELECT count(*) FROM sources").fetchone()[0] == 1
     assert conn.execute("SELECT count(*) FROM sources").fetchone()[0] == 0
+    assert not conn.in_transaction
 
 
 def test_transaction_keeps_the_original_error(conn: sqlite3.Connection) -> None:

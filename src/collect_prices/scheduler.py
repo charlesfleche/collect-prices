@@ -50,9 +50,10 @@ class Task:
     failures: int
 
 
-# Runs one task: fetch through the client, parse, save the observation and call
-# finish_task in the same transaction. Returns the final state, or None if it called
-# finish_task itself.
+# Runs one task. First the fetch through the client, outside any transaction (the
+# client writes its request log and breaker state at once, and refuses to run inside
+# a transaction). Then one transaction saves the observation and calls finish_task.
+# Returns the final state, or None if it called finish_task itself.
 Executor = Callable[[Task], str | None]
 
 
@@ -119,39 +120,58 @@ def prepare_week(
     week_budget: int,
 ) -> str:
     """Steps 1 to 3 of the module docstring. Return the current ISO week."""
+    with db.transaction(conn):
+        return _prepare_week(conn, job, now, week_budget)
+
+
+def preview(
+    conn: sqlite3.Connection,
+    client: PoliteClient,
+    job: SourceJob,
+    *,
+    timer_starts: Sequence[str],
+    rng: random.Random,
+    week_budget: int,
+) -> Plan:
+    """The plan of this run without any change to the database (``--dry-run``)."""
+    with db.rolled_back(conn):
+        _prepare_week(conn, job, client.clock.now(), week_budget)
+        return plan(conn, client, job, timer_starts, rng)
+
+
+def _prepare_week(conn: sqlite3.Connection, job: SourceJob, now: datetime, week_budget: int) -> str:
     week = iso_week(now)
     stamp = db.format_timestamp(now)
     key = job.spec.key
-    with db.transaction(conn):
-        closed = conn.execute(
-            """UPDATE tasks SET state = 'skipped', reason = 'week ended', updated_at = ?
-               WHERE source = ? AND iso_week < ? AND state IN ('pending', 'running')""",
-            (stamp, key, week),
-        ).rowcount
-        exists = conn.execute(
-            "SELECT 1 FROM tasks WHERE source = ? AND iso_week = ? LIMIT 1", (key, week)
-        ).fetchone()
-        if exists is None:
-            conn.executemany(
-                """INSERT OR IGNORE INTO tasks (source, iso_week, product_id, url, updated_at)
-                   VALUES (?, ?, ?, ?, ?)""",
-                [(key, week, product_id, url, stamp) for product_id, url in job.candidates],
+    closed = conn.execute(
+        """UPDATE tasks SET state = 'skipped', reason = 'week ended', updated_at = ?
+           WHERE source = ? AND iso_week < ? AND state IN ('pending', 'running')""",
+        (stamp, key, week),
+    ).rowcount
+    exists = conn.execute(
+        "SELECT 1 FROM tasks WHERE source = ? AND iso_week = ? LIMIT 1", (key, week)
+    ).fetchone()
+    if exists is None:
+        conn.executemany(
+            """INSERT OR IGNORE INTO tasks (source, iso_week, product_id, url, updated_at)
+               VALUES (?, ?, ?, ?, ?)""",
+            [(key, week, product_id, url, stamp) for product_id, url in job.candidates],
+        )
+        count = len(job.candidates)
+        log.info("week-list source=%s week=%s tasks=%d", key, week, count)
+        if count > week_budget:
+            log.warning(
+                "week-list-too-long source=%s tasks=%d week_budget=%d: shorten the"
+                " list or raise network.requests_per_week (within the hard limit)",
+                key,
+                count,
+                week_budget,
             )
-            count = len(job.candidates)
-            log.info("week-list source=%s week=%s tasks=%d", key, week, count)
-            if count > week_budget:
-                log.warning(
-                    "week-list-too-long source=%s tasks=%d week_budget=%d: shorten the"
-                    " list or raise network.requests_per_week (within the hard limit)",
-                    key,
-                    count,
-                    week_budget,
-                )
-        reset = conn.execute(
-            """UPDATE tasks SET state = 'pending', updated_at = ?
-               WHERE source = ? AND iso_week = ? AND state = 'running'""",
-            (stamp, key, week),
-        ).rowcount
+    reset = conn.execute(
+        """UPDATE tasks SET state = 'pending', updated_at = ?
+           WHERE source = ? AND iso_week = ? AND state = 'running'""",
+        (stamp, key, week),
+    ).rowcount
     if closed:
         log.info("week-ended source=%s skipped=%d", key, closed)
     if reset:

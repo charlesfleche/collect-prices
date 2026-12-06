@@ -77,20 +77,12 @@ def transaction(conn: sqlite3.Connection) -> Generator[sqlite3.Connection]:
     """Run a block in one write transaction: commit at the end, roll back on error.
 
     BEGIN IMMEDIATE takes the write lock at the start, so two writers wait for each
-    other (busy timeout) instead of failing in the middle of the block. Inside an
-    open transaction (for example the rolled-back savepoint of a dry run), the block
-    is a nested savepoint instead.
+    other (busy timeout) instead of failing in the middle of the block. A transaction
+    inside another one is a programming error: a rollback of the outer one would
+    silently undo the inner commit (review of milestone 2, S2).
     """
     if conn.in_transaction:
-        conn.execute("SAVEPOINT nested")
-        try:
-            yield conn
-        except BaseException:
-            conn.execute("ROLLBACK TO nested")
-            conn.execute("RELEASE nested")
-            raise
-        conn.execute("RELEASE nested")
-        return
+        raise RuntimeError("transaction() inside an open transaction")
     conn.execute("BEGIN IMMEDIATE")
     try:
         yield conn
@@ -101,6 +93,19 @@ def transaction(conn: sqlite3.Connection) -> Generator[sqlite3.Connection]:
             conn.execute("ROLLBACK")
         raise
     conn.execute("COMMIT")
+
+
+@contextmanager
+def rolled_back(conn: sqlite3.Connection) -> Generator[sqlite3.Connection]:
+    """Run a block in a transaction that is always rolled back (a dry run)."""
+    if conn.in_transaction:
+        raise RuntimeError("rolled_back() inside an open transaction")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield conn
+    finally:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
 
 
 def load_migrations() -> list[Migration]:

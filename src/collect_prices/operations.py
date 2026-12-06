@@ -107,13 +107,14 @@ def _print_plan(
     env: Environment,
 ) -> None:
     """--dry-run: show the plan and send nothing. The database changes are rolled back."""
-    conn.execute("SAVEPOINT dry_run")
-    try:
-        scheduler.prepare_week(conn, job, env.clock.now(), config.network.requests_per_week)
-        the_plan = scheduler.plan(conn, client, job, config.timer_starts, env.rng)
-    finally:
-        conn.execute("ROLLBACK TO dry_run")
-        conn.execute("RELEASE dry_run")
+    the_plan = scheduler.preview(
+        conn,
+        client,
+        job,
+        timer_starts=config.timer_starts,
+        rng=env.rng,
+        week_budget=config.network.requests_per_week,
+    )
     print(
         f"{the_plan.source}: week {the_plan.week}, {the_plan.pending} pending,"
         f" {the_plan.runs_left} runs left, budget {the_plan.budget_left},"

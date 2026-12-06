@@ -305,6 +305,7 @@ class PoliteClient:
 
         Raises a ``NetworkError`` subclass for anything else; see ``errors``.
         """
+        self._check_autocommit()
         self.check_source(source)
         if _host(url) not in source.hosts:
             raise ValueError(f"{url} is not on a host of source {source.key}")
@@ -422,6 +423,7 @@ class PoliteClient:
 
     def report_unparsable(self, source: SourceSpec, url: str, body: bytes) -> None:
         """The adapter could not read a page. Three in a row trip the breaker (9.1)."""
+        self._check_autocommit()
         path = self._save_raw(source, _host(url), body)
         self._ensure_source_row(source.key)
         streak = self._conn.execute(
@@ -445,12 +447,23 @@ class PoliteClient:
 
     def forget_validators(self, url: str) -> None:
         """Drop the ETag and Last-Modified of a URL, so the next request is unconditional."""
+        self._check_autocommit()
         self._conn.execute("DELETE FROM url_validators WHERE url = ?", (url,))
 
     def report_parsed(self, source: SourceSpec) -> None:
+        self._check_autocommit()
         self._conn.execute(
             "UPDATE source_state SET unparsable_in_row = 0 WHERE source = ?", (source.key,)
         )
+
+    def _check_autocommit(self) -> None:
+        """The request log, the delays and the breaker must survive any rollback of
+        the caller: they are written at once, never inside a transaction."""
+        if self._conn.in_transaction:
+            raise RuntimeError(
+                "PoliteClient used inside a transaction: fetch first, then save the"
+                " observation in its own transaction"
+            )
 
     # ------------------------------------------------------------------- robots
 

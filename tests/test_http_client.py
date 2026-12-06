@@ -705,3 +705,14 @@ def test_earliest_request(env: Env) -> None:
         assert client.earliest_request("avril.ca") == env.clock.now()
         client.get(AVRIL, PAGE)
         assert client.earliest_request("avril.ca") == env.clock.now() + timedelta(seconds=45)
+
+
+def test_client_refuses_to_run_inside_a_transaction(env: Env) -> None:
+    """Review of milestone 2, S2: a rollback of the caller would erase the request log
+    and the breaker state."""
+    with env.client() as client:
+        with db.transaction(env.conn), pytest.raises(RuntimeError, match="transaction"):
+            client.get(AVRIL, PAGE)
+        with db.transaction(env.conn), pytest.raises(RuntimeError, match="transaction"):
+            client.report_unparsable(AVRIL, PAGE, b"x")
+    assert env.web.requests == []
