@@ -28,7 +28,7 @@ All values come from the `[network]` section of the configuration. The code has 
 | Requests per host per ISO week | 250 | at most 1000 | Avril needs about 150 a week. A higher count means a bug. |
 | Connect timeout | 10 s | at most 30 s | A host that does not accept a connection in 10 s is in trouble. Do not add load. |
 | Read timeout | 30 s | at most 60 s | Product pages are small. |
-| Total time for one request | 60 s | at most 120 s | Protects the run from a slow drip of bytes. |
+| Total time for one request | 60 s, measured from the start of the request and checked between body chunks. A stalled chunk can add one read timeout, so the worst case is about 90 s. | at most 120 s | Protects the run from a slow drip of bytes. |
 | Maximum response body | 5 MiB | at most 20 MiB | A product page is under 1 MiB. The StatCan zip is about 1.7 MB. |
 | Redirects followed | 5 | at most 5 | RFC 9309 and common practice. |
 | Retries after a transient error | 2 | at most 3 | Section 8. |
@@ -119,7 +119,7 @@ Sometimes the cached copy is older than 24 hours and the new fetch gets an "unre
 - One connection at a time per host and in total (section 2). No thread pool, no `asyncio.gather` over requests.
 - Before each request, the `http` module waits until `last_request_end + delay` where `delay = max(min_delay, crawl_delay) + uniform(0, jitter)`. The random value is new for each request.
 - Inside one run, the `http` module measures the delay with the monotonic clock, from the end of the last request to the host. A change of the wall clock (an NTP step) must not shorten a delay. The stored wall time is used only for the first request to a host in a run.
-- Clock skew. Sometimes the stored `last_request_end` or `not_before` of a host is more than 1 day after the current time. Then the clock was wrong in an earlier run, or it is wrong now. The `http` module must not sleep until that time. It logs an `ERROR` "clock skew", stops the host for this run, and records an incident.
+- Clock skew. Sometimes the stored `last_request_end` of a host is more than 1 day after the current time. Or its `not_before` is more than 31 days after it: the 30-day `Retry-After` clamp of 8.3, plus 1 day. Then the clock was wrong in an earlier run, or it is wrong now. The `http` module must not sleep until that time. It logs an `ERROR` "clock skew", stops the host for this run, and records an incident.
 - Before each request, the `http` module checks the run, day and week budgets for the host. If a budget is used up, the `http` module raises a "budget exhausted" error. The scheduler stops work for that host in this run. It does not wait for the next day inside the run.
 - Day and week limits use the `America/Montreal` time zone and ISO weeks (Monday to Sunday).
 - The request log in the database (section 11) is the source of truth for budgets. A counter in memory is not enough, because a run can stop at any moment.
@@ -278,13 +278,15 @@ Why: a 403 or a challenge means the site does not want this traffic, or suspects
 ### 10.1 Fewer requests
 
 - One request per product per week. No search pages to find a product again. The adapter uses the product URL saved in the accepted match.
-- New product URLs come from a manual discovery step (the matching workflow), not from the weekly run. Discovery reads sitemaps or a page that robots.txt allows. If robots.txt disallows site search, discovery must not use it. A sitemap fetch counts against the budgets and must not happen more than once per 30 days per site.
+- New product URLs come from a manual discovery step (the matching workflow), not from the weekly run. Discovery reads sitemaps or a page that robots.txt allows. If robots.txt disallows site search, discovery must not use it.
+- Sitemaps. Discovery reads only a sitemap that robots.txt lists, on a host of the source. It goes through the `http` module like any request: robots.txt check, delays, budgets, breaker, `max_body_bytes` for the transfer. After decompression, a sitemap must not be larger than 50 MiB. Discovery does not follow a sitemap index automatically. Each sitemap file is one fetch.
+- The 30-day rule. A sitemap fetch must not happen more than once per 30 days per source. Each attempt counts, also an attempt that fails (error, block, body too large, invalid XML). So the discovery step records the attempt before it sends the request. A failed attempt must never lead to a new attempt on the next command.
 - The collector must not fetch images, CSS, JavaScript, fonts or any page resource. It reads the HTML or the data file only.
 - `GET` only. No `HEAD` before a `GET`: it doubles the requests.
 
 ### 10.2 Conditional requests and compression
 
-- The `http` module stores `ETag` and `Last-Modified` per URL. The next request for the URL sends `If-None-Match` and `If-Modified-Since`.
+- The `http` module stores `ETag` and `Last-Modified` per URL. The next request for the URL sends `If-None-Match` and `If-Modified-Since`. Validators are kept only for a response that the adapter can read. A 304 for a page that did not parse gives nothing to copy, and costs a second request.
 - On 304, the adapter records an observation with the last known price and a `not_modified` flag. The task is done.
 - The client must ask for compressed responses (section 3.2) and must decode them.
 

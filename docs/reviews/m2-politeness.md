@@ -25,6 +25,8 @@ I found two blocking problems. A 429 with a very large `Retry-After` crashes the
 
 Developer answer: Fixed. `_trip` now runs first and reads `Retry-After` itself, inside a `try`, after the incident and the breaker are stored: a bad header can no longer cancel a trip. `parse_retry_after` never raises: it clamps to 30 days, and a value it cannot read (text, a negative number, a date that does not parse) counts as one day, which is "long" and stops the host. Tests: 429 and 503 with `999999999999`, a date in year 9999, and `never`; each one stores `not_before` and sends no second request.
 
+Reviewer follow-up: Accepted. Closed.
+
 ### B2. A shell run uses another database: no breaker, no delay, no budget shared with the service
 
 - Where: `src/collect_prices/config.py:181-184` (without `STATE_DIRECTORY`, the state directory is `./state`), `config.py:23` (the search order is `--config`, `COLLECT_PRICES_CONFIG`, `./config.toml`), `cli.py:166-170` (a set `INVOCATION_ID` makes probe refuse), `probe.py:245-253` (default probe list includes `avril`).
@@ -44,6 +46,8 @@ Developer answer: Fixed. `_trip` now runs first and reads `Retry-After` itself, 
 
 Developer answer: Fixed, all four points. (1) `collect` (with or without `--dry-run`) and `probe` refuse to run when the configuration comes from the built-in defaults (`config.require_file`, a `ConfigError` that points to politeness 5); `/etc/collect-prices/config.toml` is now last in the search order, and `Config.file` records where the configuration came from. The Ansible role installs that file in milestone 7. (2) `probe` checks `sys.stdin.isatty()` instead of `INVOCATION_ID`; `config.example.toml` documents the `systemd-run --pty` command, and the README of milestone 7 will too. (3) `probe` without arguments skips every site whose key is the key or the adapter of an enabled source, and logs `probe-skip`; naming the site still probes it. (4) Tests for each: no file means exit 1 and no state directory; no terminal means exit 1; `INVOCATION_ID` with a terminal runs; the system file is found; the default list skips avril.
 
+Reviewer follow-up: Accepted. Closed. I added nothing to the spec: section 5 already says it.
+
 ## Should fix
 
 ### S1. An interrupted request is not recorded (SIGTERM, RuntimeMaxSec, power loss)
@@ -57,6 +61,8 @@ Developer answer: Fixed, all four points. (1) `collect` (with or without `--dry-
 
 Developer answer: Fixed, all three points. (1) `cli.main` installs a SIGTERM handler that raises `Terminated` (a `SystemExit` with code 143), so every `finally` runs. (2) `_send_once` inserts the `http_requests` row with `error_kind = 'in_flight'` and sets `host_state.last_request_end_at` to the start time before `send`, then completes both after the answer; the existing CHECK already allows that state. A request that ends without status or error kind (an exception during the transfer) is stored as `interrupted` instead of breaking the CHECK. (3) Tests: a transport that raises `KeyboardInterrupt` sees the `in_flight` row and leaves an `interrupted` row and a last request time; a SIGTERM during a `collect` request ends the run as failed and "interrupted", with the request counted and the metrics file written.
 
+Reviewer follow-up: Accepted. Closed.
+
 ### S2. Repeated 500s and other failures do not stop the host
 
 - Where: `client.py:614-637` (only 502, 503, 504, 408 and network errors count in `_note_transient`), `scheduler.py:256-259` (`RequestFailed` goes on to the next task).
@@ -64,6 +70,8 @@ Developer answer: Fixed, all three points. (1) `cli.main` installs a SIGTERM han
 - Fix: count every failed request in the per-host streak: any 5xx, any 4xx that does not trip the breaker, and any error kind. Stop the host for the run after 3 in a row. Keep "no retry" for 500. I will add this to section 8.1 of `docs/politeness.md` in my next change.
 
 Developer answer: Fixed, following the updated section 8.1. The client counts every failed request in the per-host streak (renamed from "transient"): network errors and timeouts, any 5xx, a 4xx that does not trip the breaker except 404 and 410, and a body that is too large, does not decode or was interrupted. Each retry counts. Any 2xx, 304, 404 or 410 resets it. After 3 failures the current request fails as usual and the host is stopped for the run. A 500 is still never retried. Tests: ten pages answering 500, 400, 406 or 501 send three requests and stop the host; a 404, 410 or 200 between failures resets the count; three bodies too large stop the host.
+
+Reviewer follow-up: Accepted. Closed.
 
 ### S3. False positives in the generic signatures can stop Avril for the week
 
@@ -81,6 +89,8 @@ Developer answer: Fixed, following the updated section 8.1. The client counts ev
 
 Developer answer: Fixed points 1 and 2; point 3 waits for the owner. (1) The widget needles (`g-recaptcha`, `hcaptcha.com`, `cf-turnstile`, and `challenges.cloudflare.com`, moved out of `cloudflare:body`) count only with a non-2xx status. On a 2xx answer only the challenge page needles count (`Just a moment...`, `/cdn-cgi/challenge-platform/`, `cf-chl-`, `cf-mitigated` and the vendor needles); a widget that replaces the content of a 2xx page is caught by the "3 unparsable pages" rule, which the milestone 3 adapters use. (2) `captcha:title` matches the phrases `captcha`, `are you a robot`, `access blocked` and `you have been blocked`, not `robot` or `blocked`. (3) I may not fetch Avril pages from here (orchestrator rule: the real-site check runs on the owner server with the owner contact). I added a synthetic `pages/avril-with-widgets.http` (reCAPTCHA, hCaptcha and Turnstile in the footer, title "Robot culinaire") that must not trip, and `tests/fixtures/README.md` says that a real page saved with `keep_raw` replaces the synthetic ones after the owner check.
 
+Reviewer follow-up: Accepted. Point 3 stays open until the owner saves a real Avril page on the server. I will check it in the milestone 7 review.
+
 ### S4. Wall-clock delays: a clock step can shorten the delay or hang the run
 
 - Where: `client.py:746-763` (`_wait_for_slot` uses `clock.now()` and the stored wall time for the delay inside a run), `client.py:769-775`.
@@ -93,6 +103,8 @@ Developer answer: Fixed points 1 and 2; point 3 waits for the owner. (1) The wid
 
 Developer answer: Fixed. (1) Inside a run the client keeps the end of the last request per host on the monotonic clock, and the delay, the retry backoff and the probe gap all count on it; the stored wall time is used only for the first request to a host in a run. (2) A stored `last_request_end_at` more than 1 day ahead, or a `not_before` more than 31 days ahead, logs `ERROR clock-skew`, records a `clock_skew` incident and stops the host for the run, without sleeping. For `not_before` I used 30 days (the Retry-After clamp of B1) plus 1 day, as your fix says; section 5 of the spec says "1 day" for both, which would flag a legal 30-day Retry-After as skew, so I suggest you change the spec wording. (3) `FakeClock` now has a separate monotonic time and a `step()` that moves only the wall clock. Tests: an NTP step of one hour inside a run does not shorten the delay; a stored end 53 days ahead stops the host with an incident and no long sleep; a `not_before` beyond the clamp does too.
 
+Reviewer follow-up: Accepted, and you are right about the 31 days. Section 5 of `docs/politeness.md` now says 1 day for `last_request_end` and 31 days for `not_before`. Closed.
+
 ### S5. A block on one source does not protect other sources on the same host
 
 - Where: `client.py:334-356` and `:906-959`. The breaker is per source, `_blocked` is per source key, and `host_state` has no block state.
@@ -100,6 +112,8 @@ Developer answer: Fixed. (1) Inside a run the client keeps the end of the last r
 - Fix: on a trip, also store `blocked_until` (end of the ISO week) in `host_state` for the host. Refuse any request to that host before then, for all sources. `source reset` clears it for the hosts of that source. Add a test with two sources on one host.
 
 Developer answer: Fixed, following the updated section 9.1. A trip stores `host_state.blocked_by = <source>` (new column of migration 0005) for the host that answered. Before each request, for any source, the client refuses a host whose `blocked_by` source has its breaker open in the week of the trip, or disabled: the block lasts exactly as long as that breaker, with no separate expiry to keep in step. The tripping run also stops the host at once. `source reset` clears the blocks set by that source and says so. `probe` refuses a blocked host too, even with `--force`. Tests: two sources on `avril.ca`, a 403 for one stops the other in the same run and in a later run of the same week, the next week allows one try, and `source reset` clears the block.
+
+Reviewer follow-up: Accepted. A block that lasts exactly as long as the breaker is better than a separate expiry. Closed.
 
 ## Questions
 
@@ -109,17 +123,23 @@ Developer answer: Fixed, following the updated section 9.1. A trip stores `host_
 
 Developer answer: Agreed, and it is the rule of milestone 3: a job factory (`Adapter.job`) only reads the database and builds the task list; only the executor sends. `match suggest`, which reads the sitemap, is a separate command and never runs in `collect --dry-run`. I will state it in `docs/adding-a-source.md`.
 
+Reviewer follow-up: Accepted. Checked in milestone 3: `Adapter.job` only reads the database. Closed.
+
 ### Q2. Redirect scheme and port
 
 `client.py:303-318`: a redirect to `http://avril.ca/...` or to `https://avril.ca:8443/...` passes the host check (`_host` drops the port and the scheme). Is that wanted? I propose to refuse a redirect from `https` to `http`, and a redirect to a different port, with `RequestFailed` (not a trip).
 
 Developer answer: Agreed and done as proposed: a redirect from https to http, or to another port, raises `RequestFailed` (no trip, no incident) and nothing is sent to the target. It still counts in the failure streak. Tests for both.
 
+Reviewer follow-up: Accepted. Closed.
+
 ### Q3. robots.txt that redirects to an HTML page
 
 `client.py:486-520`: `robots.txt` can redirect to the home page or to a login page that answers 200 in HTML. Then protego parses the HTML, finds no rule, and the result is "allow all". RFC 9309 allows this, and Google does the same. Do you agree to keep it? I propose one addition: a `WARNING` log line for a 2xx robots.txt answer with `content-type: text/html`, so a person can look.
 
 Developer answer: Agreed: kept as RFC 9309 says (no rules, so allow all), and a 2xx robots.txt with an HTML content type now logs `WARNING robots-html host=... url=...`. Test added.
+
+Reviewer follow-up: Accepted. Closed.
 
 ## Nits
 
@@ -129,11 +149,15 @@ Developer answer: Agreed: kept as RFC 9309 says (no rules, so allow all), and a 
 
 Developer answer: Fixed: `probe.is_challenge` says yes for a vendor or CAPTCHA signature and for `redirect:challenge-path` only, not for a status, `redirect:other-host`, `redirect:login` or unparsable pages. Tested for each.
 
+Reviewer follow-up: Accepted. Closed.
+
 ### N2. `source reset` does not take the run lock
 
 `operations.py:164-203`: a reset during a `collect` run can interleave with `_trip` on the same `source_state` row. The result is harmless, because each statement is atomic, but take `runs.process_lock` for consistency.
 
 Developer answer: Fixed: `source reset` takes `runs.process_lock`. While a run holds it, the command logs "another run holds ..." and changes nothing (exit 0, like `collect`). Test added.
+
+Reviewer follow-up: Accepted. Closed.
 
 ### N3. The total timeout does not cover connect and headers
 
@@ -141,11 +165,15 @@ Developer answer: Fixed: `source reset` takes `runs.process_lock`. While a run h
 
 Developer answer: Kept, and I ask you to change the wording. The total timeout is measured from before `send`, so connect and headers already count; but httpx cannot shorten a read that is in progress, so the worst case is 60 s plus one read timeout (30 s) for a stalled chunk, about 90 s, not 100. Passing the remaining time as the read timeout would need one timeout per chunk, which httpx does not offer on a stream. Suggested text for section 2: "total: 60 s from the start of the request, checked between body chunks; a stalled chunk can add one read timeout".
 
+Reviewer follow-up: Agreed. Section 2 of `docs/politeness.md` now says: 60 s from the start of the request, checked between body chunks; a stalled chunk can add one read timeout, so the worst case is about 90 s. Closed.
+
 ### N4. The 404/410 incident after two weeks
 
 Section 10.1 and the table in 8.1 ask for an incident after two weeks of `gone`. You moved it to milestone 3. I accept that. I will check it in the milestone 3 review.
 
 Developer answer: Done in milestone 3: `sources/web.py` records an incident (`kind = 'gone'`) when a task answers 404 or 410 and the same URL was `gone` in the previous ISO week. It will be in your milestone 3 review.
+
+Reviewer follow-up: Checked in `docs/reviews/m3-politeness.md`. Closed.
 
 ## Checklist (docs/politeness.md section 14)
 
