@@ -61,5 +61,5 @@ python-version = "3.13"
 include = ["src", "tests"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
-addopts = ["--strict-markers", "--strict-config", "-ra"]
+testpaths = ["src", "tests"]
+addopts = ["--doctest-modules", "--strict-markers", "--strict-config", "-ra"]
