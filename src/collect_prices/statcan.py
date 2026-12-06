@@ -19,7 +19,8 @@ import io
 import logging
 import sqlite3
 import zipfile
-from collections.abc import Iterable, Iterator
+from collections.abc import Generator, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -61,6 +62,7 @@ class BenchmarkRow:
     ref_month: str
     price: Decimal
     vector: str
+    status: str | None = None  # StatCan STATUS, "E": use with caution
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,20 +85,28 @@ def reference_series(path: Path | None = None) -> dict[str, Series]:
     return series
 
 
-def open_table(source: Path | bytes) -> IO[str]:
-    """The CSV text of a zip (path or bytes) or of a plain CSV path."""
+@contextmanager
+def open_table(source: Path | bytes) -> Generator[IO[str]]:
+    """The CSV text of a zip (path or bytes) or of a plain CSV path; closes both."""
     data: Path | io.BytesIO = io.BytesIO(source) if isinstance(source, bytes) else source
     if isinstance(source, bytes) or zipfile.is_zipfile(source):
         try:
             archive = zipfile.ZipFile(data)
-            info = archive.getinfo(CSV_MEMBER)
-        except (zipfile.BadZipFile, KeyError) as error:
+        except zipfile.BadZipFile as error:
             raise StatcanError(f"not the zip of table 18-10-0245-01: {error}") from error
-        if info.file_size > MAX_CSV_BYTES:
-            raise StatcanError(f"{CSV_MEMBER} is {info.file_size} bytes, more than expected")
-        return io.TextIOWrapper(archive.open(info), encoding="utf-8-sig", newline="")
+        with archive:
+            try:
+                info = archive.getinfo(CSV_MEMBER)
+            except KeyError as error:
+                raise StatcanError(f"not the zip of table 18-10-0245-01: {error}") from error
+            if info.file_size > MAX_CSV_BYTES:
+                raise StatcanError(f"{CSV_MEMBER} is {info.file_size} bytes, more than expected")
+            with io.TextIOWrapper(archive.open(info), encoding="utf-8-sig", newline="") as text:
+                yield text
+        return
     assert isinstance(source, Path)
-    return source.open(encoding="utf-8-sig", newline="")
+    with source.open(encoding="utf-8-sig", newline="") as text:
+        yield text
 
 
 def read_rows(
@@ -133,7 +143,8 @@ def read_rows(
             raise StatcanError(f"line {line}: VALUE {value!r} is not a number") from error
         if not price.is_finite() or price < 0:
             raise StatcanError(f"line {line}: VALUE {value!r} is not a price")
-        yield BenchmarkRow(wanted.product, geography, month, price, vector)
+        status = (row.get("STATUS") or "").strip() or None
+        yield BenchmarkRow(wanted.product, geography, month, price, vector, status)
 
 
 def import_rows(
@@ -145,23 +156,24 @@ def import_rows(
     for row in rows:
         cents = to_cents(row.price)
         old = conn.execute(
-            """SELECT price_cents, vector FROM benchmark_prices
+            """SELECT price_cents, vector, status FROM benchmark_prices
                WHERE statcan_product = ? AND geography = ? AND ref_month = ?""",
             (row.product, row.geography, row.ref_month),
         ).fetchone()
         if old is None:
             conn.execute(
                 """INSERT INTO benchmark_prices (statcan_product, geography, ref_month,
-                     price_cents, vector, imported_at) VALUES (?, ?, ?, ?, ?, ?)""",
-                (row.product, row.geography, row.ref_month, cents, row.vector, stamp),
+                     price_cents, vector, imported_at, status) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (row.product, row.geography, row.ref_month, cents, row.vector, stamp, row.status),
             )
             inserted += 1
-        elif tuple(old) != (cents, row.vector):
+        elif tuple(old) != (cents, row.vector, row.status):
             # StatCan revises recent months.
             conn.execute(
-                """UPDATE benchmark_prices SET price_cents = ?, vector = ?, imported_at = ?
+                """UPDATE benchmark_prices SET price_cents = ?, vector = ?, imported_at = ?,
+                     status = ?
                    WHERE statcan_product = ? AND geography = ? AND ref_month = ?""",
-                (cents, row.vector, stamp, row.product, row.geography, row.ref_month),
+                (cents, row.vector, stamp, row.status, row.product, row.geography, row.ref_month),
             )
             updated += 1
         else:
