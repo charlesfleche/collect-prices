@@ -1,5 +1,59 @@
-from collect_prices.cli import main
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from collect_prices.cli import EXIT_ERROR, EXIT_NOT_IMPLEMENTED, EXIT_OK, main
+
+REPO = Path(__file__).resolve().parent.parent
 
 
-def test_main_without_arguments_succeeds() -> None:
-    assert main([]) == 0
+@pytest.fixture
+def config(tmp_path: Path) -> Path:
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[paths]\nstate_dir = "state"\n'
+        f'basket_csv = "{REPO / "data/reference/nnfb_2019_basket.csv"}"\n'
+    )
+    return path
+
+
+def test_command_is_required(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        main([])
+    assert exit_info.value.code == 2
+    assert "COMMAND" in capsys.readouterr().err
+
+
+def test_init_db(config: Path, tmp_path: Path) -> None:
+    assert main(["--config", str(config), "init-db"]) == EXIT_OK
+    database = tmp_path / "state" / "collect-prices.sqlite"
+    assert database.is_file()
+    assert main(["--config", str(config), "init-db"]) == EXIT_OK  # again: nothing to do
+
+
+def test_load_basket(config: Path, tmp_path: Path) -> None:
+    assert main(["--config", str(config), "load-basket"]) == EXIT_OK
+    assert main(["--config", str(config), "load-basket"]) == EXIT_OK
+    conn = sqlite3.connect(tmp_path / "state" / "collect-prices.sqlite")
+    assert conn.execute("SELECT count(*) FROM basket_items").fetchone()[0] == 61
+
+
+def test_load_basket_missing_file(config: Path, caplog: pytest.LogCaptureFixture) -> None:
+    assert main(["--config", str(config), "load-basket", "/nonexistent.csv"]) == EXIT_ERROR
+    assert "nonexistent.csv" in caplog.text
+
+
+def test_bad_config(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text("[paths]\nstate = 1\n")
+    assert main(["--config", str(path), "init-db"]) == EXIT_ERROR
+    assert "unknown configuration key: paths.state" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "command", ["collect", "probe", "import-manual", "import-statcan", "export", "report"]
+)
+def test_planned_commands_are_stubs(command: str, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main([command]) == EXIT_NOT_IMPLEMENTED
+    assert f"'{command}' is not implemented yet" in capsys.readouterr().err
