@@ -150,3 +150,16 @@ def test_default_timestamp_matches_format(conn: sqlite3.Connection) -> None:
     conn.execute("INSERT INTO sources (key, banner, store_name) VALUES ('a', 'A', 'A')")
     created_at = conn.execute("SELECT created_at FROM sources").fetchone()[0]
     datetime.strptime(created_at, db.TIMESTAMP_FORMAT)  # noqa: DTZ007
+
+
+def test_nested_transaction_is_a_savepoint(conn: sqlite3.Connection) -> None:
+    conn.execute("SAVEPOINT outer")
+    with db.transaction(conn):
+        conn.execute("INSERT INTO sources (key, banner, store_name) VALUES ('a', 'A', 'A')")
+    with pytest.raises(sqlite3.IntegrityError), db.transaction(conn):
+        conn.execute("INSERT INTO sources (key, banner, store_name) VALUES ('b', 'B', 'B')")
+        conn.execute("INSERT INTO sources (key, banner, store_name) VALUES ('a', 'A', 'A')")
+    assert [row[0] for row in conn.execute("SELECT key FROM sources")] == ["a"]
+    conn.execute("ROLLBACK TO outer")
+    conn.execute("RELEASE outer")
+    assert conn.execute("SELECT count(*) FROM sources").fetchone()[0] == 0

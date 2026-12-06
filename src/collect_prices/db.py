@@ -72,8 +72,20 @@ def transaction(conn: sqlite3.Connection) -> Generator[sqlite3.Connection]:
     """Run a block in one write transaction: commit at the end, roll back on error.
 
     BEGIN IMMEDIATE takes the write lock at the start, so two writers wait for each
-    other (busy timeout) instead of failing in the middle of the block.
+    other (busy timeout) instead of failing in the middle of the block. Inside an
+    open transaction (for example the rolled-back savepoint of a dry run), the block
+    is a nested savepoint instead.
     """
+    if conn.in_transaction:
+        conn.execute("SAVEPOINT nested")
+        try:
+            yield conn
+        except BaseException:
+            conn.execute("ROLLBACK TO nested")
+            conn.execute("RELEASE nested")
+            raise
+        conn.execute("RELEASE nested")
+        return
     conn.execute("BEGIN IMMEDIATE")
     try:
         yield conn
