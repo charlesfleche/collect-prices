@@ -163,6 +163,21 @@ def test_unknown_column_is_refused(config: Config, tmp_path: Path) -> None:
         manual.import_file(config, path, NOW)
 
 
+def test_comma_file_with_an_unquoted_french_price(config: Config, tmp_path: Path) -> None:
+    """Review m3 N2 and N1: a clear message, and the line number of the file."""
+    path = write(
+        tmp_path,
+        "source,date,item_id,product,price,size,note\n"
+        'adonis_verdun,2026-12-05,tofu,Tofu,"3,49 $",454 g,"two\nlines"\n'
+        "adonis_verdun,2026-12-05,milk_2pct,Lait,6,49 $,4 L,\n",
+    )
+    with pytest.raises(manual.ManualImportError, match=r"line 4: .*too many fields"):
+        manual.import_file(config, path, NOW)
+    path.write_text(path.read_text().rstrip(",\n") + ",note,more\n", encoding="utf-8")
+    with pytest.raises(manual.ManualImportError, match=r"line 4: too many fields"):
+        manual.import_file(config, path, NOW)
+
+
 def test_template_round_trip(config: Config, tmp_path: Path) -> None:
     out = io.StringIO()
     conn = connect(config)

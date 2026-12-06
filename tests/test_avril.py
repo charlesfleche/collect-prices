@@ -147,3 +147,11 @@ def test_boxes_at_the_same_price_that_disagree_give_no_sale() -> None:
 )
 def test_product_urls(url: str, expected: bool) -> None:
     assert AvrilAdapter().is_product_url(url) is expected
+
+
+def test_compact_type_name() -> None:
+    """Review m3 N4: "schema:Product" is a Product."""
+    body = (FIXTURES / "jsonld.html").read_bytes()
+    body = body.replace(b'"@type": "Product"', b'"@type": "schema:Product"')
+    info, _reading = AvrilAdapter().parse(URL, body)
+    assert info.name == "Lait 2 % 4 L"

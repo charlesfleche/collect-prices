@@ -66,6 +66,11 @@ _NO = frozenset({"", "non", "n", "no", "0", "faux", "false"})
 DEFAULT_VISIT_TIME = time(12, 0)
 
 
+TOO_MANY_FIELDS = (
+    'too many fields: put a price with a comma in quotes ("6,49 $"), or use ; as the separator'
+)
+
+
 class ManualImportError(CollectPricesError):
     """The manual CSV has wrong rows; nothing was imported."""
 
@@ -120,7 +125,14 @@ def read_entries(
     entries: list[Entry] = []
     errors: list[str] = []
     empty = 0
-    for line, row in enumerate(reader, start=2):
+    previous = reader.line_num  # the header
+    for row in reader:
+        # A quoted field can hold a line break: count lines, not rows (review m3 N1).
+        line, previous = previous + 1, reader.line_num
+        extra = row.get(None) or []  # type: ignore[call-overload]
+        if any(value.strip() for value in extra):
+            errors.append(f"line {line}: {TOO_MANY_FIELDS}")
+            continue
         values = {key: (value or "").strip() for key, value in row.items() if key}
         if not values.get("price"):
             empty += 1  # an item of the template that the person did not find
@@ -128,7 +140,9 @@ def read_entries(
         try:
             entries.append(_entry(line, values, sources, items, now))
         except (ValueError, PriceParseError, UnitParseError) as error:
-            errors.append(f"line {line}: {error}")
+            # Empty extra fields are harmless, unless the row is wrong (review m3 N2).
+            hint = f" ({TOO_MANY_FIELDS})" if extra else ""
+            errors.append(f"line {line}: {error}{hint}")
     if errors:
         raise ManualImportError("nothing imported:\n  " + "\n  ".join(errors))
     return entries, empty

@@ -155,4 +155,7 @@ def json_ld_nodes(data: Any) -> list[dict[str, Any]]:
 def has_type(node: dict[str, Any], name: str) -> bool:
     types = node.get("@type")
     types = types if isinstance(types, list) else [types]
-    return any(isinstance(t, str) and t.rsplit("/", 1)[-1] == name for t in types)
+    # "https://schema.org/Product", "Product" or a compact "schema:Product" (review m3 N4)
+    return any(
+        isinstance(t, str) and t.rsplit("/", 1)[-1].rsplit(":", 1)[-1] == name for t in types
+    )

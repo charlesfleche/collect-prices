@@ -79,7 +79,10 @@ def read_matches(
         unknown = set(reader.fieldnames or ()) - set(COLUMNS)
         if unknown:
             raise MatchError(f"{path}: unknown columns: {', '.join(sorted(unknown))}")
-        for line, row in enumerate(reader, start=2):
+        previous = reader.line_num  # the header
+        for row in reader:
+            # A quoted field can hold a line break: count lines, not rows (review m3 N1).
+            line, previous = previous + 1, reader.line_num
             values = {key: (value or "").strip() for key, value in row.items() if key}
             if not any(values.values()):
                 continue

@@ -63,6 +63,11 @@ TRIP_STATUSES = frozenset({401, 403, 407, 418, 429, 451})
 RETRY_STATUSES = frozenset({502, 503, 504})
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 GONE_STATUSES = frozenset({404, 410})
+# What a person reads first in the log of an incident (politeness review m3 N3).
+_INCIDENT_HINTS = {
+    "redirect:other-host": ": redirect to another host, check the hosts of the adapter"
+    " before you read it as a block",
+}
 MAX_BODY_HARD_LIMIT = 20 * 1024 * 1024  # the hard limit of politeness section 2
 MAX_SHORT_RETRY_AFTER = 900  # seconds; longer stops the host (section 8.3)
 MAX_RETRY_AFTER = 30 * 86400  # the clamp of section 8.3
@@ -1155,7 +1160,10 @@ class PoliteClient:
                 raw_path,
             ),
         )
-        log.error("incident source=%s host=%s kind=%s signature=%s", source, host, kind, signature)
+        hint = _INCIDENT_HINTS.get(signature or "", "")
+        log.error(
+            "incident source=%s host=%s kind=%s signature=%s%s", source, host, kind, signature, hint
+        )
 
     def _save_raw(self, source: SourceSpec, host: str, body: bytes) -> str:
         now = self._clock.now()
