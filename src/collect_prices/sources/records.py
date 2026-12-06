@@ -100,7 +100,7 @@ def normalization_unit(conn: sqlite3.Connection, product_id: int) -> str | None:
     row = conn.execute(
         """SELECT b.normalization_unit FROM item_matches m
            JOIN basket_items b ON b.item_id = m.item_id
-           WHERE m.product_id = ? ORDER BY m.item_id LIMIT 1""",
+           WHERE m.product_id = ? AND m.removed_at IS NULL ORDER BY m.item_id LIMIT 1""",
         (product_id,),
     ).fetchone()
     return None if row is None else row[0]

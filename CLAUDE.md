@@ -46,7 +46,9 @@ does not block a commit. Every commit must pass them.
   The schema checks the format.
 - Writes go in `with db.transaction(conn):` (the connection is in autocommit mode).
 - A schema change is a new migration file. Never edit a committed migration, and never
-  put BEGIN or COMMIT in one.
+  put BEGIN or COMMIT in one. One exception: a fix that gives the same result on every
+  database where the old migration succeeded, and lets a database where it failed
+  upgrade (0003 normalizes the sizes it copies, review m2 S1). The reviewer checks it.
 - Network: only `collect_prices.http` may import httpx or another network library,
   sleep, or read the clock for a network decision (ruff `TID251` banned-api in
   `pyproject.toml` and `tests/test_network_isolation.py` enforce it). Everything else gets a `PoliteClient`, a `Clock` and a

@@ -163,7 +163,7 @@ def suggestions(conn: sqlite3.Connection, source: str, *, limit: int) -> list[Su
            WHERE b.active = 1 AND NOT EXISTS (
              SELECT 1 FROM item_matches m JOIN products p ON p.id = m.product_id
              JOIN sources s ON s.id = p.source_id
-             WHERE m.item_id = b.item_id AND s.key = ?)
+             WHERE m.item_id = b.item_id AND s.key = ? AND m.removed_at IS NULL)
            ORDER BY b.item_id""",
         (source,),
     ).fetchall()

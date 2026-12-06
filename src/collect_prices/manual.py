@@ -242,7 +242,7 @@ def _record(
         conn.execute(
             """INSERT INTO item_matches (item_id, product_id, confidence, accepted_by,
                  accepted_at, note) VALUES (?, ?, 'exact', 'import-manual', ?, ?)
-               ON CONFLICT (item_id, product_id) DO NOTHING""",
+               ON CONFLICT (item_id, product_id) DO UPDATE SET removed_at = NULL""",
             (entry.item_id, product_id, db.format_timestamp(entry.observed_at),
              f"entered in {file_name}"),
         )  # fmt: skip

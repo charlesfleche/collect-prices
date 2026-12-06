@@ -176,21 +176,24 @@ def sync_matches_in_transaction(
         ).fetchone()[0]  # fmt: skip
         values = (match.confidence, match.accepted_by, match.accepted_at, match.note)
         row = conn.execute(
-            """SELECT id, confidence, accepted_by, accepted_at, note FROM item_matches
-               WHERE item_id = ? AND product_id = ?""",
+            """SELECT id, confidence, accepted_by, accepted_at, note, removed_at
+               FROM item_matches WHERE item_id = ? AND product_id = ?""",
             (match.item_id, product_id),
         ).fetchone()
         if row is None:
             match_id = conn.execute(
                 """INSERT INTO item_matches (item_id, product_id, confidence,
-                     accepted_by, accepted_at, note) VALUES (?, ?, ?, ?, ?, ?)
-                   RETURNING id""",
-                (match.item_id, product_id, *values),
+                     accepted_by, accepted_at, note, active_from)
+                   VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id""",
+                (match.item_id, product_id, *values, stamp),
             ).fetchone()[0]
             added += 1
         else:
             match_id = row[0]
-            if tuple(row[1:]) != values:
+            if row["removed_at"] is not None:  # back in the file: active again
+                conn.execute("UPDATE item_matches SET removed_at = NULL WHERE id = ?", (match_id,))
+                added += 1
+            if tuple(row[1:5]) != values:
                 conn.execute(
                     """UPDATE item_matches SET confidence = ?, accepted_by = ?,
                          accepted_at = ?, note = ? WHERE id = ?""",
@@ -202,10 +205,13 @@ def sync_matches_in_transaction(
         row[0]
         for row in conn.execute(
             """SELECT m.id FROM item_matches m JOIN products p ON p.id = m.product_id
-               WHERE p.source_id = ?""",
+               WHERE p.source_id = ? AND m.removed_at IS NULL""",
             (source_id,),
         )
         if row[0] not in keep
     ]
-    conn.executemany("DELETE FROM item_matches WHERE id = ?", [(i,) for i in stale])
+    # Never deleted: the readings taken while it was active keep their item.
+    conn.executemany(
+        "UPDATE item_matches SET removed_at = ? WHERE id = ?", [(stamp, i) for i in stale]
+    )
     return SyncResult(added, updated, len(stale))

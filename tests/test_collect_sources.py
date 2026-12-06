@@ -2,6 +2,7 @@
 
 import random
 import sqlite3
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
@@ -9,7 +10,7 @@ import httpx
 import pytest
 from fakes import FakeClock, FakeWeb, robots
 
-from collect_prices import db, operations
+from collect_prices import dataset, db, operations
 from collect_prices.basket import load_basket
 from collect_prices.config import DEFAULT_BASKET_CSV, Config, NetworkConfig, SourceConfig
 
@@ -160,6 +161,46 @@ def test_removed_match_leaves_the_list(
     assert web.urls() == []  # no match: no request, not even robots.txt
     conn = connect(config)
     assert conn.execute("SELECT count(*) FROM item_matches").fetchone()[0] == 0
+
+
+def test_a_removed_match_keeps_its_history(
+    config: Config, env: operations.Environment, web: FakeWeb, clock: FakeClock
+) -> None:
+    """Review m3 S4: Avril replaces the milk; the old prices stay milk prices."""
+    operations.collect(config, env)
+    new_milk = "https://avril.ca/fr/lait-2-4-l-200999-1.html"
+    web.routes[new_milk] = page("jsonld")
+    (config.matches_dir / "avril.csv").write_text(
+        HEADER + f"milk_2pct,{new_milk},,,exact,charles,2026-12-13,\n", encoding="utf-8"
+    )
+    clock.advance(7 * 86400)
+    operations.collect(config, env)
+    assert web.urls().count(MILK) == 1
+    assert web.urls().count(new_milk) == 1
+    conn = connect(config)
+    rows = conn.execute("SELECT removed_at IS NULL FROM item_matches ORDER BY id")
+    assert [row[0] for row in rows] == [0, 1]
+    found = dataset.readings(conn)
+    assert [(r.item_id, r.url) for r in found] == [("milk_2pct", MILK), ("milk_2pct", new_milk)]
+    # Back in the file: active again, and read again.
+    (config.matches_dir / "avril.csv").write_text(
+        HEADER + f"milk_2pct,{MILK},,,exact,charles,2026-12-06,\n", encoding="utf-8"
+    )
+    clock.advance(7 * 86400)
+    operations.collect(config, env)
+    assert web.urls().count(MILK) == 2
+    rows = conn.execute("SELECT removed_at IS NULL FROM item_matches ORDER BY id")
+    assert [row[0] for row in rows] == [1, 0]
+
+
+def test_a_matches_file_of_a_manual_source_is_ignored(
+    config: Config, env: operations.Environment, caplog: pytest.LogCaptureFixture
+) -> None:
+    (config.matches_dir / "adonis.csv").write_text(HEADER, encoding="utf-8")
+    adonis = SourceConfig("adonis", True, adapter="manual", banner="Adonis")
+    config = replace(config, sources={**config.sources, "adonis": adonis})
+    operations.collect(config, env)
+    assert "adonis.csv is ignored" in caplog.text
 
 
 def test_broken_matches_file_stops_only_its_source(

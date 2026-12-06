@@ -127,6 +127,8 @@ def readings(conn: sqlite3.Connection) -> list[Reading]:
            JOIN products p ON p.id = o.product_id
            JOIN sources s ON s.id = p.source_id
            JOIN item_matches m ON m.product_id = p.id
+             AND (m.active_from IS NULL OR o.observed_at >= m.active_from)
+             AND (m.removed_at IS NULL OR o.observed_at < m.removed_at)
            JOIN basket_items b ON b.item_id = m.item_id
            WHERE b.active = 1
            ORDER BY o.observed_at, s.key, m.item_id, p.id"""

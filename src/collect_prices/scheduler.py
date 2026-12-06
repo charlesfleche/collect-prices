@@ -109,6 +109,7 @@ def match_candidates(conn: sqlite3.Connection, source_key: str) -> list[tuple[in
            JOIN sources s ON s.id = p.source_id
            JOIN basket_items b ON b.item_id = m.item_id
            WHERE s.key = ? AND p.url IS NOT NULL AND b.active = 1
+             AND m.removed_at IS NULL
            ORDER BY p.id""",
         (source_key,),
     ).fetchall()

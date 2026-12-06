@@ -96,8 +96,17 @@ def _prepare_source(
         log.error("no-adapter source=%s adapter=%s", source.key, source.adapter)
         return None
     source_id = records.ensure_source(conn, source)
+    path = matches.matches_file(config.matches_dir, source.key)
+    if not adapter.uses_network:
+        # A source without network gets its matches from its import (import-manual).
+        # A file would remove them (review m3 S4).
+        if path.exists():
+            log.warning("matches source=%s: %s is ignored, the source has no network",
+                        source.key, path)  # fmt: skip
+        context = sources.SourceContext(conn, config, source, source_id, run_id, client)
+        return adapter.job(context)
     found = matches.read_matches(
-        matches.matches_file(config.matches_dir, source.key),
+        path,
         needs_url=adapter.uses_network,
         is_product_url=adapter.is_product_url,
         product_id_from_url=adapter.product_id_from_url,

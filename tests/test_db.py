@@ -287,6 +287,15 @@ def test_upgrade_from_each_committed_version(tmp_path: Path, version: int) -> No
         conn.execute("DELETE FROM products WHERE id = 1")  # still referenced
 
 
+def test_upgrade_from_version_5_keeps_the_matches_active(tmp_path: Path) -> None:
+    conn = db.connect(tmp_path / "old.sqlite")
+    db.migrate(conn, db.load_migrations()[:5])
+    _fill(conn, 5, old_sizes=False)
+    db.migrate(conn)
+    row = conn.execute("SELECT active_from, removed_at FROM item_matches").fetchone()
+    assert tuple(row) == (None, None)  # active, since the start
+
+
 @pytest.mark.parametrize(
     ("table", "column"),
     [
