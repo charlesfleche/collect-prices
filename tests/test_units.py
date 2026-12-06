@@ -93,6 +93,7 @@ def _round(value: Decimal) -> Decimal:
         ("pour 100 g", "100", MASS),
         ("per 100 ml", "100", VOLUME),
         ("l'unité", "1", COUNT),
+        ("l\u2019unit\u00e9", "1", COUNT),  # typographic apostrophe (review Q5)
         ("kg", "1000", MASS),
         ("L", "1000", VOLUME),
         # Approximate weights and a second unit in parentheses
@@ -158,6 +159,8 @@ def test_parse_size_multipack(text: str, amount: str, dimension: Dimension, piec
         "6 355 ml",
         "1 500 500 g",
         # Review S7: thousands groups never start with 0; "1.000 g" is ambiguous
+        "pack",  # a container, not a piece (review N4)
+        "1 pk",
         "1.000 g",
         "1.500 ml",
         "0,500,000 g",

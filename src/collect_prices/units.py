@@ -62,9 +62,8 @@ _COUNT_WORDS = [
     "pcs",
     "piece",
     "pieces",
-    "pk",
-    "pack",
 ]
+# Not "pack" or "pk": they name a container, not a piece ("1 pack" of 12 rolls).
 
 # Keys are normalized: lower case, no accents, no final dot.
 # "fl oz" is not here on purpose: Canadian labels mix imperial (28.41 mL) and US
