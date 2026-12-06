@@ -1,0 +1,50 @@
+# collect-prices
+
+Collects grocery basket prices near Pointe-Saint-Charles, Montreal. Read `docs/brief.md`
+and `docs/architecture.md` first. Network rules are in `docs/politeness.md`: they are
+mandatory for any code that touches the network.
+
+## Commands
+
+```sh
+uv sync                              # create .venv from uv.lock
+git config core.hooksPath .githooks  # once per clone: enable the pre-commit hook
+uv run ruff check                    # lint
+uv run ruff format                   # format (the hook runs --check)
+uv run ty check                      # type check
+uv run pytest                        # tests and doctests in src/
+uv run collect-prices --help         # the command line tool
+```
+
+The pre-commit hook runs the four checks on the staged snapshot only, so unstaged work
+does not block a commit. Every commit must pass them.
+
+## Layout
+
+- `src/collect_prices/`: the package. One module per component of `docs/architecture.md`.
+- `src/collect_prices/migrations/NNNN_name.sql`: schema migrations, applied in order.
+- `tests/`: pytest. Tests never use the network; adapters use recorded responses in
+  `tests/fixtures/`.
+- `data/reference/`: the basket and the StatCan product list (research output).
+- `config.example.toml`: documented configuration. Local `config.toml` and `state/` are
+  ignored by git.
+
+## Conventions
+
+- Python 3.13 (Debian 13). Standard library first; add a runtime dependency only with
+  a reason in the commit message.
+- Money is `Decimal` in code and integer cents in the database (`money.to_cents`,
+  half up). Never `float` for money or quantities.
+- Sizes go through `units.parse_size`. It refuses what it does not understand; never
+  guess a size, skip the product instead.
+- Timestamps are UTC text `YYYY-MM-DDTHH:MM:SSZ` (`db.utc_now`, `db.format_timestamp`).
+  The schema checks the format.
+- Writes go in `with db.transaction(conn):` (the connection is in autocommit mode).
+- A schema change is a new migration file. Never edit a committed migration, and never
+  put BEGIN or COMMIT in one.
+- Configuration keys are checked: unknown keys are errors. Document new keys in
+  `config.example.toml`.
+- Code, comments and docs in English. Commit each logical step separately; stage files
+  by name, never `git add -A`. Do not stage `docs/politeness.md` or `docs/reviews/`
+  unless you own them.
+- If a decision of `docs/architecture.md` changes, update that file in the same commit.
