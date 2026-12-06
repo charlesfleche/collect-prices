@@ -93,6 +93,11 @@ _PREFIX = re.compile(
 )
 # A size with a number in a product name, to see a name with two sizes.
 _SIZE_IN_NAME = re.compile(r"(?<![\w.,])\d+(?:[.,]\d+)?\s*(?:kg|mg|g|ml|cl|l|lb|lbs|oz)\b")
+# A product sold by the piece, at the end of its name: "Concombre ch.", "Laitue
+# romaine (unité)", "Cantaloup each". Only when the name has no other size.
+_PER_PIECE = re.compile(
+    r"(?:^|\s|\(|/)(?:ch\.?|chacun|chacune|un\.?|unite|l'unite|la piece|each|ea\.?)\)?\s*$"
+)
 # A product sold by weight: "Bananes (au kg)", "Boeuf haché /kg", "Pommes la lb".
 _SALE_UNIT = re.compile(r"(?:^|\s|\()(?:au|le|la|par|per|/)\s*(kg|lb)\)?\s*$")
 _SIZE = re.compile(
@@ -179,7 +184,8 @@ def find_size(name: str) -> tuple[str, Quantity] | None:
     number or an "x", wins; a size in parentheses
     at the end counts too ("Tomates en dés (796 ml)"). A product sold by weight
     ("Bananes (au kg)", "Boeuf haché /kg") has a size of 1 kg or 1 lb: its price is
-    per kg or per lb. Return None when there is no size, or when the name has two
+    per kg or per lb. A product sold by the piece ("Concombre ch.", "(unité)") has a
+    size of 1 unit. Return None when there is no size, or when the name has two
     ("1 kg 500 g"): the caller records the price without a size, never a guessed one.
 
     >>> find_size("Bananes biologiques (au kg)")
@@ -214,6 +220,8 @@ def find_size(name: str) -> tuple[str, Quantity] | None:
             return candidate, parse_size(candidate)
         except UnitParseError:
             continue
+    if (piece := _PER_PIECE.search(normalize_text(name))) and not _SIZE_IN_NAME.search(text):
+        return piece[0].strip(" ()/"), parse_size("1 un.")
     return None
 
 

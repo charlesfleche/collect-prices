@@ -188,6 +188,8 @@ def test_template_round_trip(config: Config, tmp_path: Path) -> None:
     assert count == 61
     lines = text.splitlines()
     assert len(lines) == 62
+    cucumber = next(line for line in lines if ";cucumber_fresh;" in line)
+    assert ";;1 un.;" in cucumber  # sold by the piece
     milk = next(line for line in lines if ";milk_2pct;" in line)
     assert milk.startswith("adonis_verdun;2026-12-07;milk_2pct;Lait 2 % M.G. (référence 4 L)")
     # The person fills one price, in French; the other rows stay empty.

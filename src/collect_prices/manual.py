@@ -367,7 +367,8 @@ def write_template(conn: sqlite3.Connection, source: str, now: datetime, out: Te
     today's; the person changes it if the visit was another day.
     """
     rows = conn.execute(
-        """SELECT item_id, name_fr, reference_quantity, reference_unit FROM basket_items
+        """SELECT item_id, name_fr, reference_quantity, reference_unit, normalization_unit
+           FROM basket_items
            WHERE active = 1 ORDER BY category, item_id"""
     ).fetchall()
     out.write("﻿")
@@ -376,5 +377,8 @@ def write_template(conn: sqlite3.Connection, source: str, now: datetime, out: Te
     today = local(now).date().isoformat()
     for row in rows:
         hint = f"{row['name_fr']} (référence {row['reference_quantity']} {row['reference_unit']})"
-        writer.writerow([source, today, row["item_id"], hint, "", "", "", "", "", "", ""])
+        # An item priced per unit is sold by the piece: its size is 1 unit, unless the
+        # person changes it for a pack (review m4-m5 S2).
+        size = "1 un." if row["normalization_unit"] == "unit" else ""
+        writer.writerow([source, today, row["item_id"], hint, "", "", size, "", "", "", ""])
     return len(rows)

@@ -306,6 +306,10 @@ def test_quantity_str() -> None:
         ("Pommes Cortland au lb", "1 lb"),
         ("Poivrons verts le kg", "1 kg"),
         ("Courge musquée (/lb)", "1 lb"),
+        ("Concombre anglais ch.", "1 un."),  # sold by the piece (review m4-m5 S2)
+        ("Laitue iceberg (unité)", "1 un."),
+        ("Cantaloup each", "1 un."),
+        ("Céleri /ea", "1 un."),
     ],
 )
 def test_find_size(name: str, size: str) -> None:
