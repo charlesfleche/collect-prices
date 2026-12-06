@@ -1,0 +1,157 @@
+"""SQLite connection, transactions and schema migrations.
+
+Migrations are the files ``migrations/NNNN_name.sql`` of this package, applied in
+order. The ``schema_version`` table records each applied version. A migration runs in
+one transaction with its ``schema_version`` row: it is applied completely or not at
+all, so a migration file must not contain BEGIN or COMMIT. Never edit a migration
+that is in a released commit; add a new one.
+"""
+
+import re
+import sqlite3
+from collections.abc import Generator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from importlib import resources
+from pathlib import Path
+
+# STRICT tables need SQLite 3.37. Debian 13 ships 3.46.
+MIN_SQLITE_VERSION = (3, 37, 0)
+BUSY_TIMEOUT_MS = 10_000
+TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+
+_MIGRATION_NAME = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
+
+
+class DatabaseError(Exception):
+    """The database cannot be used: too old SQLite, newer schema, broken migration."""
+
+
+@dataclass(frozen=True, slots=True)
+class Migration:
+    version: int
+    name: str
+    sql: str
+
+
+def utc_now() -> str:
+    """The current time in the timestamp format of the database."""
+    return format_timestamp(datetime.now(UTC))
+
+
+def format_timestamp(moment: datetime) -> str:
+    """Format an aware datetime as UTC ``YYYY-MM-DDTHH:MM:SSZ``."""
+    if moment.tzinfo is None:
+        raise ValueError("naive datetime: give a timezone-aware datetime")
+    return moment.astimezone(UTC).strftime(TIMESTAMP_FORMAT)
+
+
+def connect(path: Path | str) -> sqlite3.Connection:
+    """Open the database with the settings that every connection needs.
+
+    The connection is in autocommit mode: write in ``transaction()`` blocks. Foreign keys
+    are on (SQLite has them off by default, per connection). WAL lets a report read
+    while the collector writes. ``path`` can be ``":memory:"`` in tests.
+    """
+    if sqlite3.sqlite_version_info < MIN_SQLITE_VERSION:
+        raise DatabaseError(f"SQLite {sqlite3.sqlite_version} is too old, need 3.37 or later")
+    if str(path) != ":memory:":
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, autocommit=True, timeout=BUSY_TIMEOUT_MS / 1000)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA journal_mode = WAL")
+    # NORMAL is safe with WAL: a power loss can lose the last commits, never corrupt.
+    conn.execute("PRAGMA synchronous = NORMAL")
+    return conn
+
+
+@contextmanager
+def transaction(conn: sqlite3.Connection) -> Generator[sqlite3.Connection]:
+    """Run a block in one write transaction: commit at the end, roll back on error.
+
+    BEGIN IMMEDIATE takes the write lock at the start, so two writers wait for each
+    other (busy timeout) instead of failing in the middle of the block.
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield conn
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    conn.execute("COMMIT")
+
+
+def load_migrations() -> list[Migration]:
+    """Read the migration files of the package, sorted, and check their numbering."""
+    migrations = []
+    for entry in resources.files("collect_prices.migrations").iterdir():
+        match = _MIGRATION_NAME.match(entry.name)
+        if match is None:
+            continue
+        migrations.append(Migration(int(match[1]), entry.name, entry.read_text("utf-8")))
+    migrations.sort(key=lambda migration: migration.version)
+    versions = [migration.version for migration in migrations]
+    if versions != list(range(1, len(versions) + 1)):
+        raise DatabaseError(f"migration numbers must be 1, 2, 3... without gaps: {versions}")
+    return migrations
+
+
+def schema_version(conn: sqlite3.Connection) -> int:
+    """The highest applied migration, 0 for an empty database."""
+    exists = conn.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'schema_version'"
+    ).fetchone()
+    if exists is None:
+        return 0
+    return conn.execute("SELECT coalesce(max(version), 0) FROM schema_version").fetchone()[0]
+
+
+def migrate(conn: sqlite3.Connection, migrations: list[Migration] | None = None) -> list[int]:
+    """Apply the missing migrations and return their versions."""
+    migrations = load_migrations() if migrations is None else migrations
+    with transaction(conn):
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS schema_version (
+                version INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                applied_at TEXT NOT NULL
+            ) STRICT"""
+        )
+    current = schema_version(conn)
+    latest = migrations[-1].version if migrations else 0
+    if current > latest:
+        raise DatabaseError(
+            f"database schema version {current} is newer than this program ({latest})"
+        )
+    applied = []
+    for migration in migrations[current:]:
+        try:
+            # In autocommit mode executescript() adds no transaction control: the
+            # file runs inside this BEGIN, and must not contain BEGIN or COMMIT.
+            conn.executescript(f"BEGIN IMMEDIATE;\n{migration.sql}")
+            # Foreign keys are checked at each statement, but a migration that
+            # rebuilds a table can leave dangling references.
+            if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                raise DatabaseError(f"migration {migration.name} breaks a foreign key")
+            conn.execute(
+                "INSERT INTO schema_version (version, name, applied_at) VALUES (?, ?, ?)",
+                (migration.version, migration.name, utc_now()),
+            )
+            conn.execute("COMMIT")
+        except BaseException as error:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            if isinstance(error, sqlite3.Error):
+                raise DatabaseError(f"migration {migration.name} failed: {error}") from error
+            raise
+        applied.append(migration.version)
+    return applied
+
+
+def open_database(path: Path | str) -> sqlite3.Connection:
+    """Connect and bring the schema up to date."""
+    conn = connect(path)
+    migrate(conn)
+    return conn
