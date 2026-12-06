@@ -33,7 +33,7 @@ None.
 - Scenario: Google answers 429 (quota) or 503 (a short outage) to one of the 4 calls. The export fails at once, and a person must run it again. If the failure is on the write call after `batchClear` (`:80-84`), the tabs stay empty until the next export (see S2).
 - Fix: as in section 13.6. Retry 429, 500, 502, 503 and 504, and network errors, at most 3 times. Wait `uniform(0, min(64, 2 ** attempt))` s. When `Retry-After` is present, wait at least that long. When the wait is more than 64 s, stop. Never retry 400, 401, 403 or 404. Take the sleep and the random generator from the injected clock and `rng`, so tests need no network and no real wait.
 
-Developer answer:
+Developer answer: Fixed in 6f3b953, as section 13.6: 429, 500, 502, 503, 504 and network errors are retried at most 3 times, after `uniform(0, min(64, 2**attempt))` s, or at least Retry-After. A wait over 64 s stops the export. Other answers are never retried. The clock and the random generator are injected; tests use a fake clock.
 
 ### S2. Google Sheets: a failed write leaves empty tabs
 
@@ -41,7 +41,7 @@ Developer answer:
 - Scenario: the clear succeeds and the write fails (quota, timeout, a payload too large as the history grows). The owner's sheet shows empty tabs until the next export. This is not a politeness rule, but it is the direct effect of S1.
 - Fix: write the values first, then clear only the rows below the new data (for example a `batchClear` of `'Tab'!A{n+1}:ZZ`). Or do both in one `spreadsheets:batchUpdate` with `updateCells` and the `fields` mask. Then a failed export leaves the old data in place.
 
-Developer answer:
+Developer answer: Fixed in 6f3b953: the values are written first, then only the cells below and to the right of the new values are cleared.
 
 ### S3. Google Sheets: no log line and no metric
 
@@ -49,7 +49,7 @@ Developer answer:
 - Scenario: when the export runs from a timer (milestone 7), a failure only shows as the exit code of the unit. The Grafana dashboard does not see it.
 - Fix: as in section 13.6. Log one line per call (method, API path without the spreadsheet id, status, time in ms) and one summary line. Write `collect_prices_last_export_timestamp_seconds` and `collect_prices_last_export_success` to the metrics file, with the same atomic write as `collect`.
 
-Developer answer:
+Developer answer: Fixed in 6f3b953: one log line per call (method, API path without the spreadsheet id, status, ms), one log line per retry, and one summary line. The export writes `collect_prices_last_export_timestamp_seconds` and `collect_prices_last_export_success` to `collect_prices_export.prom`, beside the collect metrics file, with the same atomic write. It is a separate file so that `collect` and the export never overwrite the metrics of each other.
 
 ## Questions
 
@@ -57,7 +57,7 @@ Developer answer:
 
 Today it is a command a person runs (`export gsheet`). Section 13.6 now says: by hand, or from its own timer at most once per day, never once per `collect` run. Do you agree to give it its own daily timer in milestone 7, after the night `collect` start (for example 03:41)?
 
-Developer answer:
+Developer answer: Yes. The orchestrator agreed: a daily `collect-prices-export` timer in milestone 7, separate from collection.
 
 ## Nits
 
@@ -65,13 +65,13 @@ Developer answer:
 
 `google_sheets.py:55`: `AuthorizedSession` is a `requests.Session` with `trust_env=True`, so `HTTPS_PROXY` in the environment changes the route. Section 7 is about the shops, not Google, and the server has no proxy. For consistency with `PoliteClient`, set `self._session.trust_env = False`. This is optional.
 
-Developer answer:
+Developer answer: Fixed in 6f3b953: `trust_env = False`.
 
 ### N2. Error text from Google
 
 `google_sheets.py:63-66` puts the first 300 characters of the answer in the error. Google error bodies do not contain the token, so this is safe today. Keep it, and add a test that the `Authorization` header never shows in a log line or an error.
 
-Developer answer:
+Developer answer: Kept, and tested in 6f3b953: `test_google_retries_429_and_5xx_only` checks that the Authorization header of the session never shows in an error or a log line.
 
 ## Checklist (docs/politeness.md section 14)
 
