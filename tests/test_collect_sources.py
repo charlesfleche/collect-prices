@@ -137,6 +137,95 @@ def test_gone_two_weeks_in_a_row_records_an_incident(
     incident = conn.execute("SELECT kind, status, url FROM incidents").fetchone()
     assert tuple(incident) == ("gone", 404, MILK)
     assert conn.execute("SELECT count(*) FROM observations").fetchone()[0] == 0
+    # A third week: the incident is still open, so no second one (N4).
+    clock.advance(7 * 86400)
+    operations.collect(config, env)
+    assert conn.execute("SELECT count(*) FROM incidents").fetchone()[0] == 1
+
+
+def redirect(to: str) -> httpx.Response:
+    return httpx.Response(301, headers={"location": to})
+
+
+def kinds(conn: sqlite3.Connection) -> list[tuple]:
+    return [tuple(r) for r in conn.execute("SELECT kind, signature FROM incidents ORDER BY id")]
+
+
+def test_a_redirect_to_a_category_page_is_a_moved_product(
+    config: Config, env: operations.Environment, web: FakeWeb
+) -> None:
+    """Review m3 S5: a retired product is not a block and not an unparsable page."""
+    category = "https://avril.ca/fr/produits-laitiers.html?cat=3"
+    web.routes[MILK] = redirect(category)
+    web.routes[category] = page("category")
+    operations.collect(config, env)
+    conn = connect(config)
+    task = conn.execute("SELECT state, reason FROM tasks").fetchone()
+    assert tuple(task) == ("gone", f"moved to {category}")
+    assert kinds(conn) == [("moved", f"moved to {category}")]
+    assert (
+        conn.execute("SELECT count(*) FROM source_state WHERE unparsable_in_row > 0").fetchone()[0]
+        == 0
+    )
+    assert conn.execute("SELECT count(*) FROM observations").fetchone()[0] == 0
+
+
+def test_a_redirect_to_another_product_records_nothing(
+    config: Config, env: operations.Environment, web: FakeWeb
+) -> None:
+    other = "https://avril.ca/fr/lait-1-4-l-200222-1.html"
+    web.routes[MILK] = redirect(other)
+    web.routes[other] = page("jsonld")
+    operations.collect(config, env)
+    conn = connect(config)
+    assert conn.execute("SELECT state FROM tasks").fetchone()[0] == "gone"
+    assert kinds(conn) == [("moved", f"moved to {other}")]
+    assert conn.execute("SELECT name FROM products").fetchone()[0] != "Lait 2 % 4 L"
+    assert conn.execute("SELECT count(*) FROM observations").fetchone()[0] == 0
+
+
+def test_a_renamed_slug_of_the_same_product_is_read(
+    config: Config, env: operations.Environment, web: FakeWeb, caplog: pytest.LogCaptureFixture
+) -> None:
+    renamed = "https://avril.ca/fr/lait-partiellement-ecreme-2-4-l-200111-1.html"
+    web.routes[MILK] = redirect(renamed)
+    web.routes[renamed] = page("jsonld")
+    operations.collect(config, env)
+    conn = connect(config)
+    assert conn.execute("SELECT count(*) FROM observations").fetchone()[0] == 1
+    assert "update the matches file" in caplog.text
+
+
+def test_a_page_of_another_product_at_the_same_url_records_nothing(
+    config: Config, env: operations.Environment, web: FakeWeb
+) -> None:
+    body = (FIXTURES / "jsonld.html").read_bytes().replace(b"200111-1", b"200333-1")
+    web.routes[MILK] = httpx.Response(200, content=body, headers={"content-type": "text/html"})
+    operations.collect(config, env)
+    conn = connect(config)
+    assert conn.execute("SELECT state FROM tasks").fetchone()[0] == "gone"
+    assert kinds(conn) == [("identity", "page of product 200333-1, match is 200111-1")]
+    assert conn.execute("SELECT count(*) FROM observations").fetchone()[0] == 0
+
+
+def test_many_gone_pages_stop_the_source_for_the_run(
+    config: Config, env: operations.Environment, web: FakeWeb
+) -> None:
+    """Politeness review m3 Q1: a site that changed its URLs costs 5 requests, not 61."""
+    lines = [HEADER]
+    items = ["milk_2pct", "tofu", "eggs_fresh", "carrots_fresh", "celery_fresh", "onions_fresh",
+             "cabbage_fresh"]  # fmt: skip
+    for n, item in enumerate(items):
+        url = f"https://avril.ca/fr/p-{n}0000-1.html"
+        web.routes[url] = httpx.Response(404)
+        lines.append(f"{item},{url},,,exact,me,2026-12-06,\n")
+    (config.matches_dir / "avril.csv").write_text("".join(lines), encoding="utf-8")
+    config = replace(config, timer_starts=())  # the last run of the week: all tasks
+    operations.collect(config, env)
+    gone_requests = [u for u in web.urls() if "/p-" in u]
+    assert len(gone_requests) == 5
+    conn = connect(config)
+    assert kinds(conn) == [("many_gone", "5 product pages gone in a row")]
 
 
 def test_unparsable_page_fails_the_task_and_counts(
@@ -169,7 +258,8 @@ def test_a_removed_match_keeps_its_history(
     """Review m3 S4: Avril replaces the milk; the old prices stay milk prices."""
     operations.collect(config, env)
     new_milk = "https://avril.ca/fr/lait-2-4-l-200999-1.html"
-    web.routes[new_milk] = page("jsonld")
+    body = (FIXTURES / "jsonld.html").read_bytes().replace(b"200111-1", b"200999-1")
+    web.routes[new_milk] = httpx.Response(200, content=body, headers={"content-type": "text/html"})
     (config.matches_dir / "avril.csv").write_text(
         HEADER + f"milk_2pct,{new_milk},,,exact,charles,2026-12-13,\n", encoding="utf-8"
     )

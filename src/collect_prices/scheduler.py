@@ -273,13 +273,15 @@ def plan(
     return result
 
 
-def finish_task(conn: sqlite3.Connection, task: Task, state: str, now: datetime) -> None:
+def finish_task(
+    conn: sqlite3.Connection, task: Task, state: str, now: datetime, reason: str | None = None
+) -> None:
     """Record the final state of a task. Call it in the observation's transaction."""
     if state not in FINAL_STATES:
         raise ValueError(f"not a final task state: {state}")
     conn.execute(
-        "UPDATE tasks SET state = ?, reason = NULL, updated_at = ? WHERE id = ?",
-        (state, db.format_timestamp(now), task.id),
+        "UPDATE tasks SET state = ?, reason = ?, updated_at = ? WHERE id = ?",
+        (state, reason, db.format_timestamp(now), task.id),
     )
 
 

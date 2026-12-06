@@ -1,12 +1,14 @@
 """Common code of the adapters that read product pages through the http module."""
 
 import logging
+import sqlite3
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from typing import ClassVar
 from urllib.parse import urlsplit
 
 from collect_prices import db
-from collect_prices.http import RequestFailed, SourceSpec
+from collect_prices.http import HostStopped, RequestFailed, SourceSpec
 from collect_prices.http.clock import previous_iso_week
 from collect_prices.scheduler import SourceJob, Task, finish_task, match_candidates
 from collect_prices.sources.base import SourceContext, Unparsable
@@ -54,17 +56,35 @@ class WebAdapter(ABC):
     def job(self, context: SourceContext) -> SourceJob:
         spec = self.spec(context.source.key)
         candidates = match_candidates(context.conn, context.source.key)
-        return SourceJob(spec, candidates, lambda task: self._execute(context, spec, task))
+        gone = _GoneCount()
+        return SourceJob(spec, candidates, lambda task: self._execute(context, spec, task, gone))
 
-    def _execute(self, context: SourceContext, spec: SourceSpec, task: Task) -> str | None:
+    def _execute(
+        self, context: SourceContext, spec: SourceSpec, task: Task, gone: "_GoneCount"
+    ) -> str | None:
         conn, client = context.conn, context.client
         if task.product_id is None:
             raise ValueError(f"task {task.id} has no product")
+        if gone.in_row >= MANY_GONE:
+            raise HostStopped(f"{MANY_GONE} product pages gone in a row: check the matches")
         response = client.get(spec, task.url)
         now = client.clock.now()
         if response.status in {404, 410}:
+            gone.add(context, task)
             _check_gone_twice(context, task, response.status)
             return "gone"
+        if response.url != task.url and not self._same_product(conn, task, response.url):
+            # A retired product sent to another product or to a category page. Not a
+            # block and not an unparsable page: a match for a person to fix (review
+            # m3 S5). Nothing is recorded on the product.
+            gone.add(context, task)
+            reason = f"moved to {response.url}"
+            log.warning("moved source=%s url=%s to=%s", task.source, task.url, response.url)
+            _incident_once(context, task, "moved", reason)
+            with db.transaction(conn):
+                finish_task(conn, task, "gone", now, reason)
+            return None
+        gone.in_row = 0
         if response.not_modified:
             with db.transaction(conn):
                 if copy_last_observation(conn, task.product_id, context.run_id, now):
@@ -82,6 +102,15 @@ class WebAdapter(ABC):
             client.report_unparsable(spec, task.url, response.body)  # may trip the breaker
             raise RequestFailed(f"unparsable page {task.url}: {error}") from error
         client.report_parsed(spec)
+        stored_id = _source_product_id(conn, task.product_id)
+        if info.source_product_id != stored_id:
+            # The page is another product than the match (review m3 S5).
+            reason = f"page of product {info.source_product_id}, match is {stored_id}"
+            log.warning("identity source=%s url=%s: %s", task.source, task.url, reason)
+            _incident_once(context, task, "identity", reason)
+            with db.transaction(conn):
+                finish_task(conn, task, "gone", now, reason)
+            return None
         with db.transaction(conn):
             update_product(conn, task.product_id, info, now)
             record_observation(
@@ -97,6 +126,67 @@ class WebAdapter(ABC):
             finish_task(conn, task, "done", now)
         return None
 
+    def _same_product(self, conn: sqlite3.Connection, task: Task, final_url: str) -> bool:
+        """A redirect to a new URL of the same product (a renamed slug) is accepted."""
+        if not self.is_product_url(final_url):
+            return False
+        same = self.product_id_from_url(final_url) == _source_product_id(conn, task.product_id)
+        if same:
+            log.warning(
+                "renamed source=%s url=%s now=%s: update the matches file",
+                task.source,
+                task.url,
+                final_url,
+            )
+        return same
+
+
+# Product pages gone (404, 410, moved) in a row before the source stops for the run:
+# the site probably changed its URLs (politeness review m3 Q1).
+MANY_GONE = 5
+
+
+@dataclass(slots=True)
+class _GoneCount:
+    in_row: int = 0
+
+    def add(self, context: SourceContext, task: Task) -> None:
+        self.in_row += 1
+        if self.in_row == MANY_GONE:
+            log.error("incident source=%s kind=many_gone: check the matches", task.source)
+            _incident(context, task, "many_gone", f"{MANY_GONE} product pages gone in a row")
+
+
+def _source_product_id(conn: sqlite3.Connection, product_id: int | None) -> str | None:
+    row = conn.execute(
+        "SELECT source_product_id FROM products WHERE id = ?", (product_id,)
+    ).fetchone()
+    return None if row is None else row[0]
+
+
+def _incident(
+    context: SourceContext, task: Task, kind: str, reason: str, status: int | None = None
+) -> None:
+    context.conn.execute(
+        """INSERT INTO incidents (at, run_id, source, host, url, kind, status, signature)
+           VALUES (?, ?, ?, NULL, ?, ?, ?, ?)""",
+        (db.format_timestamp(context.client.clock.now()), context.run_id, task.source,
+         task.url, kind, status, reason),
+    )  # fmt: skip
+
+
+def _incident_once(
+    context: SourceContext, task: Task, kind: str, reason: str, status: int | None = None
+) -> None:
+    """One open incident per URL and kind, not one each week (politeness review m3 N4)."""
+    open_one = context.conn.execute(
+        """SELECT 1 FROM incidents WHERE source = ? AND url = ? AND kind = ?
+             AND acknowledged = 0""",
+        (task.source, task.url, kind),
+    ).fetchone()
+    if open_one is None:
+        _incident(context, task, kind, reason, status)
+
 
 def _check_gone_twice(context: SourceContext, task: Task, status: int) -> None:
     """A product gone two weeks in a row needs a person to fix the match (politeness 8.1)."""
@@ -108,9 +198,5 @@ def _check_gone_twice(context: SourceContext, task: Task, status: int) -> None:
     ).fetchone()
     log.warning("gone source=%s url=%s status=%d", task.source, task.url, status)
     if last_week is not None and last_week[0] == "gone":
-        conn.execute(
-            """INSERT INTO incidents (at, run_id, source, host, url, kind, status, signature)
-               VALUES (?, ?, ?, NULL, ?, 'gone', ?, 'gone two weeks in a row')""",
-            (db.format_timestamp(now), context.run_id, task.source, task.url, status),
-        )
+        _incident_once(context, task, "gone", "gone two weeks in a row", status)
         log.error("incident source=%s kind=gone url=%s: fix the match", task.source, task.url)
