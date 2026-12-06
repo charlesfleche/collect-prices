@@ -1,7 +1,4 @@
-"""The source interface. Adding a store is one adapter module plus one config entry.
-
-See docs/adding-a-source.md.
-"""
+"""The source interface. docs/adding-a-source.md lists every step to add a store."""
 
 import sqlite3
 from dataclasses import dataclass

@@ -8,6 +8,7 @@ from typing import ClassVar
 from urllib.parse import urlsplit
 
 from collect_prices import db
+from collect_prices.config import SourceConfig
 from collect_prices.http import HostStopped, RequestFailed, SourceSpec
 from collect_prices.http.clock import previous_iso_week
 from collect_prices.scheduler import SourceJob, Task, finish_task, match_candidates
@@ -24,10 +25,15 @@ log = logging.getLogger(__name__)
 
 
 class WebAdapter(ABC):
-    """An adapter for a site whose product pages carry the price.
+    """An adapter for a site whose product pages carry the price in the HTML.
 
     A subclass sets ``name`` and ``hosts`` and implements ``parse``. Everything else
     (scheduling, delays, robots.txt, 304, 404, breaker, observations) is common.
+
+    It fits a site with one HTML page per product. For a banner that prices per
+    store, ``page_url`` and ``parse_page`` receive the store configuration
+    (``store_id``, ``address``, ``options``). A site that gives prices only through
+    a JSON API needs its own adapter: see docs/adding-a-source.md.
     """
 
     name: ClassVar[str]
@@ -38,6 +44,14 @@ class WebAdapter(ABC):
     @abstractmethod
     def parse(self, url: str, body: bytes) -> tuple[ProductInfo, Reading]:
         """Read one product page. Raise ``Unparsable`` rather than guess."""
+
+    def page_url(self, store: SourceConfig, url: str) -> str:
+        """The URL to request for the product URL of a match, at this store."""
+        return url
+
+    def parse_page(self, store: SourceConfig, url: str, body: bytes) -> tuple[ProductInfo, Reading]:
+        """``parse``, for an adapter whose page depends on the store."""
+        return self.parse(url, body)
 
     # A part of the sitemap URL to prefer among those that robots.txt lists, such as
     # "sitemap_ca_fr" for the French catalogue (used by `match suggest`).
@@ -67,13 +81,14 @@ class WebAdapter(ABC):
             raise ValueError(f"task {task.id} has no product")
         if gone.in_row >= MANY_GONE:
             raise HostStopped(f"{MANY_GONE} product pages gone in a row: check the matches")
-        response = client.get(spec, task.url)
+        page_url = self.page_url(context.source, task.url)
+        response = client.get(spec, page_url)
         now = client.clock.now()
         if response.status in {404, 410}:
             gone.add(context, task)
             _check_gone_twice(context, task, response.status)
             return "gone"
-        if response.url != task.url and not self._same_product(conn, task, response.url):
+        if response.url != page_url and not self._same_product(conn, task, response.url):
             # A retired product sent to another product or to a category page. Not a
             # block and not an unparsable page: a match for a person to fix (review
             # m3 S5). Nothing is recorded on the product.
@@ -94,7 +109,7 @@ class WebAdapter(ABC):
             client.forget_validators(task.url)
             raise RequestFailed(f"304 without a previous reading for {task.url}")
         try:
-            info, reading = self.parse(response.url, response.body)
+            info, reading = self.parse_page(context.source, response.url, response.body)
             if reading.shelf_price <= 0:  # for every adapter (review m3 S2)
                 raise Unparsable(f"shelf price {reading.shelf_price} is not positive")
         except Unparsable as error:

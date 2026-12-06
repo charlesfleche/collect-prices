@@ -136,9 +136,10 @@ def test_disabled_source_can_stay_disabled(tmp_path: Path) -> None:
 
 
 def test_source_options_are_kept(tmp_path: Path) -> None:
-    data = {"sources": {"avril": {"enabled": True, "store_id": "42"}}}
+    data = {"sources": {"avril": {"enabled": True, "store_id": "42", "zone": "verdun"}}}
     source = parse_config(data, base_dir=tmp_path, environ={}).sources["avril"]
-    assert source.options == {"store_id": "42"}
+    assert source.options == {"zone": "verdun"}
+    assert source.store_id == "42"  # the store on the banner's site (review m3 Q2)
 
 
 def test_missing_file(tmp_path: Path) -> None:

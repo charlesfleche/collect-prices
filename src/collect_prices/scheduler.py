@@ -38,6 +38,10 @@ from collect_prices.http.clock import MONTREAL, iso_week, local, week_end
 
 log = logging.getLogger(__name__)
 
+# robots.txt fetches per host and week (a 24 h cache), counted in the week budget.
+ROBOTS_PER_WEEK = 7
+WEEK_BUDGET_WARNING = 0.8
+
 FINAL_STATES = frozenset({"done", "not_modified", "gone"})
 
 
@@ -207,11 +211,14 @@ def _sync_week_list(
     elif new or removed:
         log.info("week-list-changed source=%s added=%d removed=%d", key, len(new), len(removed))
     if not known or new:
-        count = len(by_url)
-        if count > week_budget:
+        # robots.txt (about 7 a week per host) and retries share the week budget:
+        # warn at 80 % of it (politeness review m3 N2).
+        count = len(by_url) + ROBOTS_PER_WEEK
+        if count > week_budget * WEEK_BUDGET_WARNING:
             log.warning(
-                "week-list-too-long source=%s tasks=%d week_budget=%d: shorten the"
-                " list or raise network.requests_per_week (within the hard limit)",
+                "week-list-too-long source=%s tasks=%d (with robots.txt) week_budget=%d:"
+                " more than 80 %%, shorten the list or raise network.requests_per_week"
+                " (within the hard limit)",
                 key,
                 count,
                 week_budget,
@@ -246,8 +253,15 @@ def plan(
     job: SourceJob,
     timer_starts: Sequence[str],
     rng: random.Random,
+    *,
+    budget_share: int = 1,
 ) -> Plan:
-    """Compute the quota of this run and pick the tasks (steps 4 and 5)."""
+    """Compute the quota of this run and pick the tasks (steps 4 and 5).
+
+    ``budget_share`` is the number of sources still to run on the same hosts in
+    this run, this one included: each gets its share of the run budget left, so
+    the first store of a banner cannot take the budget of the second every run.
+    """
     now = client.clock.now()
     week = iso_week(now)
     rows = conn.execute(
@@ -258,6 +272,7 @@ def plan(
     pending = [Task(*row) for row in rows]
     left = runs_left(now, timer_starts)
     budget = min((client.budget_left(host) for host in sorted(job.spec.hosts)), default=0)
+    budget = math.ceil(budget / max(1, budget_share))
     quota = max(0, min(math.ceil(len(pending) / left), budget))
     chosen = rng.sample(pending, quota)
     result = Plan(job.spec.key, week, len(pending), left, budget, quota, chosen)
@@ -367,6 +382,7 @@ def run_source(
     timer_starts: Sequence[str],
     rng: random.Random,
     week_budget: int,
+    budget_share: int = 1,
 ) -> SourceResult:
     """Prepare the week, plan and run one source."""
     try:
@@ -378,5 +394,5 @@ def run_source(
         log.warning("source-blocked source=%s reason=%s", job.spec.key, error)
         return SourceResult(job.spec.key, stopped_by="blocked")
     prepare_week(conn, job, client.clock.now(), week_budget)
-    the_plan = plan(conn, client, job, timer_starts, rng)
+    the_plan = plan(conn, client, job, timer_starts, rng, budget_share=budget_share)
     return run_plan(conn, client, job, the_plan)

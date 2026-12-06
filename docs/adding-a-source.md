@@ -65,8 +65,13 @@ For a site with one product page per product, subclass `WebAdapter` (`sources/we
 - `parse(url, body)`: read one product page. Return a `ProductInfo` (id, name, brand, size) and a `Reading` (shelf price, regular price, sale, multi-buy, unit price, in stock).
 - `is_product_url(url)` and `product_id_from_url(url)`: they check the matches file and `match suggest`.
 - `sitemap_hint`: a part of the sitemap URL. If robots.txt lists several sitemaps, the one with this text wins.
+- `page_url(store, url)` and `parse_page(store, url, body)`: optional. Use them if the price depends on the store. `store` is the `[sources.<key>]` entry, with `store_id`, `address` and `options`.
 
-`WebAdapter` does the rest. It sends one request per task through the polite client. It copies the last reading after a 304, and records an incident after a 404 or 410 in two weeks in a row. It saves the observation with its size and normalized price, and the task state.
+`WebAdapter` does the rest. It sends one request per task through the polite client. It copies the last reading after a 304, and records an incident after a 404 or 410 in two weeks in a row. It checks that the page is the product of the match: `product_id_from_url` and the id that `parse` returns must be the same id. It saves the observation with its size and normalized price, and the task state.
+
+`WebAdapter` fits a site that shows the price in the HTML of one page per product. Some banners (Super C, Maxi, IGA, Metro) show the price of a selected store, often through a JSON API. Such a site needs its own adapter that implements the `Adapter` protocol of `sources/base.py`. The good-citizen agent reviews it first.
+
+Several stores of one banner share one host. They share the host budgets of `docs/politeness.md`. In each run, each store gets its share of the run budget that is left, so the first store cannot take the budget of the others.
 
 Rules for `parse`:
 

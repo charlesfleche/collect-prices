@@ -326,3 +326,31 @@ def test_week_later_reads_again(
     clock.advance(timedelta(days=7).total_seconds())
     operations.collect(config, env)
     assert web.urls().count(MILK) == 2
+
+
+def test_two_stores_of_one_banner_share_the_run_budget(
+    config: Config, env: operations.Environment, web: FakeWeb
+) -> None:
+    """Review m3 Q2: the first store must not take the whole budget of the host."""
+    items = [row.split(",")[0] for row in
+             DEFAULT_BASKET_CSV.read_text(encoding="utf-8").splitlines()[1:11]]  # fmt: skip
+    for store in ("a", "b"):
+        lines = [HEADER]
+        for n, item in enumerate(items):
+            url = f"https://avril.ca/fr/{store}-{n}0000{ord(store)}-1.html"
+            sku = f"{n}0000{ord(store)}-1".encode()
+            body = (FIXTURES / "jsonld.html").read_bytes().replace(b"200111-1", sku)
+            web.routes[url] = httpx.Response(
+                200, content=body, headers={"content-type": "text/html"}
+            )
+            lines.append(f"{item},{url},,,exact,me,2026-12-06,\n")
+        (config.matches_dir / f"avril_{store}.csv").write_text("".join(lines), encoding="utf-8")
+    stores = {
+        f"avril_{store}": SourceConfig(f"avril_{store}", True, adapter="avril") for store in "ab"
+    }
+    config = replace(config, sources=stores, timer_starts=())
+    operations.collect(config, env)
+    first = [u for u in web.urls() if "/fr/a-" in u]
+    second = [u for u in web.urls() if "/fr/b-" in u]
+    assert len(first) == 8  # half of the 15 requests of the run, rounded up
+    assert len(second) == 6  # the rest, after one robots.txt

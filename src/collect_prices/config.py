@@ -75,7 +75,9 @@ class SourceConfig:
     """One entry of ``[sources.<key>]``: one store.
 
     ``adapter`` names the code that reads the store (default: the key). ``banner``,
-    ``store_name`` and ``address`` describe the store. The adapter checks ``options``.
+    ``store_name`` and ``address`` describe the store. ``store_id`` is the
+    identifier of the store on the website of its banner, for an adapter that
+    prices per store. The adapter checks ``options``.
     """
 
     key: str
@@ -85,6 +87,7 @@ class SourceConfig:
     banner: str = ""
     store_name: str = ""
     address: str | None = None
+    store_id: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "adapter", self.adapter or self.key)
@@ -291,7 +294,7 @@ def _parse_sources(table: Mapping[str, Any]) -> Mapping[str, SourceConfig]:
         if not re.fullmatch(r"[a-z0-9]+(?:_[a-z0-9]+)*", key):
             raise ConfigError(f"sources.{key}: a source key must be lower_snake_case")
         described = {}
-        for name in ("adapter", "banner", "store_name", "address"):
+        for name in ("adapter", "banner", "store_name", "address", "store_id"):
             if name in options:
                 described[name] = _string(options, name, f"sources.{key}.")
                 del options[name]

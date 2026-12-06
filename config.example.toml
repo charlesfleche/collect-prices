@@ -75,6 +75,8 @@ contact_email = "prices@example.org"
 #   adapter     the code that reads the store; default: the key. "manual" for a store
 #               whose prices a person enters (collect-prices import-manual).
 #   banner, store_name, address   describe the store in reports
+#   store_id    the identifier of the store on the banner's website, for an adapter
+#               that prices per store
 # Other keys belong to the adapter. maxi, provigo, pcexpress, metro, superc, iga,
 # walmart and flipp cannot be enabled, as a key or as an adapter
 # (docs/politeness.md, 13.4).

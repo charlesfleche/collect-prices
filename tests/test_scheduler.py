@@ -171,6 +171,16 @@ def test_week_list_longer_than_budget_warns(
     assert "week-list-too-long" in caplog.text
 
 
+@pytest.mark.parametrize(("tasks", "warns"), [(12, False), (14, True)])
+def test_week_list_warns_at_80_percent_with_robots(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, tasks: int, warns: bool
+) -> None:
+    """12 + 7 robots.txt = 19 <= 80 % of 25; 14 + 7 = 21 > 20 (politeness review m3 N2)."""
+    world = World(tmp_path, tasks, replace_network(requests_per_week=25))
+    world.run_at(MONDAY + timedelta(hours=2))
+    assert ("week-list-too-long" in caplog.text) is warns
+
+
 def test_failed_task_goes_back_to_pending_once(tmp_path: Path) -> None:
     world = World(tmp_path, 1)
     world.web.routes[urls(1)[0]] = html(status_code=500)

@@ -42,11 +42,13 @@ class Reading:
 def ensure_source(conn: sqlite3.Connection, source: SourceConfig) -> int:
     """Insert or update the ``sources`` row of a configured source; return its id."""
     return conn.execute(
-        """INSERT INTO sources (key, banner, store_name, address) VALUES (?, ?, ?, ?)
+        """INSERT INTO sources (key, banner, store_name, address, website_store_id)
+           VALUES (?, ?, ?, ?, ?)
            ON CONFLICT (key) DO UPDATE SET banner = excluded.banner,
-             store_name = excluded.store_name, address = excluded.address
+             store_name = excluded.store_name, address = excluded.address,
+             website_store_id = excluded.website_store_id
            RETURNING id""",
-        (source.key, source.banner, source.store_name, source.address),
+        (source.key, source.banner, source.store_name, source.address, source.store_id),
     ).fetchone()[0]
 
 

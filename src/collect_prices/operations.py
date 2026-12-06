@@ -173,7 +173,8 @@ def _collect(
         with PoliteClient(
             conn, config, run_id, clock=env.clock, rng=env.rng, transport=env.transport
         ) as client:
-            for source in _enabled(config, only):
+            enabled = _enabled(config, only)
+            for position, source in enumerate(enabled):
                 try:
                     job = _prepare_source(conn, config, source, client, run_id)
                 except matches.MatchError as error:
@@ -190,6 +191,9 @@ def _collect(
                     timer_starts=config.timer_starts,
                     rng=env.rng,
                     week_budget=config.network.requests_per_week,
+                    # Stores of one banner share its host and its budgets (review m3 Q2).
+                    budget_share=1
+                    + sum(s.adapter == source.adapter for s in enabled[position + 1 :]),
                 )
                 done += result.done
                 observations += result.observed
