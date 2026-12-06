@@ -1,8 +1,24 @@
 #!/bin/sh
 # Quality gate of every commit. Enable it once per clone with:
 #   git config core.hooksPath .githooks
+#
+# The checks run on the staged snapshot (the index), not on the working tree:
+# unstaged or untracked work in progress, possibly of another person or agent,
+# neither blocks a commit nor hides a problem in it.
 set -eu
-uv run --frozen ruff check
-uv run --frozen ruff format --check
-uv run --frozen ty check
-uv run --frozen pytest -q
+
+repo=$(git rev-parse --show-toplevel)
+venv="$repo/.venv"
+snapshot=$(mktemp -d)
+trap 'rm -rf "$snapshot"' EXIT
+
+# Make sure the tools of the lock file are installed, then copy the index.
+(cd "$repo" && uv sync --frozen --quiet)
+git checkout-index --all --prefix="$snapshot/"
+
+cd "$snapshot"
+"$venv/bin/ruff" check --no-cache
+"$venv/bin/ruff" format --check --no-cache
+"$venv/bin/ty" check --python "$venv"
+# The snapshot's src comes first on sys.path, before the editable install.
+PYTHONPATH="$snapshot/src" "$venv/bin/python" -m pytest -q -p no:cacheprovider
