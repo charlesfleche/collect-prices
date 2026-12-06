@@ -16,6 +16,8 @@ from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path
 
+from collect_prices.errors import CollectPricesError
+
 # STRICT tables need SQLite 3.37. Debian 13 ships 3.46.
 MIN_SQLITE_VERSION = (3, 37, 0)
 BUSY_TIMEOUT_MS = 10_000
@@ -24,7 +26,7 @@ TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 _MIGRATION_NAME = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
 
 
-class DatabaseError(Exception):
+class DatabaseError(CollectPricesError):
     """The database cannot be used: too old SQLite, newer schema, broken migration."""
 
 

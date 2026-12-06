@@ -88,3 +88,30 @@ def test_system_config_is_found(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     config = load_config(None, environ={}, system=system)
     assert config.file == system
     assert config.state_dir == Path("/var/lib/collect-prices")
+
+
+def test_a_bug_keeps_its_traceback(config: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review of milestone 2, S5: only expected errors become one line."""
+    from collect_prices import cli
+
+    def broken(_config: object, _path: Path, **_kwargs: object) -> None:
+        raise ValueError("too many values to unpack (expected 2)")
+
+    monkeypatch.setattr(cli, "load_basket", broken)
+    with pytest.raises(ValueError, match="unpack"):
+        main(["--config", str(config), "load-basket"])
+
+
+def test_expected_errors_are_one_line(
+    config: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from collect_prices import cli
+    from collect_prices.basket import BasketError
+
+    def refused(_config: object, _path: Path, **_kwargs: object) -> None:
+        raise BasketError("row 3: unknown unit")
+
+    monkeypatch.setattr(cli, "load_basket", refused)
+    assert main(["--config", str(config), "load-basket"]) == EXIT_ERROR
+    assert "row 3: unknown unit" in caplog.text
+    assert "Traceback" not in caplog.text

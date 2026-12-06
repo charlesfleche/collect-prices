@@ -14,6 +14,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from collect_prices import db
+from collect_prices.errors import CollectPricesError
 from collect_prices.units import (
     NORMALIZATION_UNITS,
     IncompatibleUnitsError,
@@ -48,7 +49,7 @@ _VECTOR = re.compile(r"^v\d+$")
 log = logging.getLogger(__name__)
 
 
-class BasketError(ValueError):
+class BasketError(CollectPricesError, ValueError):
     """The basket CSV has a wrong header or a wrong value."""
 
 

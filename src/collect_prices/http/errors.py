@@ -1,7 +1,9 @@
 """Errors of the http module. The scheduler decides what each one means for a task."""
 
+from collect_prices.errors import CollectPricesError
 
-class NetworkError(Exception):
+
+class NetworkError(CollectPricesError):
     """Base class: the request was not sent, or did not give a usable answer."""
 
 

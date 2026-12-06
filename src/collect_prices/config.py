@@ -21,6 +21,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
+from collect_prices.errors import CollectPricesError
+
 CONFIG_ENV = "COLLECT_PRICES_CONFIG"
 DEFAULT_CONFIG = Path("config.toml")
 SYSTEM_CONFIG = Path("/etc/collect-prices/config.toml")
@@ -62,7 +64,7 @@ DEFAULT_TIMER_STARTS = ("01:23", "06:47", "11:11", "14:37")
 MAX_TIMER_STARTS = 8
 
 
-class ConfigError(Exception):
+class ConfigError(CollectPricesError):
     """The configuration file is missing, is not valid TOML, or has a wrong value."""
 
 

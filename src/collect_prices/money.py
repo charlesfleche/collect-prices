@@ -8,6 +8,7 @@ import re
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
+from collect_prices.errors import CollectPricesError
 from collect_prices.textnorm import normalize_text
 
 CENT = Decimal("0.01")
@@ -27,7 +28,7 @@ _PRICE = re.compile(
 )
 
 
-class PriceParseError(ValueError):
+class PriceParseError(CollectPricesError, ValueError):
     """The text is not a price that this module understands."""
 
 

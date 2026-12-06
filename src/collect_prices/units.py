@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 
+from collect_prices.errors import CollectPricesError
 from collect_prices.money import NUMBER, parse_amount
 from collect_prices.textnorm import normalize_text
 
@@ -99,11 +100,11 @@ _SIZE = re.compile(
 )
 
 
-class UnitParseError(ValueError):
+class UnitParseError(CollectPricesError, ValueError):
     """The text is not a size or a unit price that this module understands."""
 
 
-class IncompatibleUnitsError(ValueError):
+class IncompatibleUnitsError(CollectPricesError, ValueError):
     """The quantity and the target unit measure different things (mass and volume)."""
 
 

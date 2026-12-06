@@ -13,6 +13,7 @@ from datetime import timedelta
 
 from collect_prices import db, metrics, probe, runs, scheduler
 from collect_prices.config import Config
+from collect_prices.errors import UsageError
 from collect_prices.http import Clock, PoliteClient, SystemClock, Transport, raw
 
 log = logging.getLogger(__name__)
@@ -164,7 +165,7 @@ def run_probe(
                 log.info("probe-skip site=%s reason=enabled-source (name it to probe it)", site.key)
     unknown = set(sites) - {site.key for site in probe.SITES}
     if unknown:
-        raise ValueError(f"unknown site: {', '.join(sorted(unknown))}")
+        raise UsageError(f"unknown site: {', '.join(sorted(unknown))}")
     results = []
     with runs.process_lock(config.state_dir):
         conn = db.open_database(config.database)

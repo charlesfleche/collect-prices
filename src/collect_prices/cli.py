@@ -14,9 +14,9 @@ from pathlib import Path
 from typing import NoReturn
 
 from collect_prices import db, operations
-from collect_prices.basket import BasketError, load_basket
-from collect_prices.config import Config, ConfigError, load_config, require_file
-from collect_prices.http import NetworkError
+from collect_prices.basket import load_basket
+from collect_prices.config import Config, load_config, require_file
+from collect_prices.errors import CollectPricesError
 from collect_prices.probe import SITES, format_table
 from collect_prices.runs import AlreadyRunning
 
@@ -122,16 +122,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     except AlreadyRunning as error:
         log.info("%s; nothing to do", error)  # section 5: exit with success
         return EXIT_OK
-    except (
-        ConfigError,
-        BasketError,
-        db.DatabaseError,
-        NetworkError,
-        ValueError,
-        sqlite3.Error,
-        OSError,
-    ) as error:
-        log.error("%s", error)
+    # A locked or full database and a missing file are expected too. Anything else is
+    # a bug and keeps its traceback (review of milestone 2, S5).
+    except (CollectPricesError, sqlite3.OperationalError, OSError) as error:
+        log.error("%s", error, exc_info=args.verbose)
         return EXIT_ERROR
 
 
