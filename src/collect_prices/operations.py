@@ -29,6 +29,7 @@ class Environment:
 
 
 # Source adapters (milestone 3) turn an enabled source of the configuration into a job.
+NO_RUN = 0
 JobFactory = Callable[[sqlite3.Connection, PoliteClient, Config, str], scheduler.SourceJob]
 ADAPTERS: dict[str, JobFactory] = {}
 
@@ -41,6 +42,7 @@ def _end_of_run(
     started: float,
     *,
     success: bool,
+    write_metrics: bool,
 ) -> None:
     now = env.clock.now()
     runs.log_summary(conn, run_id)
@@ -52,7 +54,8 @@ def _end_of_run(
     )
     if deleted:
         log.info("raw-pruned files=%d", len(deleted))
-    if config.metrics_textfile is not None:
+    # Only `collect` writes the metrics: the alerts watch the timer (review m2, Q2).
+    if write_metrics and config.metrics_textfile is not None:
         info = metrics.RunInfo(now, env.clock.monotonic() - started, success)
         metrics.write_textfile(config.metrics_textfile, metrics.render(conn, info))
 
@@ -64,57 +67,83 @@ def _error_text(error: BaseException) -> str:
 
 
 def collect(config: Config, env: Environment, *, dry_run: bool = False) -> int:
-    """One scheduled run over the enabled sources. Return the number of tasks run."""
+    """One scheduled run over the enabled sources. Return the number of tasks run.
+
+    A dry run prints the plan and changes nothing: no request, no ``runs`` row, no
+    metrics file, so it cannot hide a broken timer (review of milestone 2, Q2).
+    """
     with runs.process_lock(config.state_dir):
         conn = db.open_database(config.database)
-        started = env.clock.monotonic()
-        run_id = runs.start_run(
-            conn, "collect --dry-run" if dry_run else "collect", env.clock.now()
-        )
-        done = 0
-        success = False
-        error_text: str | None = None
         try:
-            with PoliteClient(
-                conn, config, run_id, clock=env.clock, rng=env.rng, transport=env.transport
-            ) as client:
-                for key, source in sorted(config.sources.items()):
-                    if not source.enabled:
-                        continue
-                    factory = ADAPTERS.get(key)
-                    if factory is None:
-                        log.warning("no-adapter source=%s (milestone 3)", key)
-                        continue
-                    job = factory(conn, client, config, key)
-                    if dry_run:
-                        _print_plan(conn, client, job, config, env)
-                        continue
-                    result = scheduler.run_source(
-                        conn,
-                        client,
-                        job,
-                        timer_starts=config.timer_starts,
-                        rng=env.rng,
-                        week_budget=config.network.requests_per_week,
-                    )
-                    done += result.done
-            success = True
-        except BaseException as error:
-            error_text = _error_text(error)
-            raise
+            if dry_run:
+                _dry_run(conn, config, env)
+                return 0
+            return _collect(conn, config, env)
         finally:
-            status = "ok" if success else "failed"
-            runs.finish_run(
-                conn,
-                run_id,
-                env.clock.now(),
-                status=status,
-                observations=done,
-                error_text=error_text,
-            )
-            _end_of_run(conn, config, run_id, env, started, success=success)
             conn.close()
-        return done
+
+
+def _jobs(
+    conn: sqlite3.Connection, client: PoliteClient, config: Config
+) -> list[scheduler.SourceJob]:
+    jobs = []
+    for key, source in sorted(config.sources.items()):
+        if not source.enabled:
+            continue
+        factory = ADAPTERS.get(key)
+        if factory is None:
+            log.warning("no-adapter source=%s (milestone 3)", key)
+            continue
+        jobs.append(factory(conn, client, config, key))
+    return jobs
+
+
+def _dry_run(conn: sqlite3.Connection, config: Config, env: Environment) -> None:
+    # run_id 0 is no run: the client only reads (budgets, delays) in a dry run.
+    with PoliteClient(
+        conn, config, NO_RUN, clock=env.clock, rng=env.rng, transport=env.transport
+    ) as client:
+        for job in _jobs(conn, client, config):
+            _print_plan(conn, client, job, config, env)
+
+
+def _collect(conn: sqlite3.Connection, config: Config, env: Environment) -> int:
+    started = env.clock.monotonic()
+    run_id = runs.start_run(conn, "collect", env.clock.now())
+    done = observations = 0
+    success = False
+    error_text: str | None = None
+    try:
+        with PoliteClient(
+            conn, config, run_id, clock=env.clock, rng=env.rng, transport=env.transport
+        ) as client:
+            for job in _jobs(conn, client, config):
+                result = scheduler.run_source(
+                    conn,
+                    client,
+                    job,
+                    timer_starts=config.timer_starts,
+                    rng=env.rng,
+                    week_budget=config.network.requests_per_week,
+                )
+                done += result.done
+                observations += result.observed
+        success = True
+    except BaseException as error:
+        error_text = _error_text(error)
+        raise
+    finally:
+        status = "ok" if success else "failed"
+        runs.finish_run(
+            conn,
+            run_id,
+            env.clock.now(),
+            status=status,
+            observations=observations,
+            error_text=error_text,
+        )
+        _end_of_run(conn, config, run_id, env, started, success=success, write_metrics=True)
+    return done
 
 
 def _print_plan(
@@ -193,7 +222,7 @@ def run_probe(
         finally:
             status = "ok" if success else "failed"
             runs.finish_run(conn, run_id, env.clock.now(), status=status, error_text=error_text)
-            _end_of_run(conn, config, run_id, env, started, success=success)
+            _end_of_run(conn, config, run_id, env, started, success=success, write_metrics=False)
             conn.close()
     return results
 

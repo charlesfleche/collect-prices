@@ -93,7 +93,8 @@ def test_probe_all_sites(config: Config, env: operations.Environment, web: FakeW
     assert len(query(config, "SELECT * FROM probes")) == 6
     table = probe.format_table(list(results.values()))
     assert "challenge" in table.splitlines()[0]
-    assert (config.metrics_textfile or Path()).is_file()
+    # Only collect writes the metrics (review of milestone 2, Q2).
+    assert not (config.metrics_textfile or Path("none")).exists()
 
 
 def test_probe_names_an_enabled_source_on_purpose(
@@ -187,12 +188,19 @@ def test_collect_runs_the_scheduler(
     assert run["status"] == "ok"
     assert run["requests_count"] == done + 1  # and robots.txt
 
+    run = query(config, "SELECT observations_count FROM runs")[0]
+    assert run["observations_count"] == done  # every task was "done"
+    assert (config.metrics_textfile or Path()).is_file()
+
     sent = len(web.requests)
+    (config.metrics_textfile or Path()).unlink()
     caplog.clear()
     operations.collect(config, env, dry_run=True)
     assert len(web.requests) == sent
     tasks = query(config, "SELECT count(*) FROM tasks WHERE state = 'done'")[0][0]
     assert tasks == done  # the dry run changed nothing
+    assert len(query(config, "SELECT * FROM runs")) == 1  # and wrote no run
+    assert not (config.metrics_textfile or Path("none")).exists()  # nor metrics
 
 
 def test_collect_dry_run_prints_plan(

@@ -79,7 +79,8 @@ class Plan:
 @dataclass(slots=True)
 class SourceResult:
     source: str
-    done: int = 0
+    done: int = 0  # tasks that reached a final state, "gone" included
+    observed: int = 0  # tasks that recorded an observation: done and not_modified
     failed: int = 0
     stopped_by: str | None = None
 
@@ -289,7 +290,10 @@ def run_plan(
             if state is None:
                 raise RuntimeError(f"executor left task {task.id} running and returned None")
             finish_task(conn, task, state, clock.now())
+            row = (state,)
         result.done += 1
+        if row[0] in {"done", "not_modified"}:
+            result.observed += 1
     return result
 
 
