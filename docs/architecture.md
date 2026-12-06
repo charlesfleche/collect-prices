@@ -26,7 +26,7 @@ The code is a Python package, `collect_prices`, in a `src/` layout, with one com
 | `http` | The only way for code to reach the network. Owned by the good-citizen agent's rules in `docs/politeness.md`. |
 | `scheduler` | Spreads the weekly work over the week. Keeps its state in the database, so a stopped run continues at the next run. |
 | `sources` | One module per source, with a common interface and a registry. A new source is one new module plus one configuration entry. |
-| `matching` | Links each basket item to one or more products of each source. Search helpers propose candidates. A person accepts them in `src/collect_prices/data/matches/<source>.csv`, which is under version control and ships in the package. |
+| `matching` | Links each basket item to one or more products of each source. `match suggest` proposes candidates from the sitemap that robots.txt lists (one request, at most once per 30 days), never from site search. A person accepts them in `src/collect_prices/data/matches/<source>.csv`, which is under version control and ships in the package. `collect` loads the file at each run. Without a file, the matches of the source stay as they are: a manual source gets its matches from `import-manual`. |
 | `benchmark` | Imports the Statistics Canada Quebec series for the basket items. |
 | `export` | CSV files, an Excel workbook (openpyxl), and an update of a Google Sheet (Google service account, optional dependency). |
 | `report` | Standalone HTML pages with inline SVG and no JavaScript library: basket cost per store, price per normalized unit per item, evolution over time, comparison with the StatCan benchmark. |
