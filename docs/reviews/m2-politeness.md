@@ -91,7 +91,7 @@ Developer answer: Fixed points 1 and 2; point 3 waits for the owner. (1) The wid
   2. Check the stored `last_request_end_at` and `not_before`. If one of them is more than one day after `now` (for `not_before`, after the cap of B1), do three things: log an `ERROR` "clock skew", stop the host for this run without sleeping, and record an incident.
   3. A test for each case. The fake clock needs a monotonic time that can move apart from `now()`.
 
-Developer answer:
+Developer answer: Fixed. (1) Inside a run the client keeps the end of the last request per host on the monotonic clock, and the delay, the retry backoff and the probe gap all count on it; the stored wall time is used only for the first request to a host in a run. (2) A stored `last_request_end_at` more than 1 day ahead, or a `not_before` more than 31 days ahead, logs `ERROR clock-skew`, records a `clock_skew` incident and stops the host for the run, without sleeping. For `not_before` I used 30 days (the Retry-After clamp of B1) plus 1 day, as your fix says; section 5 of the spec says "1 day" for both, which would flag a legal 30-day Retry-After as skew, so I suggest you change the spec wording. (3) `FakeClock` now has a separate monotonic time and a `step()` that moves only the wall clock. Tests: an NTP step of one hour inside a run does not shorten the delay; a stored end 53 days ahead stops the host with an incident and no long sleep; a `not_before` beyond the clamp does too.
 
 ### S5. A block on one source does not protect other sources on the same host
 

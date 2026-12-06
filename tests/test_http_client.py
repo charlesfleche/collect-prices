@@ -781,3 +781,37 @@ def test_body_failures_count_in_the_streak(env: Env) -> None:
                 client.get(AVRIL, page)
         with pytest.raises(HostStopped):
             client.get(AVRIL, pages[3])
+
+
+def test_wall_clock_step_does_not_shorten_the_delay(env: Env) -> None:
+    """Politeness S4, scenario A: inside a run, the delay uses the monotonic clock."""
+    with env.client() as client:
+        client.get(AVRIL, PAGE)
+        env.clock.step(3600)  # NTP moves the wall clock one hour forward
+        before = env.clock.monotonic()
+        client.get(AVRIL, PAGE2)
+    assert env.clock.monotonic() - before >= NETWORK.min_delay_seconds
+
+
+def test_stored_time_in_the_future_stops_the_host(env: Env) -> None:
+    """Politeness S4, scenario B: a run with a clock 53 days ahead stored its times."""
+    with env.client() as client:
+        client.get(AVRIL, PAGE)
+    env.conn.execute("UPDATE host_state SET last_request_end_at = '2027-01-30T00:00:00Z'")
+    env.clock.advance(3600)
+    with env.client() as client, pytest.raises(HostStopped, match="clock skew"):
+        client.get(AVRIL, PAGE2)
+    assert env.clock.sleeps == [] or max(env.clock.sleeps) < 3600
+    incident = env.conn.execute("SELECT kind, source FROM incidents").fetchone()
+    assert tuple(incident) == ("clock_skew", "avril")
+    assert PAGE2 not in env.web.urls()
+
+
+def test_not_before_far_beyond_the_clamp_is_skew(env: Env) -> None:
+    with env.client() as client:
+        client.get(AVRIL, PAGE)
+    env.conn.execute("UPDATE host_state SET not_before = '2027-06-01T00:00:00Z'")
+    env.clock.advance(3600)
+    with env.client() as client, pytest.raises(HostStopped, match="clock skew"):
+        client.get(AVRIL, PAGE2)
+    assert env.count("incidents", "kind = 'clock_skew'") == 1

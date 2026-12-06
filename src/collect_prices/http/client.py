@@ -72,6 +72,9 @@ BACKOFF_CAP = 900
 FAILURE_STREAK_LIMIT = 3
 UNPARSABLE_STREAK_LIMIT = 3
 ROBOTS_STALE_GRACE = timedelta(days=7)
+# A stored time further ahead than this means a wrong clock (section 5, clock skew).
+# not_before can legally be 30 days ahead (the Retry-After clamp), so it gets more.
+SKEW_LIMIT = timedelta(days=1)
 ROBOTS_UNREACHABLE_INCIDENT = timedelta(days=30)
 PLACEHOLDER_DOMAINS = ("example.com", "example.org", "example.net", "localhost")
 # Section 3.2: the only request headers, with Host.
@@ -284,8 +287,10 @@ class PoliteClient:
             cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
         )
         self._robots: dict[str, RobotsPolicy] = {}
-        self._last_end: dict[str, datetime] = {}
-        self._last_end_any: datetime | None = None
+        # End of the last request of this run, on the monotonic clock: inside a run,
+        # delays never depend on the wall clock (section 5).
+        self._last_end: dict[str, float] = {}
+        self._last_end_any: float | None = None
         self._failure_streak: dict[str, int] = {}
         self._stopped: dict[str, str] = {}
         self._blocked: set[str] = set()
@@ -614,7 +619,7 @@ class PoliteClient:
         host = _host(url)
         headers = self._headers(source, accept, validators)
         attempt = 0
-        not_before: datetime | None = None
+        not_before: float | None = None  # monotonic deadline of the next retry
         while True:
             try:
                 response = self._send_once(
@@ -635,7 +640,7 @@ class PoliteClient:
                 if stopped:
                     raise HostStopped(f"{host}: {self._stopped[host]}") from None
                 attempt += 1
-                not_before = self._clock.now() + timedelta(seconds=self._backoff(attempt))
+                not_before = self._clock.monotonic() + self._backoff(attempt)
                 log.warning("retry host=%s attempt=%d reason=%s", host, attempt, error.kind)
                 continue
 
@@ -667,7 +672,7 @@ class PoliteClient:
                     wait = self._backoff(attempt)
                 else:
                     wait += self._rng.uniform(0, self._net.jitter_seconds)
-                not_before = self._clock.now() + timedelta(seconds=wait)
+                not_before = self._clock.monotonic() + wait
                 log.warning(
                     "retry host=%s attempt=%d reason=status-%d", host, attempt, response.status
                 )
@@ -686,19 +691,19 @@ class PoliteClient:
         headers: Mapping[str, str],
         *,
         attempt: int,
-        not_before: datetime | None,
+        not_before: float | None,
         is_robots: bool,
     ) -> Response:
         host = _host(url)
         if host in self._stopped:
             raise HostStopped(f"{host}: {self._stopped[host]}")
-        self._check_not_before(host)
+        self._check_not_before(source, host)
         left = self.budget_left(host)
         if left <= 0:
             log.warning("budget-exhausted host=%s", host)
             raise BudgetExhausted(f"request budget of {host} is used up")
 
-        slept = self._wait_for_slot(host, not_before)
+        slept = self._wait_for_slot(source, host, not_before)
         started_at = self._clock.now()
         start = self._clock.monotonic()
         request = self._client.build_request("GET", url, headers=headers)
@@ -794,23 +799,31 @@ class PoliteClient:
                 headers["If-Modified-Since"] = last_modified
         return headers
 
-    def _wait_for_slot(self, host: str, not_before: datetime | None) -> float:
-        """Sleep until the host may get the next request. Return the seconds slept."""
-        now = self._clock.now()
-        target = now
-        last_end = self._last_request_end(host)
-        if last_end is not None:
+    def _wait_for_slot(self, source: SourceSpec, host: str, not_before: float | None) -> float:
+        """Sleep until the host may get the next request. Return the seconds slept.
+
+        Inside a run the delay counts on the monotonic clock from the end of the last
+        request. The stored wall time is used only for the first request to a host.
+        """
+        now = self._clock.monotonic()
+        wait = 0.0
+        last_end = self._last_end.get(host)
+        stored = None if last_end is not None else self._stored_last_end(host)
+        if last_end is not None or stored is not None:
             delay = max(self._net.min_delay_seconds, self._crawl_delay(host) or 0.0)
             delay += self._rng.uniform(0, self._net.jitter_seconds)
-            target = max(target, last_end + timedelta(seconds=delay))
+            if last_end is not None:
+                wait = last_end + delay - now
+            elif stored is not None:
+                self._check_skew(source, host, stored, "last_request_end_at", SKEW_LIMIT)
+                wait = (stored - self._clock.now()).total_seconds() + delay
         if not_before is not None:
-            target = max(target, not_before)
+            wait = max(wait, not_before - now)
         if self._min_gap and self._last_end_any is not None:
-            target = max(target, self._last_end_any + timedelta(seconds=self._min_gap))
-        seconds = (target - now).total_seconds()
-        if seconds > 0:
-            self._clock.sleep(seconds)
-            return seconds
+            wait = max(wait, self._last_end_any + self._min_gap - now)
+        if wait > 0:
+            self._clock.sleep(wait)
+            return wait
         return 0.0
 
     def _backoff(self, attempt: int) -> float:
@@ -818,8 +831,13 @@ class PoliteClient:
         return self._rng.uniform(0, min(BACKOFF_CAP, BACKOFF_BASE * 2**attempt))
 
     def _last_request_end(self, host: str) -> datetime | None:
+        """The end of the last request to the host as a wall time (for the plan)."""
         if host in self._last_end:
-            return self._last_end[host]
+            ago = self._clock.monotonic() - self._last_end[host]
+            return self._clock.now() - timedelta(seconds=ago)
+        return self._stored_last_end(host)
+
+    def _stored_last_end(self, host: str) -> datetime | None:
         row = self._conn.execute(
             "SELECT last_request_end_at FROM host_state WHERE host = ?", (host,)
         ).fetchone()
@@ -834,13 +852,28 @@ class PoliteClient:
         ).fetchone()
         return None if row is None else row[0]
 
-    def _check_not_before(self, host: str) -> None:
+    def _check_not_before(self, source: SourceSpec, host: str) -> None:
         row = self._conn.execute(
             "SELECT not_before FROM host_state WHERE host = ?", (host,)
         ).fetchone()
         not_before = None if row is None else _parse_time(row[0])
         if not_before is not None and self._clock.now() < not_before:
+            limit = timedelta(seconds=MAX_RETRY_AFTER) + SKEW_LIMIT
+            self._check_skew(source, host, not_before, "not_before", limit)
             self._stop_host(host, f"not before {format_timestamp(not_before)} (Retry-After)")
+
+    def _check_skew(
+        self, source: SourceSpec, host: str, moment: datetime, what: str, limit: timedelta
+    ) -> None:
+        """A stored time far in the future: the clock is wrong now, or was wrong when it
+        was stored. Never sleep until then: stop the host and tell a person (section 5)."""
+        ahead = moment - self._clock.now()
+        if ahead <= limit:
+            return
+        reason = f"clock skew: {what} is {format_timestamp(moment)}, {ahead} ahead"
+        log.error("clock-skew host=%s %s", host, reason)
+        self._incident(source.key, host, None, "clock_skew", signature=reason)
+        self._stop_host(host, reason)
 
     def _set_not_before(self, host: str, seconds: float) -> None:
         moment = self._clock.now() + timedelta(seconds=math.ceil(seconds))
@@ -898,18 +931,18 @@ class PoliteClient:
                 int(is_robots),
             ),
         ).fetchone()[0]
-        self._set_last_end(host, started_at)
+        self._set_last_end(host, started_at, self._clock.monotonic())
         self.requests_sent += 1
         return row_id
 
-    def _set_last_end(self, host: str, moment: datetime) -> None:
+    def _set_last_end(self, host: str, moment: datetime, monotonic: float) -> None:
         self._conn.execute("INSERT OR IGNORE INTO host_state (host) VALUES (?)", (host,))
         self._conn.execute(
             "UPDATE host_state SET last_request_end_at = ? WHERE host = ?",
             (_ceil_timestamp(moment), host),
         )
-        self._last_end[host] = moment
-        self._last_end_any = moment
+        self._last_end[host] = monotonic
+        self._last_end_any = monotonic
 
     def _record_end(
         self,
@@ -933,7 +966,7 @@ class PoliteClient:
                duration_ms = ?, cache = ? WHERE id = ?""",
             (status, error_kind, downloaded, duration_ms, cache, row_id),
         )
-        self._set_last_end(host, ended_at)
+        self._set_last_end(host, ended_at, self._clock.monotonic())
         log.info(
             "request method=GET host=%s path=%s status=%s bytes=%d ms=%d attempt=%d"
             " slept_ms=%d cache=%s",

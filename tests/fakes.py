@@ -13,20 +13,25 @@ class FakeClock:
 
     def __init__(self, start: datetime = START) -> None:
         self._now = start
-        self._origin = start
+        self._monotonic = 0.0
         self.sleeps: list[float] = []
 
     def now(self) -> datetime:
         return self._now
 
     def monotonic(self) -> float:
-        return (self._now - self._origin).total_seconds()
+        return self._monotonic
 
     def sleep(self, seconds: float) -> None:
         self.sleeps.append(seconds)
         self.advance(seconds)
 
     def advance(self, seconds: float) -> None:
+        self._now += timedelta(seconds=seconds)
+        self._monotonic += seconds
+
+    def step(self, seconds: float) -> None:
+        """Move the wall clock only, as an NTP step does; the monotonic clock stays."""
         self._now += timedelta(seconds=seconds)
 
 
