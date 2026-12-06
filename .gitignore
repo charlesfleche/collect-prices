@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+build/
+dist/
+*.egg-info/
+
+# Tool caches
+.pytest_cache/
+.ruff_cache/
+
+# Local data: the database and its WAL files, generated reports and exports
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3
+*.db
+reports/
+exports/
+
+# Local configuration (the example is under version control)
+config.toml
+
+# Claude Code local state
+.claude/scheduled_tasks.lock
+.claude/settings.local.json

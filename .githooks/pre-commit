@@ -1,0 +1,8 @@
+#!/bin/sh
+# Quality gate of every commit. Enable it once per clone with:
+#   git config core.hooksPath .githooks
+set -eu
+uv run --frozen ruff check
+uv run --frozen ruff format --check
+uv run --frozen ty check
+uv run --frozen pytest -q
