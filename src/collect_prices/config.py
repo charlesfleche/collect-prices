@@ -42,6 +42,8 @@ def packaged_file(name: str) -> Path:
 
 
 DEFAULT_BASKET_CSV = packaged_file("nnfb_2019_basket.csv")
+# The accepted matches, one CSV per source, under version control.
+DEFAULT_MATCHES_DIR = Path(str(resources.files("collect_prices.data.matches")))
 MIB = 1024 * 1024
 
 # docs/politeness.md section 13.4: these sources stay disabled until the owner decides
@@ -136,6 +138,7 @@ class Config:
     sources: Mapping[str, SourceConfig] = field(default_factory=lambda: MappingProxyType({}))
     # The file the configuration came from; None for the built-in defaults.
     file: Path | None = None
+    matches_dir: Path = DEFAULT_MATCHES_DIR
 
     @property
     def raw_dir(self) -> Path:
@@ -205,7 +208,7 @@ def parse_config(
     environ = os.environ if environ is None else environ
     _check_keys(data, {"paths", "network", "schedule", "metrics", "sources"}, "")
     paths = _table(data, "paths")
-    _check_keys(paths, {"state_dir", "database", "basket_csv"}, "paths.")
+    _check_keys(paths, {"state_dir", "database", "basket_csv", "matches_dir"}, "paths.")
 
     if "state_dir" in paths:
         state_dir = base_dir / _string(paths, "state_dir", "paths.")
@@ -218,6 +221,10 @@ def parse_config(
     if "basket_csv" in paths:
         basket_csv = base_dir / _string(paths, "basket_csv", "paths.")
 
+    matches_dir = DEFAULT_MATCHES_DIR
+    if "matches_dir" in paths:
+        matches_dir = base_dir / _string(paths, "matches_dir", "paths.")
+
     metrics = _table(data, "metrics")
     _check_keys(metrics, {"textfile_path"}, "metrics.")
     textfile = _string(metrics, "textfile_path", "metrics.", default="")
@@ -226,6 +233,7 @@ def parse_config(
         state_dir=state_dir,
         database=database,
         basket_csv=basket_csv,
+        matches_dir=matches_dir,
         network=_parse_network(_table(data, "network")),
         timer_starts=_parse_schedule(_table(data, "schedule")),
         metrics_textfile=base_dir / textfile if textfile else None,

@@ -137,8 +137,25 @@ def preview(
 ) -> Plan:
     """The plan of this run without any change to the database (``--dry-run``)."""
     with db.rolled_back(conn):
-        _prepare_week(conn, job, client.clock.now(), week_budget)
-        return plan(conn, client, job, timer_starts, rng)
+        return preview_in_transaction(
+            conn, client, job, timer_starts=timer_starts, rng=rng, week_budget=week_budget
+        )
+
+
+def preview_in_transaction(
+    conn: sqlite3.Connection,
+    client: PoliteClient,
+    job: SourceJob,
+    *,
+    timer_starts: Sequence[str],
+    rng: random.Random,
+    week_budget: int,
+) -> Plan:
+    """``preview`` inside the caller's ``db.rolled_back`` block."""
+    if not conn.in_transaction:
+        raise RuntimeError("preview_in_transaction() needs a db.rolled_back() block")
+    _prepare_week(conn, job, client.clock.now(), week_budget)
+    return plan(conn, client, job, timer_starts, rng)
 
 
 def _sync_week_list(

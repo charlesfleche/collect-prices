@@ -72,10 +72,15 @@ def _in_stock(value: Any) -> bool | None:
 class AvrilAdapter(WebAdapter):
     name = "avril"
     hosts: ClassVar[frozenset[str]] = frozenset({"avril.ca"})
-    sitemap_hint = "sitemap_ca_fr"
+    sitemap_hint: ClassVar[str | None] = "sitemap_ca_fr"
 
     def is_product_url(self, url: str) -> bool:
         return _PRODUCT_URL.match(url) is not None and "/catalogsearch/" not in url
+
+    def product_id_from_url(self, url: str) -> str:
+        """The SKU at the end of the slug: ".../biscuits-115022-1.html" gives "115022-1"."""
+        match = _SKU_IN_URL.search(url)
+        return match[1] if match else url
 
     def parse(self, url: str, body: bytes) -> tuple[ProductInfo, Reading]:
         page = extract(body.decode("utf-8", errors="replace"))

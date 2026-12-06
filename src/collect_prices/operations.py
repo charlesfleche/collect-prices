@@ -11,10 +11,11 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 
-from collect_prices import db, metrics, probe, runs, scheduler
-from collect_prices.config import Config
+from collect_prices import db, matches, metrics, probe, runs, scheduler, sources
+from collect_prices.config import Config, SourceConfig
 from collect_prices.errors import UsageError
 from collect_prices.http import Clock, PoliteClient, SystemClock, Transport, raw
+from collect_prices.sources import records
 
 log = logging.getLogger(__name__)
 
@@ -28,10 +29,7 @@ class Environment:
     transport: Transport | None = None
 
 
-# Source adapters (milestone 3) turn an enabled source of the configuration into a job.
 NO_RUN = 0
-JobFactory = Callable[[sqlite3.Connection, PoliteClient, Config, str], scheduler.SourceJob]
-ADAPTERS: dict[str, JobFactory] = {}
 
 
 def _end_of_run(
@@ -83,19 +81,45 @@ def collect(config: Config, env: Environment, *, dry_run: bool = False) -> int:
             conn.close()
 
 
-def _jobs(
-    conn: sqlite3.Connection, client: PoliteClient, config: Config
-) -> list[scheduler.SourceJob]:
-    jobs = []
-    for key, source in sorted(config.sources.items()):
-        if not source.enabled:
-            continue
-        factory = ADAPTERS.get(key)
-        if factory is None:
-            log.warning("no-adapter source=%s (milestone 3)", key)
-            continue
-        jobs.append(factory(conn, client, config, key))
-    return jobs
+def _prepare_source(
+    conn: sqlite3.Connection,
+    config: Config,
+    source: SourceConfig,
+    client: PoliteClient,
+    run_id: int,
+    *,
+    dry_run: bool = False,
+) -> scheduler.SourceJob | None:
+    """Store the source row, load its matches file, and build its job (no request)."""
+    adapter = sources.ADAPTERS.get(source.adapter)
+    if adapter is None:
+        log.error("no-adapter source=%s adapter=%s", source.key, source.adapter)
+        return None
+    source_id = records.ensure_source(conn, source)
+    found = matches.read_matches(
+        matches.matches_file(config.matches_dir, source.key),
+        needs_url=adapter.uses_network,
+        is_product_url=adapter.is_product_url,
+        product_id_from_url=adapter.product_id_from_url,
+    )
+    sync = matches.sync_matches_in_transaction if dry_run else matches.sync_matches
+    result = matches.SyncResult(0, 0, 0)
+    if found is not None:
+        result = sync(conn, source_id, found, client.clock.now())
+    if result.added or result.updated or result.removed:
+        log.info(
+            "matches source=%s added=%d updated=%d removed=%d",
+            source.key,
+            result.added,
+            result.updated,
+            result.removed,
+        )
+    context = sources.SourceContext(conn, config, source, source_id, run_id, client)
+    return adapter.job(context)
+
+
+def _enabled(config: Config) -> list[SourceConfig]:
+    return [source for _key, source in sorted(config.sources.items()) if source.enabled]
 
 
 def _dry_run(conn: sqlite3.Connection, config: Config, env: Environment) -> None:
@@ -103,21 +127,42 @@ def _dry_run(conn: sqlite3.Connection, config: Config, env: Environment) -> None
     with PoliteClient(
         conn, config, NO_RUN, clock=env.clock, rng=env.rng, transport=env.transport
     ) as client:
-        for job in _jobs(conn, client, config):
-            _print_plan(conn, client, job, config, env)
+        for source in _enabled(config):
+            with db.rolled_back(conn):
+                job = _prepare_source(conn, config, source, client, NO_RUN, dry_run=True)
+                if job is None:
+                    continue
+                the_plan = scheduler.preview_in_transaction(
+                    conn,
+                    client,
+                    job,
+                    timer_starts=config.timer_starts,
+                    rng=env.rng,
+                    week_budget=config.network.requests_per_week,
+                )
+            _print_plan(client, job, the_plan)
 
 
 def _collect(conn: sqlite3.Connection, config: Config, env: Environment) -> int:
     started = env.clock.monotonic()
     run_id = runs.start_run(conn, "collect", env.clock.now())
-    done = observations = 0
+    done = observations = errors = 0
     success = False
     error_text: str | None = None
     try:
         with PoliteClient(
             conn, config, run_id, clock=env.clock, rng=env.rng, transport=env.transport
         ) as client:
-            for job in _jobs(conn, client, config):
+            for source in _enabled(config):
+                try:
+                    job = _prepare_source(conn, config, source, client, run_id)
+                except matches.MatchError as error:
+                    # A broken matches file stops its source only.
+                    log.error("matches source=%s %s", source.key, error)
+                    errors += 1
+                    continue
+                if job is None:
+                    continue
                 result = scheduler.run_source(
                     conn,
                     client,
@@ -128,40 +173,28 @@ def _collect(conn: sqlite3.Connection, config: Config, env: Environment) -> int:
                 )
                 done += result.done
                 observations += result.observed
+                errors += result.failed
         success = True
     except BaseException as error:
         error_text = _error_text(error)
         raise
     finally:
-        status = "ok" if success else "failed"
+        status = "failed" if not success else ("partial" if errors else "ok")
         runs.finish_run(
             conn,
             run_id,
             env.clock.now(),
             status=status,
             observations=observations,
+            errors=errors,
             error_text=error_text,
         )
         _end_of_run(conn, config, run_id, env, started, success=success, write_metrics=True)
     return done
 
 
-def _print_plan(
-    conn: sqlite3.Connection,
-    client: PoliteClient,
-    job: scheduler.SourceJob,
-    config: Config,
-    env: Environment,
-) -> None:
-    """--dry-run: show the plan and send nothing. The database changes are rolled back."""
-    the_plan = scheduler.preview(
-        conn,
-        client,
-        job,
-        timer_starts=config.timer_starts,
-        rng=env.rng,
-        week_budget=config.network.requests_per_week,
-    )
+def _print_plan(client: PoliteClient, job: scheduler.SourceJob, the_plan: scheduler.Plan) -> None:
+    """--dry-run: show the plan of one source."""
     print(
         f"{the_plan.source}: week {the_plan.week}, {the_plan.pending} pending,"
         f" {the_plan.runs_left} runs left, budget {the_plan.budget_left},"

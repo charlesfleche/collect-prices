@@ -6,9 +6,9 @@ import httpx
 import pytest
 from fakes import FakeClock, FakeWeb, html, robots
 
-from collect_prices import cli, db, operations, probe, runs, scheduler
+from collect_prices import cli, db, operations, probe, runs, scheduler, sources
 from collect_prices.config import Config, NetworkConfig, SourceConfig
-from collect_prices.http import PoliteClient, SourceSpec
+from collect_prices.http import SourceSpec
 
 NETWORK = NetworkConfig(
     contact_url="https://prices.owner.test/about", contact_email="me@owner.test"
@@ -40,6 +40,35 @@ def config(tmp_path: Path) -> Config:
 @pytest.fixture
 def env(clock: FakeClock, web: FakeWeb) -> operations.Environment:
     return operations.Environment(clock, random.Random(3), web.transport)
+
+
+class FakeAdapter:
+    """An adapter that reads the given URLs with the given executor."""
+
+    name = "avril"
+    uses_network = True
+
+    def __init__(self, urls: list[str], execute=None) -> None:
+        self.urls = urls
+        self.execute = execute
+
+    def job(self, context: sources.SourceContext) -> scheduler.SourceJob:
+        spec = SourceSpec("avril", frozenset({"avril.ca"}))
+        client = context.client
+
+        def fetch(task: scheduler.Task) -> str | None:
+            if self.execute is not None:
+                return self.execute(client, spec, task)
+            client.get(spec, task.url)
+            return "done"
+
+        return scheduler.SourceJob(spec, [(None, url) for url in self.urls], fetch)
+
+    def is_product_url(self, url: str) -> bool:
+        return True
+
+    def product_id_from_url(self, url: str) -> str:
+        return url
 
 
 def query(config: Config, sql: str) -> list[sqlite3.Row]:
@@ -167,22 +196,10 @@ def test_collect_runs_the_scheduler(
     pages = [f"https://avril.ca/fr/p{n}.html" for n in range(60)]
     web.routes["https://avril.ca/robots.txt"] = robots()
     web.routes.update({page: html() for page in pages})
-    spec = SourceSpec("avril", frozenset({"avril.ca"}))
-
-    def factory(
-        conn: sqlite3.Connection, client: PoliteClient, cfg: Config, key: str
-    ) -> scheduler.SourceJob:
-        def execute(task: scheduler.Task) -> str:
-            client.get(spec, task.url)
-            return "done"
-
-        return scheduler.SourceJob(spec, [(None, page) for page in pages], execute)
-
-    monkeypatch.setitem(operations.ADAPTERS, "avril", factory)
+    monkeypatch.setitem(sources.ADAPTERS, "avril", FakeAdapter(pages))
     caplog.set_level("INFO")
     done = operations.collect(config, env)
     assert 0 < done <= 15
-    assert "no-adapter source=manual" in caplog.text
     assert "summary run=" in caplog.text
     run = query(config, "SELECT status, requests_count FROM runs")[0]
     assert run["status"] == "ok"
@@ -210,14 +227,11 @@ def test_collect_dry_run_prints_plan(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    spec = SourceSpec("avril", frozenset({"avril.ca"}))
-
-    def factory(
-        conn: sqlite3.Connection, client: PoliteClient, cfg: Config, key: str
-    ) -> scheduler.SourceJob:
-        return scheduler.SourceJob(spec, [(None, "https://avril.ca/fr/a.html")], lambda t: "done")
-
-    monkeypatch.setitem(operations.ADAPTERS, "avril", factory)
+    monkeypatch.setitem(
+        sources.ADAPTERS,
+        "avril",
+        FakeAdapter(["https://avril.ca/fr/a.html"], lambda _c, _s, _t: "done"),
+    )
     operations.collect(config, env, dry_run=True)
     out = capsys.readouterr().out
     assert "avril: week 2026-W50, 1 pending" in out
@@ -309,12 +323,7 @@ def test_sigterm_during_collect_closes_the_run(
         return html()
 
     web.routes[page] = terminated
-    spec = SourceSpec("avril", frozenset({"avril.ca"}))
-
-    def factory(conn, client, cfg, key) -> scheduler.SourceJob:
-        return scheduler.SourceJob(spec, [(None, page)], lambda t: client.get(spec, t.url) and None)
-
-    monkeypatch.setitem(operations.ADAPTERS, "avril", factory)
+    monkeypatch.setitem(sources.ADAPTERS, "avril", FakeAdapter([page]))
     previous = signal.signal(signal.SIGTERM, cli._on_sigterm)
     try:
         with pytest.raises(SystemExit) as stopped:

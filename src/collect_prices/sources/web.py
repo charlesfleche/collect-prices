@@ -3,6 +3,7 @@
 import logging
 from abc import ABC, abstractmethod
 from typing import ClassVar
+from urllib.parse import urlsplit
 
 from collect_prices import db
 from collect_prices.http import RequestFailed, SourceSpec
@@ -36,9 +37,16 @@ class WebAdapter(ABC):
     def parse(self, url: str, body: bytes) -> tuple[ProductInfo, Reading]:
         """Read one product page. Raise ``Unparsable`` rather than guess."""
 
+    # A part of the sitemap URL to prefer among those that robots.txt lists, such as
+    # "sitemap_ca_fr" for the French catalogue (used by `match suggest`).
+    sitemap_hint: ClassVar[str | None] = None
+
     def is_product_url(self, url: str) -> bool:
         """True for a URL that can be a product page (used by `match suggest`)."""
-        return True
+        return urlsplit(url).hostname in self.hosts
+
+    def product_id_from_url(self, url: str) -> str:
+        return url
 
     def spec(self, key: str) -> SourceSpec:
         return SourceSpec(key, self.hosts, self.accept_language)

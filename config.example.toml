@@ -20,6 +20,10 @@
 # SQLite database, relative to the state directory. Default: "collect-prices.sqlite".
 # database = "collect-prices.sqlite"
 
+# Directory of the accepted matches, one <source>.csv per source. Default: the copy
+# in the package (src/collect_prices/data/matches/, under version control).
+# matches_dir = "matches"
+
 # Reference basket loaded by `collect-prices load-basket`.
 # Default: the copy shipped in the package (collect_prices/data/reference/).
 # basket_csv = "my-basket.csv"

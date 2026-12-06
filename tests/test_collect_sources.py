@@ -1,0 +1,174 @@
+"""collect with the real Avril adapter, a matches file and synthetic pages."""
+
+import random
+import sqlite3
+from datetime import timedelta
+from pathlib import Path
+
+import httpx
+import pytest
+from fakes import FakeClock, FakeWeb, robots
+
+from collect_prices import db, operations
+from collect_prices.basket import load_basket
+from collect_prices.config import DEFAULT_BASKET_CSV, Config, NetworkConfig, SourceConfig
+
+FIXTURES = Path(__file__).parent / "fixtures" / "avril"
+MILK = "https://avril.ca/fr/lait-2-4-l-200111-1.html"
+HEADER = "item_id,url,source_product_id,product_name,confidence,accepted_by,accepted_at,note\n"
+NETWORK = NetworkConfig(
+    contact_url="https://prices.owner.test/about", contact_email="me@owner.test"
+)
+
+
+def page(name: str, **headers: str) -> httpx.Response:
+    body = (FIXTURES / f"{name}.html").read_bytes()
+    return httpx.Response(200, content=body, headers={"content-type": "text/html", **headers})
+
+
+@pytest.fixture
+def clock() -> FakeClock:
+    return FakeClock()
+
+
+@pytest.fixture
+def web(clock: FakeClock) -> FakeWeb:
+    return FakeWeb(clock, {"https://avril.ca/robots.txt": robots(), MILK: page("jsonld")})
+
+
+@pytest.fixture
+def config(tmp_path: Path) -> Config:
+    matches_dir = tmp_path / "matches"
+    matches_dir.mkdir()
+    (matches_dir / "avril.csv").write_text(
+        HEADER + f"milk_2pct,{MILK},,,exact,charles,2026-12-06,\n", encoding="utf-8"
+    )
+    config = Config(
+        tmp_path / "state",
+        tmp_path / "state" / "db.sqlite",
+        DEFAULT_BASKET_CSV,
+        NETWORK,
+        sources={"avril": SourceConfig("avril", True, banner="Avril")},
+        matches_dir=matches_dir,
+    )
+    conn = db.open_database(config.database)
+    load_basket(conn, DEFAULT_BASKET_CSV)
+    conn.close()
+    return config
+
+
+@pytest.fixture
+def env(clock: FakeClock, web: FakeWeb) -> operations.Environment:
+    return operations.Environment(clock, random.Random(3), web.transport)
+
+
+def connect(config: Config) -> sqlite3.Connection:
+    return db.open_database(config.database)
+
+
+def test_collect_records_an_observation(config: Config, env: operations.Environment) -> None:
+    assert operations.collect(config, env) == 1
+    conn = connect(config)
+    obs = conn.execute("SELECT * FROM observations").fetchone()
+    assert obs["shelf_price_cents"] == 649
+    assert (obs["size_text"], obs["size_amount"], obs["size_unit"]) == ("4 l", "4000", "ml")
+    assert (obs["normalized_price_cents"], obs["normalization_unit"]) == (162, "L")
+    assert obs["in_stock"] == 1
+    product = conn.execute("SELECT * FROM products").fetchone()
+    assert (product["source_product_id"], product["name"]) == ("200111-1", "Lait 2 % 4 L")
+    source = conn.execute("SELECT key, banner FROM sources").fetchone()
+    assert tuple(source) == ("avril", "Avril")
+    run = conn.execute("SELECT status, observations_count FROM runs").fetchone()
+    assert tuple(run) == ("ok", 1)
+
+
+def test_304_copies_the_last_reading(
+    config: Config, env: operations.Environment, web: FakeWeb, clock: FakeClock
+) -> None:
+    web.routes[MILK] = page("jsonld", etag='"v1"')
+    operations.collect(config, env)
+    web.routes[MILK] = httpx.Response(304)
+    clock.advance(7 * 86400)
+    operations.collect(config, env)
+    assert web.requests[-1].headers["if-none-match"] == '"v1"'
+    conn = connect(config)
+    rows = conn.execute(
+        "SELECT not_modified, shelf_price_cents FROM observations ORDER BY observed_at"
+    ).fetchall()
+    assert [tuple(row) for row in rows] == [(0, 649), (1, 649)]
+    assert conn.execute("SELECT state FROM tasks ORDER BY id DESC").fetchone()[0] == (
+        "not_modified"
+    )
+
+
+def test_gone_two_weeks_in_a_row_records_an_incident(
+    config: Config, env: operations.Environment, web: FakeWeb, clock: FakeClock
+) -> None:
+    web.routes[MILK] = httpx.Response(404)
+    operations.collect(config, env)
+    conn = connect(config)
+    assert conn.execute("SELECT count(*) FROM incidents").fetchone()[0] == 0
+    clock.advance(7 * 86400)
+    operations.collect(config, env)
+    incident = conn.execute("SELECT kind, status, url FROM incidents").fetchone()
+    assert tuple(incident) == ("gone", 404, MILK)
+    assert conn.execute("SELECT count(*) FROM observations").fetchone()[0] == 0
+
+
+def test_unparsable_page_fails_the_task_and_counts(
+    config: Config, env: operations.Environment, web: FakeWeb
+) -> None:
+    web.routes[MILK] = page("category")
+    operations.collect(config, env)
+    conn = connect(config)
+    assert conn.execute("SELECT unparsable_in_row FROM source_state").fetchone()[0] == 1
+    task = conn.execute("SELECT state, reason FROM tasks").fetchone()
+    assert task["state"] == "pending"  # back once, as any failure (politeness 6.2)
+    assert "unparsable" in task["reason"]
+    assert conn.execute("SELECT count(*) FROM observations").fetchone()[0] == 0
+    assert conn.execute("SELECT status FROM runs").fetchone()[0] == "partial"
+
+
+def test_removed_match_leaves_the_list(
+    config: Config, env: operations.Environment, web: FakeWeb, clock: FakeClock
+) -> None:
+    (config.matches_dir / "avril.csv").write_text(HEADER, encoding="utf-8")
+    operations.collect(config, env)
+    assert web.urls() == []  # no match: no request, not even robots.txt
+    conn = connect(config)
+    assert conn.execute("SELECT count(*) FROM item_matches").fetchone()[0] == 0
+
+
+def test_broken_matches_file_stops_only_its_source(
+    config: Config, env: operations.Environment, caplog: pytest.LogCaptureFixture
+) -> None:
+    (config.matches_dir / "avril.csv").write_text(
+        HEADER + "milk_2pct,https://avril.ca/catalogsearch/result/?q=lait,,,exact,me,2026-12-06,\n",
+        encoding="utf-8",
+    )
+    operations.collect(config, env)
+    assert "not a product page" in caplog.text
+    assert connect(config).execute("SELECT status FROM runs").fetchone()[0] == "partial"
+
+
+def test_dry_run_reads_the_matches_and_changes_nothing(
+    config: Config,
+    env: operations.Environment,
+    web: FakeWeb,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    operations.collect(config, env, dry_run=True)
+    assert MILK in capsys.readouterr().out
+    assert web.requests == []
+    conn = connect(config)
+    for table in ("products", "item_matches", "tasks", "runs", "sources"):
+        assert conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0, table
+
+
+def test_week_later_reads_again(
+    config: Config, env: operations.Environment, web: FakeWeb, clock: FakeClock
+) -> None:
+    operations.collect(config, env)
+    clock.advance(timedelta(days=7).total_seconds())
+    operations.collect(config, env)
+    assert web.urls().count(MILK) == 2
