@@ -1,0 +1,136 @@
+import csv
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from collect_prices import db
+from collect_prices.basket import CSV_COLUMNS, BasketError, LoadResult, load_basket, read_basket
+
+REPO = Path(__file__).resolve().parent.parent
+BASKET_CSV = REPO / "data" / "reference" / "nnfb_2019_basket.csv"
+
+ROW = {
+    "item_id": "milk_2pct",
+    "source_id": "Milk, 2% M.F.",
+    "name_en": "Milk, 2% M.F.",
+    "name_fr": "Lait 2 % M.G.",
+    "category": "protein_foods",
+    "reference_quantity": "4",
+    "reference_unit": "L",
+    "normalization_unit": "L",
+    "size_basis": "statcan",
+    "statcan_product": "Milk, 4 litres",
+    "statcan_match": "approx",
+    "statcan_vector_quebec": "v1159447149",
+    "statcan_vector_canada": "v1353834285",
+    "notes": "",
+}
+
+
+def write_csv(path: Path, rows: list[dict[str, str]]) -> Path:
+    with path.open("w", newline="", encoding="utf-8") as file:
+        writer = csv.DictWriter(file, fieldnames=CSV_COLUMNS)
+        writer.writeheader()
+        writer.writerows(rows)
+    return path
+
+
+@pytest.fixture
+def conn() -> sqlite3.Connection:
+    return db.open_database(":memory:")
+
+
+def test_reference_basket_is_valid() -> None:
+    items = read_basket(BASKET_CSV)
+    assert len(items) == 61
+
+
+def test_load_reference_basket_twice(conn: sqlite3.Connection) -> None:
+    assert load_basket(conn, BASKET_CSV) == LoadResult(inserted=61)
+    assert load_basket(conn, BASKET_CSV) == LoadResult(unchanged=61)
+    row = conn.execute("SELECT * FROM basket_items WHERE item_id = 'eggs_fresh'").fetchone()
+    assert row["official_name"] == "Eggs, fresh"
+    assert row["name_fr"] == "Œufs gros calibre"
+    assert row["normalization_unit"] == "dozen"
+    assert row["active"] == 1
+    no_statcan = conn.execute(
+        "SELECT statcan_product, statcan_vector_quebec FROM basket_items"
+        " WHERE item_id = 'ground_turkey'"
+    ).fetchone()
+    assert tuple(no_statcan) == (None, None)
+
+
+def test_update_and_deactivate(conn: sqlite3.Connection, tmp_path: Path) -> None:
+    other = ROW | {"item_id": "eggs", "reference_quantity": "1", "reference_unit": "dozen",
+                   "normalization_unit": "dozen"}  # fmt: skip
+    load_basket(conn, write_csv(tmp_path / "a.csv", [ROW, other]))
+    created = conn.execute("SELECT created_at FROM basket_items WHERE item_id = 'eggs'").fetchone()
+
+    changed = ROW | {"notes": "Bags or jug."}
+    result = load_basket(conn, write_csv(tmp_path / "b.csv", [changed]))
+    assert result == LoadResult(updated=1, deactivated=1)
+    rows = {r["item_id"]: r for r in conn.execute("SELECT * FROM basket_items")}
+    assert rows["milk_2pct"]["notes"] == "Bags or jug."
+    assert rows["eggs"]["active"] == 0
+
+    # An item that comes back is active again, and keeps its creation time.
+    result = load_basket(conn, write_csv(tmp_path / "c.csv", [changed, other]))
+    assert result == LoadResult(updated=1, unchanged=1)
+    row = conn.execute("SELECT active, created_at FROM basket_items WHERE item_id = 'eggs'")
+    assert tuple(row.fetchone()) == (1, created[0])
+
+
+def test_failed_load_changes_nothing(conn: sqlite3.Connection, tmp_path: Path) -> None:
+    load_basket(conn, write_csv(tmp_path / "a.csv", [ROW]))
+    bad = ROW | {"item_id": "x", "normalization_unit": "lb"}
+    with pytest.raises(BasketError):
+        load_basket(conn, write_csv(tmp_path / "b.csv", [ROW | {"notes": "new"}, bad]))
+    assert conn.execute("SELECT notes FROM basket_items").fetchone()[0] == ""
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"item_id": "Milk 2%"}, "lower_snake_case"),
+        ({"name_fr": " "}, "name_fr is empty"),
+        ({"normalization_unit": "lb"}, "normalization_unit must be one of"),
+        ({"reference_quantity": "four"}, "positive number"),
+        ({"reference_quantity": "0"}, "positive number"),
+        ({"reference_unit": "kg"}, "reference size '4 kg'"),  # mass for a per-L item
+        ({"reference_unit": "gallon"}, "unknown unit"),
+        ({"size_basis": "guess"}, "size_basis"),
+        ({"statcan_match": "close"}, "statcan_match"),
+        ({"statcan_match": "none"}, "statcan_product must be empty"),
+        ({"statcan_product": ""}, "statcan_product must be empty"),
+        ({"statcan_vector_quebec": "1159447149"}, "statcan_vector_quebec must look like"),
+    ],
+)
+def test_invalid_rows(change: dict[str, str], message: str, tmp_path: Path) -> None:
+    with pytest.raises(BasketError, match=message):
+        read_basket(write_csv(tmp_path / "b.csv", [ROW | change]))
+
+
+def test_duplicate_item(tmp_path: Path) -> None:
+    with pytest.raises(BasketError, match="duplicate item_id"):
+        read_basket(write_csv(tmp_path / "b.csv", [ROW, ROW]))
+
+
+def test_wrong_header(tmp_path: Path) -> None:
+    path = tmp_path / "b.csv"
+    path.write_text("item_id,name\nmilk,Milk\n", encoding="utf-8")
+    with pytest.raises(BasketError, match="header must be"):
+        read_basket(path)
+
+
+def test_too_many_fields(tmp_path: Path) -> None:
+    path = write_csv(tmp_path / "b.csv", [ROW])
+    with path.open("a", encoding="utf-8") as file:
+        file.write("eggs" + ",x" * len(CSV_COLUMNS) + "\n")
+    with pytest.raises(BasketError, match=r"b\.csv:3: too many fields"):
+        read_basket(path)
+
+
+def test_empty_file(tmp_path: Path) -> None:
+    with pytest.raises(BasketError, match="no items"):
+        read_basket(write_csv(tmp_path / "b.csv", []))
