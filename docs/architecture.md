@@ -46,6 +46,18 @@ The code is a Python package, `collect_prices`, in a `src/` layout, with one com
 
 The database keeps every observation. Reports and exports compute from it, so a change in normalization rules does not need a new collection.
 
+## From observations to prices
+
+The exports (milestone 5) and the reports (milestone 6) compute their tables in one module, `dataset`. So both show the same numbers. The developer took these decisions in milestone 5. The orchestrator gave the main rule (the cheapest normalized price among the matches of the week).
+
+- Period. The basket cost uses one ISO week (Montreal time). The latest price of an item at a store uses the latest week in which the store has a reading for that item. A product seen weeks ago but not since does not count, because it can be gone from the shelf.
+- One price per store and item. A basket item can have several matched products at one store, for example two brands of milk. For each product, the latest reading of the period counts. The `exact` matches come first: an `approx` match (a close substitute) counts only if no exact match has a reading in the period. Among those readings, the lowest price per normalization unit wins. The tables show which product it was.
+- Shelf price. The price is the shelf price, a sale price included, because that is what a shopper pays that week. The tables show the sale flag and the regular price. A multi-buy offer is shown beside the price but never replaces it.
+- A reading without a size has no price per normalization unit. The latest prices show it, but it does not enter a basket cost.
+- Item cost. The cost of an item is its price per normalization unit times its reference quantity. For example, `milk_2pct` costs the price per L times 4.
+- Comparable basket. In a week, the comparable basket holds the items that have a cost at every store with readings that week. The comparable cost of each store sums those items only. The tables also show the cost of all the priced items of each store, with their number. So a store with fewer items never looks cheaper only because items are missing.
+- Benchmark. The StatCan price is converted to a price per normalization unit with the StatCan size of the product, then to an item cost in the same way.
+
 ## Reference data
 
 The reference CSV files (the basket, the StatCan product list, and later the accepted matches) live in `src/collect_prices/data/` and ship in the package. The code reads them with `importlib.resources`, so the deployed service needs no copy step. A configuration key (for example `paths.basket_csv`) can point to another file. The developer chose this after the review of milestone 1 (finding S5).
