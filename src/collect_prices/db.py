@@ -110,6 +110,22 @@ def rolled_back(conn: sqlite3.Connection) -> Generator[sqlite3.Connection]:
             conn.execute("ROLLBACK")
 
 
+@contextmanager
+def snapshot(conn: sqlite3.Connection) -> Generator[sqlite3.Connection]:
+    """Read a consistent state with several queries, without taking the write lock.
+
+    A collect that writes at the same time does not change what the block reads.
+    """
+    if conn.in_transaction:
+        raise RuntimeError("snapshot() inside an open transaction")
+    conn.execute("BEGIN DEFERRED")
+    try:
+        yield conn
+    finally:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+
+
 def load_migrations() -> list[Migration]:
     """Read the migration files of the package, sorted, and check their numbering."""
     migrations = []

@@ -7,7 +7,7 @@ mandatory for any code that touches the network.
 ## Commands
 
 ```sh
-uv sync                              # create .venv from uv.lock
+uv sync                              # create .venv from uv.lock (dev group included)
 git config core.hooksPath .githooks  # once per clone: enable the pre-commit hook
 uv run ruff check                    # lint
 uv run ruff format                   # format (the hook runs --check)
@@ -25,6 +25,9 @@ does not block a commit. Every commit must pass them.
 - `src/collect_prices/sources/`: one adapter per kind of store, in the `ADAPTERS`
   registry (`docs/adding-a-source.md`). `manual.py` (top level) reads the CSV of
   `import-manual`; `matches.py` loads `src/collect_prices/data/matches/<source>.csv`.
+- `src/collect_prices/dataset.py`: the tables of the exports and reports (one place for
+  the price rules of `docs/architecture.md`, "From observations to prices").
+  `export.py` writes them; `http/google_sheets.py` is the only Google code.
 - `src/collect_prices/migrations/NNNN_name.sql`: schema migrations, applied in order.
 - `tests/`: pytest. Tests never use the network; adapters use recorded responses in
   `tests/fixtures/`.
@@ -37,7 +40,8 @@ does not block a commit. Every commit must pass them.
 ## Conventions
 
 - Python 3.13 (Debian 13). Standard library first; add a runtime dependency only with
-  a reason in the commit message.
+  a reason in the commit message. openpyxl (extra `xlsx`) and google-auth with requests
+  (extra `gsheet`) are optional: import them inside the function that needs them.
 - Money is `Decimal` in code and integer cents in the database (`money.to_cents`,
   half up). Never `float` for money or quantities.
 - Sizes go through `units.parse_size`. It refuses what it does not understand; never

@@ -97,3 +97,13 @@ enabled = true
 adapter = "manual"
 banner = "Adonis"
 store_name = "Adonis Verdun"
+
+# export gsheet: the Google Sheet whose tabs latest_prices, observations,
+# basket_weekly and benchmark are replaced at each export (other tabs are kept).
+# Share the sheet with the e-mail of the service account, as an editor.
+# Install the extra: uv sync --extra gsheet.
+[gsheet]
+# spreadsheet_id = "1AbCdEf..."      # the part of the sheet URL after /d/
+# The service account JSON key. Default: google-service-account.json in the systemd
+# credentials directory (LoadCredential=google-service-account.json:/etc/...).
+# credentials_file = "/etc/collect-prices/google-service-account.json"

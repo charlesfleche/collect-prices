@@ -28,7 +28,7 @@ The code is a Python package, `collect_prices`, in a `src/` layout, with one com
 | `sources` | One module per source, with a common interface and a registry. A new source is one new module plus one configuration entry. |
 | `matching` | Links each basket item to one or more products of each source. `match suggest` proposes candidates from the sitemap that robots.txt lists (one request, at most once per 30 days), never from site search. A person accepts them in `src/collect_prices/data/matches/<source>.csv`, which is under version control and ships in the package. `collect` loads the file at each run. Without a file, the matches of the source stay as they are. A manual source gets its matches from `import-manual`, and `collect` ignores a matches file for it. A match that leaves the file is not deleted: it gets a `removed_at` time, so its past readings keep their basket item. |
 | `benchmark` | Imports the Statistics Canada Quebec series for the basket items. |
-| `export` | CSV files, an Excel workbook (openpyxl), and an update of a Google Sheet (Google service account, optional dependency). |
+| `export` | CSV files, an Excel workbook (openpyxl), and an update of a Google Sheet (Google service account). Each export holds the four tables of `dataset`: latest prices, observation history, weekly basket cost and benchmark. openpyxl and the Google libraries are optional dependencies (extras `xlsx` and `gsheet`), so the base install stays light. The Google client is in the `http` package, the only package that uses the network. |
 | `report` | Standalone HTML pages with inline SVG and no JavaScript library: basket cost per store, price per normalized unit per item, evolution over time, comparison with the StatCan benchmark. |
 
 ## Data model

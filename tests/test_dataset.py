@@ -15,7 +15,7 @@ NOW = datetime(2026, 12, 13, 20, tzinfo=UTC)
 HEADER = "source;date;item_id;product;price;size;regular_price;sale;multibuy;note\n"
 STATCAN_CSV = Path(__file__).parent / "fixtures" / "statcan" / "18100245.csv"
 
-# Week 49: Adonis has two milks and tofu, Maxi has one milk.
+# Week 49: Adonis has two milks and tofu, Fruiterie has one milk.
 # Week 50: Adonis has only the 4 L milk.
 VISITS = (
     HEADER
@@ -24,7 +24,7 @@ adonis;2026-12-05;milk_2pct;Lait 2 % Natrel 4 L;6,49 $;4 L;;;;
 adonis;2026-12-05;milk_2pct;Lait 2 % Québon 2 L;3,00 $;2 L;3,50 $;oui;2/5,00 $;
 adonis;2026-12-05;tofu;Tofu ferme;3,49 $;454 g;;;;
 adonis;2026-12-05;eggs_fresh;Œufs vrac;0,50 $;;;;;
-maxi;2026-12-04;milk_2pct;Lait 2 % sans nom;5,99 $;4 L;;;;
+fruiterie;2026-12-04;milk_2pct;Lait 2 % sans nom;5,99 $;4 L;;;;
 adonis;2026-12-12;milk_2pct;Lait 2 % Natrel 4 L;6,79 $;4 L;;;;
 """
 )
@@ -38,7 +38,7 @@ def conn(tmp_path: Path):
         DEFAULT_BASKET_CSV,
         sources={
             "adonis": SourceConfig("adonis", True, adapter="manual", banner="Adonis"),
-            "maxi": SourceConfig("maxi", True, adapter="manual", banner="Maxi"),
+            "fruiterie": SourceConfig("fruiterie", True, adapter="manual", banner="Fruiterie"),
         },
     )
     conn = db.open_database(config.database)
@@ -67,7 +67,7 @@ def test_latest_prices_use_the_latest_week(conn) -> None:
     assert (tofu["normalized_price"], tofu["normalization_unit"]) == (Decimal("7.69"), "kg")
     eggs = rows[("adonis", "eggs_fresh")]  # no size: shown, without a unit price
     assert (eggs["shelf_price"], eggs["normalized_price"]) == (Decimal("0.50"), None)
-    assert rows[("maxi", "milk_2pct")]["shelf_price"] == Decimal("5.99")
+    assert rows[("fruiterie", "milk_2pct")]["shelf_price"] == Decimal("5.99")
     assert len(rows) == 4
 
 
@@ -87,7 +87,7 @@ def test_the_cheapest_per_unit_wins_and_sales_count(conn) -> None:
 
 def test_an_approx_match_only_without_an_exact_one(conn) -> None:
     readings = dataset.readings(conn)
-    milk = [r for r in readings if r.source == "maxi"]
+    milk = [r for r in readings if r.source == "fruiterie"]
     cheap = replace(milk[0], product_id=999, confidence="approx",
                                         normalized_price=Decimal("0.10"))  # fmt: skip
     assert dataset.choose([*milk, cheap]) == milk[0]
@@ -98,7 +98,11 @@ def test_history_has_every_reading(conn) -> None:
     table = dataset.history(dataset.readings(conn))
     assert len(table.rows) == 6
     first = as_dicts(table)[0]
-    assert (first["source"], first["week"], first["date"]) == ("maxi", "2026-W49", "2026-12-04")
+    assert (first["source"], first["week"], first["date"]) == (
+        "fruiterie",
+        "2026-W49",
+        "2026-12-04",
+    )
 
 
 def test_weekly_basket_compares_the_common_items(conn) -> None:
@@ -109,8 +113,8 @@ def test_weekly_basket_compares_the_common_items(conn) -> None:
     assert (adonis["items_priced"], adonis["cost_of_priced_items"]) == (2, Decimal("8.69"))
     assert (adonis["stores_compared"], adonis["comparable_items"]) == (2, 1)
     assert adonis["comparable_cost"] == Decimal("6.00")
-    maxi = rows[("2026-W49", "maxi")]
-    assert (maxi["comparable_items"], maxi["comparable_cost"]) == (1, Decimal("5.99"))
+    fruiterie = rows[("2026-W49", "fruiterie")]
+    assert (fruiterie["comparable_items"], fruiterie["comparable_cost"]) == (1, Decimal("5.99"))
     alone = rows[("2026-W50", "adonis")]
     assert (alone["stores_compared"], alone["comparable_cost"]) == (1, Decimal("6.79"))
     assert alone["items_in_basket"] == 61

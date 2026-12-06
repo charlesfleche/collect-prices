@@ -318,12 +318,11 @@ def benchmark(conn: sqlite3.Connection) -> Table:
 
 
 def all_tables(conn: sqlite3.Connection) -> list[Table]:
-    """The four tables of the exports, in their order."""
-    found = readings(conn)
-    basket_size = conn.execute("SELECT count(*) FROM basket_items WHERE active = 1").fetchone()[0]
-    return [
-        latest_prices(found),
-        history(found),
-        weekly_basket(found, basket_size),
-        benchmark(conn),
-    ]
+    """The four tables of the exports, in their order, from one consistent state."""
+    with db.snapshot(conn):
+        found = readings(conn)
+        basket_size = conn.execute("SELECT count(*) FROM basket_items WHERE active = 1").fetchone()[
+            0
+        ]
+        bench = benchmark(conn)
+    return [latest_prices(found), history(found), weekly_basket(found, basket_size), bench]

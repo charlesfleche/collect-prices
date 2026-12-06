@@ -13,7 +13,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import NoReturn
 
-from collect_prices import db, manual, operations, statcan, suggest
+from collect_prices import dataset, db, export, manual, operations, statcan, suggest
 from collect_prices.basket import load_basket
 from collect_prices.config import Config, load_config, require_file
 from collect_prices.errors import CollectPricesError, UsageError
@@ -28,10 +28,7 @@ EXIT_NOT_IMPLEMENTED = 3
 log = logging.getLogger("collect_prices")
 
 # Commands of later milestones: name, help, milestone of docs/architecture.md.
-_PLANNED = (
-    ("export", "export the data to CSV, Excel or a Google Sheet", 5),
-    ("report", "write the HTML reports", 6),
-)
+_PLANNED = (("report", "write the HTML reports", 6),)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -128,6 +125,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="fetch the sitemap again before 30 days (after a configuration fix); asks for yes",
     )
     suggest_parser.set_defaults(handler=_match_suggest)
+
+    _add_export(commands)
 
     source = commands.add_parser("source", help="manage the sources")
     source_commands = source.add_subparsers(dest="source_command", required=True)
@@ -282,6 +281,53 @@ def _import_statcan(args: argparse.Namespace) -> int:
     )
     if done == 0:
         log.info("statcan: nothing to do (the table was already checked this week)")
+    return EXIT_OK
+
+
+def _add_export(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    exports = commands.add_parser(
+        "export",
+        help="export latest prices, history, weekly basket cost and the StatCan benchmark",
+    )
+    export_commands = exports.add_subparsers(dest="export_command", required=True)
+    to_csv = export_commands.add_parser("csv", help="one CSV file per table in DIR")
+    to_csv.add_argument("directory", type=Path, metavar="DIR")
+    to_csv.set_defaults(handler=_export)
+    to_xlsx = export_commands.add_parser(
+        "xlsx", help="an Excel workbook, one sheet per table (extra xlsx)"
+    )
+    to_xlsx.add_argument("file", type=Path, metavar="FILE")
+    to_xlsx.set_defaults(handler=_export)
+    to_gsheet = export_commands.add_parser(
+        "gsheet",
+        help="replace the tabs of the Google Sheet of [gsheet] (extra gsheet)",
+    )
+    to_gsheet.set_defaults(handler=_export)
+
+
+def _export(args: argparse.Namespace) -> int:
+    config = _config(args)
+    api = export.google_api(config) if args.export_command == "gsheet" else None
+    conn = db.open_database(config.database)
+    try:
+        tables = dataset.all_tables(conn)
+    finally:
+        conn.close()
+    if args.export_command == "csv":
+        for path in export.export_csv(tables, args.directory):
+            print(path)
+    elif args.export_command == "xlsx":
+        export.export_xlsx(tables, args.file)
+        print(args.file)
+    else:
+        assert api is not None
+        export.export_gsheet(tables, api)
+        print(f"https://docs.google.com/spreadsheets/d/{config.gsheet.spreadsheet_id}")
+    log.info(
+        "export %s: %s",
+        args.export_command,
+        ", ".join(f"{t.name}={len(t.rows)}" for t in tables),
+    )
     return EXIT_OK
 
 

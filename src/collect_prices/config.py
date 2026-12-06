@@ -128,6 +128,19 @@ class NetworkConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class GsheetConfig:
+    """``[gsheet]``: the Google Sheet that ``export gsheet`` updates.
+
+    ``credentials_file`` is the JSON key of a service account. Without it, the file
+    ``google-service-account.json`` of the systemd credentials directory
+    (``$CREDENTIALS_DIRECTORY``, from ``LoadCredential=``) is used.
+    """
+
+    spreadsheet_id: str | None = None
+    credentials_file: Path | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class Config:
     state_dir: Path
     database: Path
@@ -142,6 +155,7 @@ class Config:
     # The file the configuration came from; None for the built-in defaults.
     file: Path | None = None
     matches_dir: Path = DEFAULT_MATCHES_DIR
+    gsheet: GsheetConfig = field(default_factory=GsheetConfig)
 
     @property
     def raw_dir(self) -> Path:
@@ -209,7 +223,7 @@ def parse_config(
     configuration file, except ``database``, which is relative to the state directory.
     """
     environ = os.environ if environ is None else environ
-    _check_keys(data, {"paths", "network", "schedule", "metrics", "sources"}, "")
+    _check_keys(data, {"paths", "network", "schedule", "metrics", "sources", "gsheet"}, "")
     paths = _table(data, "paths")
     _check_keys(paths, {"state_dir", "database", "basket_csv", "matches_dir"}, "paths.")
 
@@ -241,7 +255,18 @@ def parse_config(
         timer_starts=_parse_schedule(_table(data, "schedule")),
         metrics_textfile=base_dir / textfile if textfile else None,
         sources=_parse_sources(_table(data, "sources")),
+        gsheet=_parse_gsheet(_table(data, "gsheet"), base_dir),
     )
+
+
+def _parse_gsheet(table: Mapping[str, Any], base_dir: Path) -> GsheetConfig:
+    _check_keys(table, {"spreadsheet_id", "credentials_file"}, "gsheet.")
+    sheet = _string(table, "spreadsheet_id", "gsheet.", default="")
+    if sheet and not re.fullmatch(r"[A-Za-z0-9_-]{20,100}", sheet):
+        raise ConfigError("gsheet.spreadsheet_id is not a Google Sheet id (the part of its URL"
+                          " after /d/)")  # fmt: skip
+    credentials = _string(table, "credentials_file", "gsheet.", default="")
+    return GsheetConfig(sheet or None, base_dir / credentials if credentials else None)
 
 
 def _parse_network(table: Mapping[str, Any]) -> NetworkConfig:
