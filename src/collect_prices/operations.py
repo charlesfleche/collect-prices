@@ -119,6 +119,9 @@ def _print_plan(
         f" {the_plan.runs_left} runs left, budget {the_plan.budget_left},"
         f" quota {the_plan.quota}"
     )
+    for host in sorted(job.spec.hosts):
+        earliest = db.format_timestamp(client.earliest_request(host))
+        print(f"  earliest request to {host}: {earliest} (plus jitter)")
     for task in the_plan.tasks:
         print(f"  {task.url}")
 

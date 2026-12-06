@@ -197,6 +197,7 @@ def test_collect_dry_run_prints_plan(
     out = capsys.readouterr().out
     assert "avril: week 2026-W50, 1 pending" in out
     assert "https://avril.ca/fr/a.html" in out
+    assert "earliest request to avril.ca: 2026-12-07T15:00:00Z" in out
     assert web.requests == []
     assert query(config, "SELECT count(*) FROM tasks")[0][0] == 0
 

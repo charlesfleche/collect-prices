@@ -355,6 +355,22 @@ class PoliteClient:
             )
             log.info("breaker source=%s state=closed reason=new-week", source.key)
 
+    def earliest_request(self, host: str) -> datetime:
+        """The earliest time of the next request to ``host``, without jitter."""
+        now = self._clock.now()
+        moment = now
+        last_end = self._last_request_end(host)
+        if last_end is not None:
+            delay = max(self._net.min_delay_seconds, self._crawl_delay(host) or 0.0)
+            moment = max(moment, last_end + timedelta(seconds=delay))
+        row = self._conn.execute(
+            "SELECT not_before FROM host_state WHERE host = ?", (host,)
+        ).fetchone()
+        not_before = None if row is None else _parse_time(row[0])
+        if not_before is not None:
+            moment = max(moment, not_before)
+        return moment
+
     def budget_left(self, host: str) -> int:
         """Requests left for ``host`` in this run, today and this week (the smallest)."""
         now = self._clock.now()

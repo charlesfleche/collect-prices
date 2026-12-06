@@ -674,3 +674,10 @@ def test_min_gap_between_hosts(env: Env) -> None:
         client.get(other, "https://other.test/")
     gaps = [(b - a).total_seconds() for a, b in zip(env.web.times, env.web.times[1:], strict=False)]
     assert gaps[1] >= 10  # avril page, then other.test robots.txt
+
+
+def test_earliest_request(env: Env) -> None:
+    with env.client() as client:
+        assert client.earliest_request("avril.ca") == env.clock.now()
+        client.get(AVRIL, PAGE)
+        assert client.earliest_request("avril.ca") == env.clock.now() + timedelta(seconds=45)
