@@ -80,11 +80,14 @@ def test_unparsable_pages(fixture: str, reason: str) -> None:
     ("value", "expected"),
     [("12.990000", "12.99"), ("11.995", "12.00"), ("11.994", "11.99"), ("7", "7.00")],
 )
-def test_a_machine_decimal_is_rounded_to_cents(value: str, expected: str) -> None:
-    """Review m3 Q3: structured data may carry "12.990000"."""
+def test_a_machine_decimal_is_rounded_to_cents(
+    value: str, expected: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Review m3 Q3: structured data may carry "12.990000"; a third decimal warns."""
     body = (FIXTURES / "microdata.html").read_bytes().replace(b"11.99 ", value.encode())
     _info, reading = AvrilAdapter().parse(URL, body)
     assert reading.shelf_price == Decimal(expected)
+    assert ("rounded to" in caplog.text) == (value in {"11.995", "11.994"})
 
 
 @pytest.mark.parametrize("value", ["0", "0.00", "0,00 $", "-1", "1e3", "NaN"])

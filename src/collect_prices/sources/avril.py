@@ -66,6 +66,8 @@ def _price(value: Any, what: str) -> Decimal:
     text = value.strip()
     if _MACHINE_DECIMAL.match(text):
         price = Decimal(text).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if price != Decimal(text):  # "11.995": a strange shelf price (review m3 Q3)
+            log.warning("avril: %s %r rounded to %s, check the page", what, text, price)
     else:
         try:
             price = parse_price(text)
