@@ -63,6 +63,9 @@ def _round(value: Decimal) -> Decimal:
         ("1,500 ml", "1500", VOLUME),
         ("1,234.5 g", "1234.5", MASS),
         ("1.234,5 g", "1234.5", MASS),
+        ("0,500 g", "0.500", MASS),  # half a gram, not 500 g (review S7)
+        ("0.500 g", "0.500", MASS),
+        ("1.500 kg", "1500", MASS),  # three decimals of a kg are fine
         # Counts
         ("dozen", "12", COUNT),
         ("1 dozen", "12", COUNT),
@@ -154,6 +157,12 @@ def test_parse_size_multipack(text: str, amount: str, dimension: Dimension, piec
         "1\u202f500 g",
         "6 355 ml",
         "1 500 500 g",
+        # Review S7: thousands groups never start with 0; "1.000 g" is ambiguous
+        "1.000 g",
+        "1.500 ml",
+        "0,500,000 g",
+        "0,234.5 g",
+        "12,34.5 g",
     ],
 )
 def test_parse_size_refuses(text: str) -> None:

@@ -168,19 +168,25 @@ def parse_size(text: str) -> Quantity:
 def _parse_number(number: str, unit: tuple[Dimension, Decimal], text: str) -> Decimal:
     """Read a number with a comma or a dot as decimal separator.
 
-    With both separators, the last one is the decimal separator ("1,234.5", "1.234,5").
-    A single comma is a decimal separator ("1,36 kg"), except in "1,000 g" and
-    "1,500 ml": nobody writes three decimals of a gram, so it is an English thousand.
+    With both separators, the last one is the decimal separator ("1,234.5", "1.234,5"),
+    and the other must form strict thousands groups. A single comma is a decimal
+    separator ("1,36 kg"), except in "1,000 g" and "1,500 ml": nobody writes three
+    decimals of a gram, so it is an English thousand. A thousands group never starts
+    with 0 ("0,500 g" is half a gram). By the same argument "1.000 g" could be a
+    European thousand or one gram: it is refused.
     """
+    dimension, factor = unit
+    is_small_unit = dimension is not Dimension.COUNT and factor == 1  # g or ml
     has_comma, has_dot = "," in number, "." in number
     if has_comma and has_dot:
         decimal_sep = "," if number.rfind(",") > number.rfind(".") else "."
         thousands_sep = "." if decimal_sep == "," else ","
-        number = number.replace(thousands_sep, "").replace(decimal_sep, ".")
+        whole, _, decimals = number.rpartition(decimal_sep)
+        if not re.fullmatch(rf"[1-9]\d{{0,2}}(?:\{thousands_sep}\d{{3}})+", whole):
+            raise UnitParseError(f"ambiguous number {number!r} in {text!r}")
+        number = whole.replace(thousands_sep, "") + "." + decimals
     elif has_comma:
-        is_grouped = re.fullmatch(r"\d{1,3}(?:,\d{3})+", number) is not None
-        dimension, factor = unit
-        is_small_unit = dimension is not Dimension.COUNT and factor == 1  # g or ml
+        is_grouped = re.fullmatch(r"[1-9]\d{0,2}(?:,\d{3})+", number) is not None
         if is_grouped and is_small_unit:
             number = number.replace(",", "")
         elif number.count(",") == 1:
@@ -189,6 +195,8 @@ def _parse_number(number: str, unit: tuple[Dimension, Decimal], text: str) -> De
             raise UnitParseError(f"ambiguous number {number!r} in {text!r}")
     elif number.count(".") > 1:
         raise UnitParseError(f"ambiguous number {number!r} in {text!r}")
+    elif is_small_unit and re.fullmatch(r"[1-9]\d{0,2}\.\d{3}", number):
+        raise UnitParseError(f"ambiguous number {number!r} in {text!r}: thousands or decimals?")
     try:
         return Decimal(number)
     except InvalidOperation as error:
