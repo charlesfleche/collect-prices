@@ -26,7 +26,7 @@ def test_example_config_loads() -> None:
     assert config.network.min_delay_seconds == 45
     assert config.timer_starts == ("01:23", "06:47", "11:11", "14:37")
     assert config.metrics_textfile is None
-    assert config.sources["manual"].enabled
+    assert config.sources["adonis_verdun"].adapter == "manual"
     assert not config.sources["avril"].enabled
 
 
@@ -80,6 +80,12 @@ def test_find_config_file_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
         ({"sources": {"avril": {}}}, "sources.avril.enabled must be true or false"),
         ({"sources": {"avril": {"enabled": "yes"}}}, "sources.avril.enabled must be true"),
         ({"sources": {"metro": {"enabled": True}}}, "sources.metro cannot be enabled"),
+        (
+            {"sources": {"metro_verdun": {"enabled": True, "adapter": "metro"}}},
+            "sources.metro_verdun cannot be enabled",
+        ),
+        ({"sources": {"Avril": {"enabled": True}}}, "lower_snake_case"),
+        ({"sources": {"avril": {"enabled": True, "banner": 3}}}, "sources.avril.banner must be"),
         ({"network": {"min_delay_seconds": 9}}, "outside the hard limit: at least 10"),
         ({"network": {"requests_per_run": 61}}, "between 1 and 60"),
         ({"network": {"requests_per_day": 201}}, "between 1 and 200"),
@@ -145,3 +151,23 @@ def test_invalid_toml(tmp_path: Path) -> None:
     path.write_text("[paths\n")
     with pytest.raises(ConfigError, match="invalid TOML"):
         load_config(path, environ={})
+
+
+def test_source_description(tmp_path: Path) -> None:
+    data = {
+        "sources": {
+            "adonis_verdun": {
+                "enabled": True,
+                "adapter": "manual",
+                "banner": "Adonis",
+                "address": "4601 boul. des Sources",
+            },
+            "avril": {"enabled": True},
+        }
+    }
+    sources = parse_config(data, base_dir=tmp_path, environ={}).sources
+    adonis = sources["adonis_verdun"]
+    assert (adonis.adapter, adonis.banner, adonis.store_name) == ("manual", "Adonis", "Adonis")
+    assert adonis.address == "4601 boul. des Sources"
+    assert adonis.options == {}
+    assert (sources["avril"].adapter, sources["avril"].banner) == ("avril", "avril")

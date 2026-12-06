@@ -58,11 +58,23 @@ contact_email = "prices@example.org"
 # node_exporter textfile collector file, written at the end of each run. Empty: off.
 # textfile_path = "/var/lib/prometheus/node-exporter/collect_prices.prom"
 
-# One table per source. "enabled" is required; the other keys belong to the adapter
-# of the source (milestone 3) and are checked by it. maxi, provigo, pcexpress, metro,
-# superc, iga, walmart and flipp cannot be enabled (docs/politeness.md, 13.4).
-[sources.manual]
-enabled = true
-
+# One table per store. The key is lower_snake_case and never changes (the database
+# and data/matches/<key>.csv use it).
+#   enabled     required, true or false
+#   adapter     the code that reads the store; default: the key. "manual" for a store
+#               whose prices a person enters (collect-prices import-manual).
+#   banner, store_name, address   describe the store in reports
+# Other keys belong to the adapter. maxi, provigo, pcexpress, metro, superc, iga,
+# walmart and flipp cannot be enabled, as a key or as an adapter
+# (docs/politeness.md, 13.4).
 [sources.avril]
 enabled = false
+banner = "Avril"
+store_name = "Avril Griffintown"
+address = "1100 rue Ottawa, Montréal"
+
+[sources.adonis_verdun]
+enabled = true
+adapter = "manual"
+banner = "Adonis"
+store_name = "Adonis Verdun"

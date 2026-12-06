@@ -65,11 +65,24 @@ class ConfigError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class SourceConfig:
-    """One entry of ``[sources.<key>]``. The adapter of the source checks ``options``."""
+    """One entry of ``[sources.<key>]``: one store.
+
+    ``adapter`` names the code that reads the store (default: the key). ``banner``,
+    ``store_name`` and ``address`` describe the store. The adapter checks ``options``.
+    """
 
     key: str
     enabled: bool
     options: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
+    adapter: str = ""
+    banner: str = ""
+    store_name: str = ""
+    address: str | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "adapter", self.adapter or self.key)
+        object.__setattr__(self, "banner", self.banner or self.key)
+        object.__setattr__(self, "store_name", self.store_name or self.banner)
 
 
 def _limit(default: float, low: float, high: float | None = None) -> Any:
@@ -236,12 +249,21 @@ def _parse_sources(table: Mapping[str, Any]) -> Mapping[str, SourceConfig]:
         enabled = options.pop("enabled", None)
         if not isinstance(enabled, bool):
             raise ConfigError(f"sources.{key}.enabled must be true or false")
-        if enabled and key in DISABLED_SOURCES:
-            raise ConfigError(
-                f"sources.{key} cannot be enabled: {DISABLED_SOURCES[key]}"
-                " (docs/politeness.md section 13.4)"
-            )
-        sources[key] = SourceConfig(key, enabled, MappingProxyType(options))
+        if not re.fullmatch(r"[a-z0-9]+(?:_[a-z0-9]+)*", key):
+            raise ConfigError(f"sources.{key}: a source key must be lower_snake_case")
+        described = {}
+        for name in ("adapter", "banner", "store_name", "address"):
+            if name in options:
+                described[name] = _string(options, name, f"sources.{key}.")
+                del options[name]
+        adapter = described.get("adapter", key)
+        for name in {key, adapter} & set(DISABLED_SOURCES):
+            if enabled:
+                raise ConfigError(
+                    f"sources.{key} cannot be enabled: {DISABLED_SOURCES[name]}"
+                    " (docs/politeness.md section 13.4)"
+                )
+        sources[key] = SourceConfig(key, enabled, MappingProxyType(options), **described)
     return MappingProxyType(sources)
 
 
