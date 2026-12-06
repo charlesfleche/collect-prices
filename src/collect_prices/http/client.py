@@ -429,6 +429,10 @@ class PoliteClient:
                 raw_path=path,
             )
 
+    def forget_validators(self, url: str) -> None:
+        """Drop the ETag and Last-Modified of a URL, so the next request is unconditional."""
+        self._conn.execute("DELETE FROM url_validators WHERE url = ?", (url,))
+
     def report_parsed(self, source: SourceSpec) -> None:
         self._conn.execute(
             "UPDATE source_state SET unparsable_in_row = 0 WHERE source = ?", (source.key,)
