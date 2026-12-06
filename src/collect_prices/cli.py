@@ -52,6 +52,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     basket = commands.add_parser("load-basket", help="load the reference basket CSV")
     basket.add_argument("csv", nargs="?", type=Path, help="basket CSV (default: from config)")
+    basket.add_argument(
+        "--force",
+        action="store_true",
+        help="load even if the file deactivates more than a quarter of the items",
+    )
     basket.set_defaults(handler=_load_basket)
 
     collect = commands.add_parser(
@@ -139,7 +144,7 @@ def _load_basket(args: argparse.Namespace) -> int:
     path: Path = args.csv or config.basket_csv
     conn = db.open_database(config.database)
     try:
-        result = load_basket(conn, path)
+        result = load_basket(conn, path, force=args.force)
     finally:
         conn.close()
     log.info(

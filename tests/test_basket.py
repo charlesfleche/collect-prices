@@ -68,7 +68,7 @@ def test_update_and_deactivate(conn: sqlite3.Connection, tmp_path: Path) -> None
     created = conn.execute("SELECT created_at FROM basket_items WHERE item_id = 'eggs'").fetchone()
 
     changed = ROW | {"notes": "Bags or jug."}
-    result = load_basket(conn, write_csv(tmp_path / "b.csv", [changed]))
+    result = load_basket(conn, write_csv(tmp_path / "b.csv", [changed]), force=True)
     assert result == LoadResult(updated=1, deactivated=1)
     rows = {r["item_id"]: r for r in conn.execute("SELECT * FROM basket_items")}
     assert rows["milk_2pct"]["notes"] == "Bags or jug."
@@ -134,3 +134,22 @@ def test_too_many_fields(tmp_path: Path) -> None:
 def test_empty_file(tmp_path: Path) -> None:
     with pytest.raises(BasketError, match="no items"):
         read_basket(write_csv(tmp_path / "b.csv", []))
+
+
+def test_wrong_file_is_refused(conn: sqlite3.Connection, tmp_path: Path) -> None:
+    load_basket(conn, BASKET_CSV)
+    with pytest.raises(BasketError, match="would deactivate 60 of 61"):
+        load_basket(conn, write_csv(tmp_path / "small.csv", [ROW]))
+    assert conn.execute("SELECT count(*) FROM basket_items WHERE active = 1").fetchone()[0] == 61
+    result = load_basket(conn, write_csv(tmp_path / "small.csv", [ROW]), force=True)
+    assert result.deactivated == 60
+
+
+def test_deactivation_is_logged(
+    conn: sqlite3.Connection, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    rows = [ROW | {"item_id": f"item_{n}"} for n in range(8)]
+    load_basket(conn, write_csv(tmp_path / "a.csv", rows))
+    result = load_basket(conn, write_csv(tmp_path / "b.csv", rows[:6]))
+    assert result.deactivated == 2
+    assert "deactivating 2 item(s) missing from the file: item_6, item_7" in caplog.text

@@ -6,6 +6,7 @@ and observations refer to it.
 """
 
 import csv
+import logging
 import re
 import sqlite3
 from dataclasses import dataclass
@@ -42,6 +43,9 @@ DB_COLUMNS = CSV_COLUMNS[1:]
 _OPTIONAL = frozenset({"statcan_product", "statcan_vector_quebec", "statcan_vector_canada"})
 _ITEM_ID = re.compile(r"^[a-z0-9]+(?:_[a-z0-9]+)*$")
 _VECTOR = re.compile(r"^v\d+$")
+
+
+log = logging.getLogger(__name__)
 
 
 class BasketError(ValueError):
@@ -122,8 +126,12 @@ def _check_row(row: dict[str, str], where: str) -> BasketItem:
     return BasketItem(item_id=values["item_id"], values=ordered)
 
 
-def load_basket(conn: sqlite3.Connection, path: Path) -> LoadResult:
-    """Upsert the items of the CSV in one transaction and deactivate the missing ones."""
+def load_basket(conn: sqlite3.Connection, path: Path, *, force: bool = False) -> LoadResult:
+    """Upsert the items of the CSV in one transaction and deactivate the missing ones.
+
+    A file that would deactivate more than a quarter of the active items is probably
+    the wrong file: it is refused unless ``force`` is set.
+    """
     items = read_basket(path)
     columns = DB_COLUMNS
     now = db.utc_now()
@@ -135,6 +143,7 @@ def load_basket(conn: sqlite3.Connection, path: Path) -> LoadResult:
                 f"SELECT item_id, active, {', '.join(columns)} FROM basket_items"  # noqa: S608
             )
         }
+        active_count = sum(active for _, active in existing.values())
         for item in items:
             previous = existing.pop(item.item_id, None)
             if previous is None:
@@ -154,7 +163,19 @@ def load_basket(conn: sqlite3.Connection, path: Path) -> LoadResult:
                     (*item.values, now, item.item_id),
                 )
                 updated += 1
-        to_deactivate = [item_id for item_id, (_, active) in existing.items() if active]
+        to_deactivate = sorted(item_id for item_id, (_, active) in existing.items() if active)
+        if to_deactivate and len(to_deactivate) * 4 > active_count and not force:
+            raise BasketError(
+                f"{path} would deactivate {len(to_deactivate)} of {active_count} active"
+                " items; is it the right file? Use --force to load it anyway"
+            )
+        if to_deactivate:
+            log.warning(
+                "%s: deactivating %d item(s) missing from the file: %s",
+                path,
+                len(to_deactivate),
+                ", ".join(to_deactivate),
+            )
         conn.executemany(
             "UPDATE basket_items SET active = 0, updated_at = ? WHERE item_id = ?",
             [(now, item_id) for item_id in to_deactivate],
