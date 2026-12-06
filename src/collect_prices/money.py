@@ -5,6 +5,7 @@ number of cents, which is exact, sorts and sums correctly in SQL.
 """
 
 import re
+from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from collect_prices.textnorm import normalize_text
@@ -61,6 +62,32 @@ def parse_price(text: str) -> Decimal:
     offers such as ``"2/5,00 $"`` are not prices: see ``parse_multibuy``.
     """
     return parse_amount(text, max_decimals=2)
+
+
+@dataclass(frozen=True, slots=True)
+class Multibuy:
+    """A multi-buy offer: ``count`` items for ``total``. Not a shelf price."""
+
+    count: int
+    total: Decimal
+
+    @property
+    def each(self) -> Decimal:
+        return self.total / self.count
+
+
+_MULTIBUY = re.compile(r"^(?P<count>\d+)\s*(?:/|pour|for)\s*(?P<price>\S.*)$")
+
+
+def parse_multibuy(text: str) -> Multibuy:
+    """Parse ``"2/5,00 $"``, ``"2 pour 5 $"``, ``"3 for $10"``. The count is 2 or more."""
+    match = _MULTIBUY.fullmatch(normalize_text(text))
+    if match is None:
+        raise PriceParseError(f"not a multi-buy offer: {text!r}")
+    count = int(match["count"])
+    if count < 2:
+        raise PriceParseError(f"a multi-buy offer is for 2 or more items: {text!r}")
+    return Multibuy(count, parse_price(match["price"]))
 
 
 def to_cents(amount: Decimal) -> int:

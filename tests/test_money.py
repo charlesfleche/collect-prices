@@ -2,7 +2,15 @@ from decimal import Decimal
 
 import pytest
 
-from collect_prices.money import PriceParseError, from_cents, parse_amount, parse_price, to_cents
+from collect_prices.money import (
+    Multibuy,
+    PriceParseError,
+    from_cents,
+    parse_amount,
+    parse_multibuy,
+    parse_price,
+    to_cents,
+)
 
 
 @pytest.mark.parametrize(
@@ -80,3 +88,30 @@ def test_parse_amount_allows_more_decimals() -> None:
     assert parse_amount("0,6 ¢") == Decimal("0.006")
     with pytest.raises(PriceParseError):
         parse_amount("0,149 $", max_decimals=2)
+
+
+@pytest.mark.parametrize(
+    ("text", "count", "total"),
+    [
+        ("2/5,00 $", 2, "5.00"),
+        ("2 / 5 $", 2, "5"),
+        ("2 pour 5,00 $", 2, "5.00"),
+        ("2 POUR 5 $", 2, "5"),
+        ("3 pour 10 $", 3, "10"),
+        ("2 for $5", 2, "5"),
+        ("2/$5.00", 2, "5.00"),
+        ("2\u00a0pour\u00a05,00\u00a0$", 2, "5.00"),
+    ],
+)
+def test_parse_multibuy(text: str, count: int, total: str) -> None:
+    assert parse_multibuy(text) == Multibuy(count, Decimal(total))
+
+
+@pytest.mark.parametrize("text", ["", "2,99 $", "1/2,99 $", "2/2 99 $", "2 pour", "deux pour 5 $"])
+def test_parse_multibuy_refuses(text: str) -> None:
+    with pytest.raises(PriceParseError):
+        parse_multibuy(text)
+
+
+def test_multibuy_each() -> None:
+    assert parse_multibuy("3 pour 10 $").each.quantize(Decimal("0.0001")) == Decimal("3.3333")
