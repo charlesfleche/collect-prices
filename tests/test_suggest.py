@@ -1,0 +1,149 @@
+"""match suggest: the sitemap of robots.txt, one request per 30 days, never search."""
+
+import gzip
+import random
+from pathlib import Path
+
+import httpx
+import pytest
+from fakes import FakeClock, FakeWeb, robots
+
+from collect_prices import db, operations, suggest
+from collect_prices.basket import load_basket
+from collect_prices.config import DEFAULT_BASKET_CSV, Config, NetworkConfig, SourceConfig
+
+SITEMAP = "https://avril.ca/sitemaps/sitemap_ca_fr.xml"
+ROBOTS = (
+    "User-agent: *\nDisallow: /catalogsearch/\n"
+    f"Sitemap: https://avril.ca/sitemaps/sitemap_ca_en.xml\nSitemap: {SITEMAP}\n"
+)
+PAGES = [
+    "https://avril.ca/fr/lait-2-natrel-4-l-200111-1.html",
+    "https://avril.ca/fr/tofu-ferme-biologique-454-g-300111-1.html",
+    "https://avril.ca/fr/hummus-original-227-g-400111-1.html",
+    "https://avril.ca/fr/epicerie.html",  # a category: same URL form, kept, never suggested
+    "https://avril.ca/en/milk-2-200111-1.html",  # English: not a French product page
+]
+
+
+def sitemap(urls: list[str], index: bool = False) -> bytes:
+    tag, item = ("sitemapindex", "sitemap") if index else ("urlset", "url")
+    body = "".join(f"<{item}><loc>{url}</loc></{item}>" for url in urls)
+    ns = "http://www.sitemaps.org/schemas/sitemap/0.9"
+    return f'<?xml version="1.0"?><{tag} xmlns="{ns}">{body}</{tag}>'.encode()
+
+
+@pytest.fixture
+def clock() -> FakeClock:
+    return FakeClock()
+
+
+@pytest.fixture
+def web(clock: FakeClock) -> FakeWeb:
+    return FakeWeb(
+        clock,
+        {
+            "https://avril.ca/robots.txt": robots(ROBOTS),
+            SITEMAP: httpx.Response(200, content=sitemap(PAGES)),
+        },
+    )
+
+
+@pytest.fixture
+def config(tmp_path: Path) -> Config:
+    config = Config(
+        tmp_path / "state",
+        tmp_path / "state" / "db.sqlite",
+        DEFAULT_BASKET_CSV,
+        NetworkConfig(contact_url="https://prices.owner.test/", contact_email="me@owner.test"),
+        sources={"avril": SourceConfig("avril", True)},
+        file=tmp_path / "config.toml",
+    )
+    conn = db.open_database(config.database)
+    load_basket(conn, DEFAULT_BASKET_CSV)
+    conn.close()
+    return config
+
+
+@pytest.fixture
+def env(clock: FakeClock, web: FakeWeb) -> operations.Environment:
+    return operations.Environment(clock, random.Random(1), web.transport)
+
+
+def test_suggest_reads_the_french_sitemap_once(
+    config: Config, env: operations.Environment, web: FakeWeb, clock: FakeClock
+) -> None:
+    found = suggest.match_suggest(config, "avril", env, limit=2)
+    assert web.urls() == ["https://avril.ca/robots.txt", SITEMAP]
+    by_item = {(s.item_id, s.url) for s in found}
+    assert ("milk_2pct", PAGES[0]) in by_item
+    assert ("tofu", PAGES[1]) in by_item
+    assert ("hummus", PAGES[2]) in by_item
+    assert all("/en/" not in s.url for s in found)
+    assert all("catalogsearch" not in url for url in web.urls())
+    conn = db.open_database(config.database)
+    assert conn.execute("SELECT count(*) FROM sitemap_urls").fetchone()[0] == 4
+    assert conn.execute("SELECT count(*) FROM http_requests").fetchone()[0] == 2  # budgets
+    conn.close()
+    # Within 30 days: the cached URLs, no request.
+    clock.advance(29 * 86400)
+    suggest.match_suggest(config, "avril", env, limit=2)
+    assert len(web.requests) == 2
+    clock.advance(2 * 86400)
+    suggest.match_suggest(config, "avril", env, limit=2)
+    assert web.urls().count(SITEMAP) == 2
+
+
+def test_matched_items_get_no_suggestion(
+    config: Config, env: operations.Environment, tmp_path: Path
+) -> None:
+    conn = db.open_database(config.database)
+    conn.execute("INSERT INTO sources (key, banner, store_name) VALUES ('avril', 'A', 'A')")
+    conn.execute(
+        "INSERT INTO products (source_id, source_product_id, name, first_seen_at, last_seen_at)"
+        " VALUES (1, 'x', 'Lait', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')"
+    )
+    conn.execute(
+        "INSERT INTO item_matches (item_id, product_id, confidence, accepted_by, accepted_at)"
+        " VALUES ('milk_2pct', 1, 'exact', 'me', '2026-12-01T00:00:00Z')"
+    )
+    conn.close()
+    found = suggest.match_suggest(config, "avril", env, limit=2)
+    assert "milk_2pct" not in {s.item_id for s in found}
+
+
+def test_gzip_sitemap(config: Config, env: operations.Environment, web: FakeWeb) -> None:
+    web.routes[SITEMAP] = httpx.Response(200, content=gzip.compress(sitemap(PAGES)))
+    assert suggest.match_suggest(config, "avril", env, limit=1)
+
+
+def test_sitemap_index_is_not_followed(
+    config: Config, env: operations.Environment, web: FakeWeb
+) -> None:
+    child = "https://avril.ca/sitemaps/sitemap_ca_fr_1.xml"
+    web.routes[SITEMAP] = httpx.Response(200, content=sitemap([child], index=True))
+    with pytest.raises(suggest.SitemapError, match="sitemap index"):
+        suggest.match_suggest(config, "avril", env, limit=1)
+    assert child not in web.urls()
+    conn = db.open_database(config.database)
+    assert conn.execute("SELECT count(*) FROM sitemap_fetches").fetchone()[0] == 1
+    assert conn.execute("SELECT status FROM runs").fetchone()[0] == "failed"
+
+
+def test_no_sitemap_in_robots(config: Config, env: operations.Environment, web: FakeWeb) -> None:
+    web.routes["https://avril.ca/robots.txt"] = robots("User-agent: *\nDisallow:\n")
+    with pytest.raises(suggest.SitemapError, match="by hand"):
+        suggest.match_suggest(config, "avril", env, limit=1)
+    assert web.urls() == ["https://avril.ca/robots.txt"]
+
+
+def test_needs_a_config_file_and_a_web_source(config: Config, env: operations.Environment) -> None:
+    from dataclasses import replace
+
+    from collect_prices.errors import CollectPricesError
+
+    with pytest.raises(CollectPricesError, match="configuration file"):
+        suggest.match_suggest(replace(config, file=None), "avril", env, limit=1)
+    manual = replace(config, sources={"adonis": SourceConfig("adonis", True, adapter="manual")})
+    with pytest.raises(CollectPricesError, match="by hand"):
+        suggest.match_suggest(manual, "adonis", env, limit=1)

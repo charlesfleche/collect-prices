@@ -41,6 +41,13 @@ class RobotsPolicy:
         delay = self._parser.crawl_delay(PRODUCT_TOKEN)
         return None if delay is None else float(delay)
 
+    @property
+    def sitemaps(self) -> list[str]:
+        """The Sitemap lines of robots.txt, in file order."""
+        if self._parser is None:
+            return []
+        return list(self._parser.sitemaps)
+
     def __repr__(self) -> str:
         return f"RobotsPolicy({self.access}, {self.reason!r})"
 

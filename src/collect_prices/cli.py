@@ -13,7 +13,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import NoReturn
 
-from collect_prices import db, manual, operations
+from collect_prices import db, manual, operations, suggest
 from collect_prices.basket import load_basket
 from collect_prices.config import Config, load_config, require_file
 from collect_prices.errors import CollectPricesError, UsageError
@@ -95,6 +95,18 @@ def build_parser() -> argparse.ArgumentParser:
     template.add_argument("--source", required=True, help="a source with adapter = manual")
     template.add_argument("-o", "--output", type=Path, help="file to write (default: stdout)")
     template.set_defaults(handler=_manual_template)
+
+    match = commands.add_parser("match", help="find the products of a source")
+    match_commands = match.add_subparsers(dest="match_command", required=True)
+    suggest_parser = match_commands.add_parser(
+        "suggest",
+        help="propose product URLs from the sitemap of the site (one request per 30 days)",
+    )
+    suggest_parser.add_argument("--source", required=True, help="source key")
+    suggest_parser.add_argument(
+        "--limit", type=int, default=3, help="URLs per basket item (default: 3)"
+    )
+    suggest_parser.set_defaults(handler=_match_suggest)
 
     source = commands.add_parser("source", help="manage the sources")
     source_commands = source.add_subparsers(dest="source_command", required=True)
@@ -229,6 +241,19 @@ def _manual_template(args: argparse.Namespace) -> int:
         conn.close()
     if count == 0:
         log.warning("the basket is empty: run `collect-prices load-basket` first")
+    return EXIT_OK
+
+
+def _match_suggest(args: argparse.Namespace) -> int:
+    found = suggest.match_suggest(
+        _config(args), args.source, operations.Environment(), limit=args.limit
+    )
+    print(suggest.format_suggestions(found))
+    log.info(
+        "%d suggestions: check each page, then copy the accepted ones to the matches file"
+        " with confidence, accepted_by and accepted_at",
+        len(found),
+    )
     return EXIT_OK
 
 
