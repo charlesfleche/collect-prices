@@ -77,18 +77,27 @@ class Multibuy:
         return self.total / self.count
 
 
-_MULTIBUY = re.compile(r"^(?P<count>\d+)\s*(?:/|pour|for)\s*(?P<price>\S.*)$")
+_MULTIBUY = re.compile(r"^(?P<count>\d+)\s*(?P<word>/|pour|for)\s*(?P<price>\S.*)$")
 
 
 def parse_multibuy(text: str) -> Multibuy:
-    """Parse ``"2/5,00 $"``, ``"2 pour 5 $"``, ``"3 for $10"``. The count is 2 or more."""
+    """Parse ``"2/5,00 $"``, ``"2 pour 5 $"``, ``"3 for $10"``. The count is 2 or more.
+
+    With a slash the price needs a currency sign: "2/5" can be a date. The total must
+    be more than 0.
+    """
     match = _MULTIBUY.fullmatch(normalize_text(text))
     if match is None:
         raise PriceParseError(f"not a multi-buy offer: {text!r}")
     count = int(match["count"])
     if count < 2:
         raise PriceParseError(f"a multi-buy offer is for 2 or more items: {text!r}")
-    return Multibuy(count, parse_price(match["price"]))
+    if match["word"] == "/" and not re.search(r"\$|¢|\bcad\b", match["price"]):
+        raise PriceParseError(f"a multi-buy offer with a slash needs a $ sign: {text!r}")
+    total = parse_price(match["price"])
+    if total <= 0:
+        raise PriceParseError(f"a multi-buy offer costs more than 0: {text!r}")
+    return Multibuy(count, total)
 
 
 def decimal_text(value: Decimal) -> str:

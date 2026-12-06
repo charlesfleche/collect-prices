@@ -102,13 +102,21 @@ def test_parse_amount_allows_more_decimals() -> None:
         ("2 for $5", 2, "5"),
         ("2/$5.00", 2, "5.00"),
         ("2\u00a0pour\u00a05,00\u00a0$", 2, "5.00"),
+        ("2 pour 5", 2, "5"),  # "pour" is clear without a sign
     ],
 )
 def test_parse_multibuy(text: str, count: int, total: str) -> None:
     assert parse_multibuy(text) == Multibuy(count, Decimal(total))
 
 
-@pytest.mark.parametrize("text", ["", "2,99 $", "1/2,99 $", "2/2 99 $", "2 pour", "deux pour 5 $"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "", "2,99 $", "1/2,99 $", "2/2 99 $", "2 pour", "deux pour 5 $",
+        "2/0 $", "2 pour 0,00 $",  # a total of 0 (review of milestone 1, S6 follow-up)
+        "2/5", "12/25",  # a slash without a $ sign can be a date
+    ],
+)  # fmt: skip
 def test_parse_multibuy_refuses(text: str) -> None:
     with pytest.raises(PriceParseError):
         parse_multibuy(text)
