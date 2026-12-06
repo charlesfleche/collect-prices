@@ -76,6 +76,7 @@ class WebAdapter(ABC):
         try:
             info, reading = self.parse(response.url, response.body)
         except Unparsable as error:
+            # The validators are not kept: next week asks in full (politeness 10.2).
             client.report_unparsable(spec, task.url, response.body)  # may trip the breaker
             raise RequestFailed(f"unparsable page {task.url}: {error}") from error
         client.report_parsed(spec)
@@ -90,6 +91,7 @@ class WebAdapter(ABC):
                 size_text=info.size_text,
                 size=info.size,
             )
+            client.save_validators(response)
             finish_task(conn, task, "done", now)
         return None
 

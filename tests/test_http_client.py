@@ -666,7 +666,10 @@ def test_etag_and_last_modified_are_sent_back(env: Env) -> None:
     validators = {"etag": '"v1"', "last-modified": "Mon, 07 Dec 2026 10:00:00 GMT"}
     env.web.routes[PAGE] = [html(headers=validators), httpx.Response(304)]
     with env.client() as client:
-        assert not client.get(AVRIL, PAGE).not_modified
+        first = client.get(AVRIL, PAGE)
+        assert not first.not_modified
+        assert env.count("url_validators") == 0  # kept only when the adapter says so
+        client.save_validators(first)
         response = client.get(AVRIL, PAGE)
     assert response.not_modified
     last = env.web.requests[-1]

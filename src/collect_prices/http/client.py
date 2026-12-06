@@ -353,7 +353,6 @@ class PoliteClient:
             if response.status == 304:
                 return response
             if 200 <= response.status < 300:
-                self._save_validators(url, response.headers)
                 if self._net.keep_raw:
                     self._save_raw(source, _host(url), response.body)
                 return response
@@ -1037,7 +1036,14 @@ class PoliteClient:
         ).fetchone()
         return (None, None) if row is None else (row["etag"], row["last_modified"])
 
-    def _save_validators(self, url: str, headers: httpx.Headers) -> None:
+    def save_validators(self, response: Response) -> None:
+        """Keep the ETag and Last-Modified of a response that the adapter could read.
+
+        ``get`` never keeps them itself (politeness 10.2): after a page that did not
+        parse, the next request must ask in full. Call it in the transaction that
+        saves the reading, so the validators always belong to the last reading.
+        """
+        url, headers = response.url, response.headers
         etag, last_modified = headers.get("etag"), headers.get("last-modified")
         if etag is None and last_modified is None:
             return

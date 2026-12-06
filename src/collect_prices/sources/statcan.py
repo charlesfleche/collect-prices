@@ -40,10 +40,11 @@ class StatcanAdapter:
         try:
             statcan.import_table(context.conn, response.body, client.clock.now())
         except statcan.StatcanError as error:
-            # Ask in full next week, and count it for the breaker (politeness 9.1).
-            client.forget_validators(task.url)
+            # The validators are not kept, so next week asks in full (politeness 10.2).
+            # It counts for the breaker (politeness 9.1).
             client.report_unparsable(spec, task.url, response.body)
             raise RequestFailed(f"table 18-10-0245-01: {error}") from error
+        client.save_validators(response)
         client.report_parsed(spec)
         return "done"
 

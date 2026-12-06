@@ -101,6 +101,29 @@ def test_304_copies_the_last_reading(
     )
 
 
+def test_a_page_that_did_not_parse_keeps_no_validators(
+    config: Config, env: operations.Environment, web: FakeWeb, clock: FakeClock
+) -> None:
+    """Review m3 S3: a 304 after an unparsable page must not copy an older reading."""
+    web.routes[MILK] = page("jsonld", etag='"v1"')
+    operations.collect(config, env)
+    # Week 2: a new price and layout that the parser refuses.
+    web.routes[MILK] = httpx.Response(200, content=b"<html>new</html>", headers={"etag": '"v2"'})
+    clock.advance(7 * 86400)
+    operations.collect(config, env)
+    # Week 3: the request still carries the validators of week 1, so the site
+    # answers in full (a real site sends 200, because v2 is not v1).
+    web.routes[MILK] = page("jsonld", etag='"v2"')
+    clock.advance(7 * 86400)
+    operations.collect(config, env)
+    assert web.requests[-1].headers["if-none-match"] == '"v1"'
+    conn = connect(config)
+    rows = conn.execute("SELECT not_modified FROM observations ORDER BY observed_at")
+    assert [row[0] for row in rows] == [0, 0]
+    etag = conn.execute("SELECT etag FROM url_validators").fetchone()[0]
+    assert etag == '"v2"'
+
+
 def test_gone_two_weeks_in_a_row_records_an_incident(
     config: Config, env: operations.Environment, web: FakeWeb, clock: FakeClock
 ) -> None:
