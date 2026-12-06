@@ -22,6 +22,9 @@ does not block a commit. Every commit must pass them.
 ## Layout
 
 - `src/collect_prices/`: the package. One module per component of `docs/architecture.md`.
+- `src/collect_prices/sources/`: one adapter per kind of store, in the `ADAPTERS`
+  registry (`docs/adding-a-source.md`). `manual.py` (top level) reads the CSV of
+  `import-manual`; `matches.py` loads `src/collect_prices/data/matches/<source>.csv`.
 - `src/collect_prices/migrations/NNNN_name.sql`: schema migrations, applied in order.
 - `tests/`: pytest. Tests never use the network; adapters use recorded responses in
   `tests/fixtures/`.

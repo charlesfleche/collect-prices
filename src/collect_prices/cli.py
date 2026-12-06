@@ -13,10 +13,11 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import NoReturn
 
-from collect_prices import db, operations
+from collect_prices import db, manual, operations
 from collect_prices.basket import load_basket
 from collect_prices.config import Config, load_config, require_file
-from collect_prices.errors import CollectPricesError
+from collect_prices.errors import CollectPricesError, UsageError
+from collect_prices.http import SystemClock
 from collect_prices.probe import SITES, format_table
 from collect_prices.runs import AlreadyRunning, process_lock
 
@@ -28,7 +29,6 @@ log = logging.getLogger("collect_prices")
 
 # Commands of later milestones: name, help, milestone of docs/architecture.md.
 _PLANNED = (
-    ("import-manual", "import shelf prices entered by a person in a CSV file", 3),
     ("import-statcan", "import the Statistics Canada benchmark prices", 4),
     ("export", "export the data to CSV, Excel or a Google Sheet", 5),
     ("report", "write the HTML reports", 6),
@@ -82,6 +82,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--force", action="store_true", help="probe a host probed less than 30 days ago"
     )
     probe_parser.set_defaults(handler=_probe)
+
+    manual_import = commands.add_parser(
+        "import-manual", help="import shelf prices that a person entered in a CSV file"
+    )
+    manual_import.add_argument("file", type=Path, help="CSV file (see manual-template)")
+    manual_import.set_defaults(handler=_import_manual)
+
+    template = commands.add_parser(
+        "manual-template", help="write the CSV to fill in a store, one row per basket item"
+    )
+    template.add_argument("--source", required=True, help="a source with adapter = manual")
+    template.add_argument("-o", "--output", type=Path, help="file to write (default: stdout)")
+    template.set_defaults(handler=_manual_template)
 
     source = commands.add_parser("source", help="manage the sources")
     source_commands = source.add_subparsers(dest="source_command", required=True)
@@ -182,6 +195,40 @@ def _probe(args: argparse.Namespace) -> int:
     require_file(config, "probe")
     results = operations.run_probe(config, operations.Environment(), args.sites, force=args.force)
     print(format_table(results))
+    return EXIT_OK
+
+
+def _import_manual(args: argparse.Namespace) -> int:
+    config = _config(args)
+    result = manual.import_file(config, args.file, SystemClock().now())
+    log.info(
+        "%s: run %d, %d observations imported, %d already known, %d rows without a price",
+        args.file,
+        result.run_id,
+        result.imported,
+        result.already_known,
+        result.skipped_empty,
+    )
+    return EXIT_OK
+
+
+def _manual_template(args: argparse.Namespace) -> int:
+    config = _config(args)
+    if args.source not in manual.manual_sources(config):
+        raise UsageError(
+            f'{args.source} is not a source with adapter = "manual" in the configuration'
+        )
+    conn = db.open_database(config.database)
+    try:
+        if args.output is None:
+            count = manual.write_template(conn, args.source, SystemClock().now(), sys.stdout)
+        else:
+            with args.output.open("w", encoding="utf-8", newline="") as out:
+                count = manual.write_template(conn, args.source, SystemClock().now(), out)
+    finally:
+        conn.close()
+    if count == 0:
+        log.warning("the basket is empty: run `collect-prices load-basket` first")
     return EXIT_OK
 
 

@@ -48,7 +48,7 @@ def test_bad_config(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     assert "unknown configuration key: paths.state" in caplog.text
 
 
-@pytest.mark.parametrize("command", ["import-manual", "import-statcan", "export", "report"])
+@pytest.mark.parametrize("command", ["import-statcan", "export", "report"])
 def test_planned_commands_are_stubs(command: str, capsys: pytest.CaptureFixture[str]) -> None:
     assert main([command]) == EXIT_NOT_IMPLEMENTED
     assert f"'{command}' is not implemented yet" in capsys.readouterr().err
