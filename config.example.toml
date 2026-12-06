@@ -84,6 +84,12 @@ banner = "Avril"
 store_name = "Avril Griffintown"
 address = "1100 rue Ottawa, Montréal"
 
+# The benchmark: Statistics Canada table 18-10-0245-01, one conditional download of
+# the table zip per ISO week (docs/politeness.md section 13.2).
+[sources.statcan]
+enabled = true
+banner = "Statistique Canada"
+
 [sources.adonis_verdun]
 enabled = true
 adapter = "manual"

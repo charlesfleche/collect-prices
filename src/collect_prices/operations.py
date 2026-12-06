@@ -118,8 +118,12 @@ def _prepare_source(
     return adapter.job(context)
 
 
-def _enabled(config: Config) -> list[SourceConfig]:
-    return [source for _key, source in sorted(config.sources.items()) if source.enabled]
+def _enabled(config: Config, only: str | None = None) -> list[SourceConfig]:
+    return [
+        source
+        for key, source in sorted(config.sources.items())
+        if source.enabled and (only is None or key == only)
+    ]
 
 
 def _dry_run(conn: sqlite3.Connection, config: Config, env: Environment) -> None:
@@ -143,9 +147,16 @@ def _dry_run(conn: sqlite3.Connection, config: Config, env: Environment) -> None
             _print_plan(client, job, the_plan)
 
 
-def _collect(conn: sqlite3.Connection, config: Config, env: Environment) -> int:
+def _collect(
+    conn: sqlite3.Connection,
+    config: Config,
+    env: Environment,
+    *,
+    only: str | None = None,
+    command: str = "collect",
+) -> int:
     started = env.clock.monotonic()
-    run_id = runs.start_run(conn, "collect", env.clock.now())
+    run_id = runs.start_run(conn, command, env.clock.now())
     done = observations = errors = 0
     success = False
     error_text: str | None = None
@@ -153,7 +164,7 @@ def _collect(conn: sqlite3.Connection, config: Config, env: Environment) -> int:
         with PoliteClient(
             conn, config, run_id, clock=env.clock, rng=env.rng, transport=env.transport
         ) as client:
-            for source in _enabled(config):
+            for source in _enabled(config, only):
                 try:
                     job = _prepare_source(conn, config, source, client, run_id)
                 except matches.MatchError as error:
@@ -189,8 +200,23 @@ def _collect(conn: sqlite3.Connection, config: Config, env: Environment) -> int:
             errors=errors,
             error_text=error_text,
         )
-        _end_of_run(conn, config, run_id, env, started, success=success, write_metrics=True)
+        write = command == "collect"
+        _end_of_run(conn, config, run_id, env, started, success=success, write_metrics=write)
     return done
+
+
+def collect_source(config: Config, env: Environment, key: str, *, command: str) -> int:
+    """Run the due work of one source now, with the same scheduler, quota and budgets
+    as the timer (``import-statcan`` without ``--file``)."""
+    source = config.sources.get(key)
+    if source is None or not source.enabled:
+        raise UsageError(f"[sources.{key}] is not enabled in the configuration")
+    with runs.process_lock(config.state_dir):
+        conn = db.open_database(config.database)
+        try:
+            return _collect(conn, config, env, only=key, command=command)
+        finally:
+            conn.close()
 
 
 def _print_plan(client: PoliteClient, job: scheduler.SourceJob, the_plan: scheduler.Plan) -> None:

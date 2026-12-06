@@ -13,7 +13,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import NoReturn
 
-from collect_prices import db, manual, operations, suggest
+from collect_prices import db, manual, operations, statcan, suggest
 from collect_prices.basket import load_basket
 from collect_prices.config import Config, load_config, require_file
 from collect_prices.errors import CollectPricesError, UsageError
@@ -29,7 +29,6 @@ log = logging.getLogger("collect_prices")
 
 # Commands of later milestones: name, help, milestone of docs/architecture.md.
 _PLANNED = (
-    ("import-statcan", "import the Statistics Canada benchmark prices", 4),
     ("export", "export the data to CSV, Excel or a Google Sheet", 5),
     ("report", "write the HTML reports", 6),
 )
@@ -95,6 +94,18 @@ def build_parser() -> argparse.ArgumentParser:
     template.add_argument("--source", required=True, help="a source with adapter = manual")
     template.add_argument("-o", "--output", type=Path, help="file to write (default: stdout)")
     template.set_defaults(handler=_manual_template)
+
+    statcan_parser = commands.add_parser(
+        "import-statcan",
+        help="import the Statistics Canada benchmark (table 18-10-0245-01)",
+    )
+    statcan_parser.add_argument(
+        "--file",
+        type=Path,
+        help="a local 18100245-eng.zip or 18100245.csv; without it, download the table"
+        " (one conditional request per week, from [sources.statcan])",
+    )
+    statcan_parser.set_defaults(handler=_import_statcan)
 
     match = commands.add_parser("match", help="find the products of a source")
     match_commands = match.add_subparsers(dest="match_command", required=True)
@@ -241,6 +252,24 @@ def _manual_template(args: argparse.Namespace) -> int:
         conn.close()
     if count == 0:
         log.warning("the basket is empty: run `collect-prices load-basket` first")
+    return EXIT_OK
+
+
+def _import_statcan(args: argparse.Namespace) -> int:
+    config = _config(args)
+    if args.file is not None:
+        conn = db.open_database(config.database)
+        try:
+            statcan.import_table(conn, args.file, SystemClock().now())
+        finally:
+            conn.close()
+        return EXIT_OK
+    require_file(config, "import-statcan")
+    done = operations.collect_source(
+        config, operations.Environment(), "statcan", command="import-statcan"
+    )
+    if done == 0:
+        log.info("statcan: nothing to do (the table was already checked this week)")
     return EXIT_OK
 
 
