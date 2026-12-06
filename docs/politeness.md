@@ -29,7 +29,7 @@ All values come from the `[network]` section of the configuration. The code has 
 | Connect timeout | 10 s | at most 30 s | A host that does not accept a connection in 10 s is in trouble. Do not add load. |
 | Read timeout | 30 s | at most 60 s | Product pages are small. |
 | Total time for one request | 60 s, measured from the start of the request and checked between body chunks. A stalled chunk can add one read timeout, so the worst case is about 90 s. | at most 120 s | Protects the run from a slow drip of bytes. |
-| Maximum response body | 5 MiB | at most 20 MiB | A product page is under 1 MiB. The StatCan zip is about 1.7 MB. |
+| Maximum response body | 5 MiB. A source can set its own limit for its requests, within the hard limit (StatCan: 10 MiB). | at most 20 MiB | A product page is under 1 MiB. The StatCan zip is about 1.7 MB. |
 | Redirects followed | 5 | at most 5 | RFC 9309 and common practice. |
 | Retries after a transient error | 2 | at most 3 | Section 8. |
 | robots.txt cache life | 24 h | at most 24 h | RFC 9309 section 2.4. |
@@ -209,7 +209,7 @@ These rules have no exception. A change to them needs a decision of the owner, w
 | 408 | Yes, 1 retry | Backoff. |
 | 500 and other 5xx | No | Task `failed`. It goes back to `pending` once (section 6.2). Counts in the failure streak below. |
 | 304 | No | Success (section 10). |
-| 404, 410 | No | Task `gone`. After two weeks in a row, record an incident so a person fixes the match. |
+| 404, 410 | No | Task `gone`. After two weeks in a row, record an incident so a person fixes the match. After 5 product pages `gone` in a row for one source in one run, stop the source for the run (section 8.4). |
 | 401, 403, 407, 418, 429, 451 | Never | Trip the breaker (section 9). |
 | Any response with a challenge or CAPTCHA signature | Never | Trip the breaker. |
 | Disallowed by robots.txt | Never | Error before sending. Record an incident. |
@@ -230,6 +230,15 @@ Wait `uniform(0, min(900, 60 * 2 ** attempt))` seconds before retry number `atte
 - If the value is 15 minutes or less, wait that long (plus jitter), then retry if retries are left.
 - If the value is more than 15 minutes, stop the host for this run and store `not_before` for the host in the database. No run sends a request to that host before `not_before`.
 - A `Retry-After` on a 429 or a 403 still trips the breaker. The `not_before` value is kept as well. The trip comes first: the `http` module records the trip before it reads `Retry-After`.
+
+### 8.4 Many pages gone
+
+A product page can disappear (404, 410), or move to another product. One such page is normal. Many in a row usually mean that the site changed its URL scheme, and the next requests will fail too.
+
+- The adapter counts the product pages `gone` or moved in a row, per source, in one run. A page that the adapter reads normally resets the count to 0.
+- After 5 in a row, the source stops for the rest of the run. The current task is finished as usual. The next tasks go back to `pending`.
+- The collector records one incident of kind `many_gone`, so a person checks the matches.
+- This is not a breaker trip. The next run tries again.
 
 ## 9. Circuit breaker
 
@@ -279,7 +288,7 @@ Why: a 403 or a challenge means the site does not want this traffic, or suspects
 
 - One request per product per week. No search pages to find a product again. The adapter uses the product URL saved in the accepted match.
 - New product URLs come from a manual discovery step (the matching workflow), not from the weekly run. Discovery reads sitemaps or a page that robots.txt allows. If robots.txt disallows site search, discovery must not use it.
-- Sitemaps. Discovery reads only a sitemap that robots.txt lists, on a host of the source. It goes through the `http` module like any request: robots.txt check, delays, budgets, breaker, `max_body_bytes` for the transfer. After decompression, a sitemap must not be larger than 50 MiB. Discovery does not follow a sitemap index automatically. Each sitemap file is one fetch.
+- Sitemaps. Discovery reads only a sitemap that robots.txt lists, on a host of the source. It goes through the `http` module like any request: robots.txt check, delays, budgets, breaker, `max_body_bytes` for the transfer. After decompression, a sitemap must not be larger than 50 MiB. Discovery does not follow a sitemap index automatically. Each sitemap file is one fetch. A sitemap request can use a body limit of up to 20 MiB (the hard limit), without a change of the global `max_body_bytes`.
 - The 30-day rule. A sitemap fetch must not happen more than once per 30 days per source. Each attempt counts, also an attempt that fails (error, block, body too large, invalid XML). So the discovery step records the attempt before it sends the request. A failed attempt must never lead to a new attempt on the next command.
 - The collector must not fetch images, CSS, JavaScript, fonts or any page resource. It reads the HTML or the data file only.
 - `GET` only. No `HEAD` before a `GET`: it doubles the requests.
@@ -377,9 +386,12 @@ The developer must be able to test every rule in this file without a network.
 
 - Host: `www150.statcan.gc.ca`. Open licence.
 - Download the full table zip `https://www150.statcan.gc.ca/n1/tbl/csv/18100245-eng.zip` (about 1.7 MB). Never one request per product or per vector.
-- At most one request per ISO week, as a conditional request. StatCan publishes new data about once a month. So a full download (200) happens about once a month. A 304 costs almost nothing.
+- One task per ISO week, as a conditional request. With robots.txt and the one retry of a failed task (section 6.2), that makes at most 4 requests a week. StatCan publishes new data about once a month. So a full download (200) happens about once a month. A 304 costs almost nothing.
+- The zip has an `ETag` and a `Last-Modified` header (checked on 2026-12-06), so the conditional request works.
+- Weekly is the right cadence. A check of the release date (Web Data Service `getCubeMetadata`) also costs one request, so it saves nothing. A monthly check can miss a release by up to a month.
 - The Web Data Service API (`/t1/wds/rest/...`) is for manual checks only, not for the weekly run.
-- Same rules as any host: robots.txt, User-Agent, budgets.
+- Body limit: 10 MiB for this source (section 2).
+- Same rules as any host: robots.txt, User-Agent, budgets. The `*` group of `www150.statcan.gc.ca/robots.txt` (read on 2026-12-06) has `Crawl-delay: 2` and does not disallow `/n1/tbl/csv/`.
 
 ### 13.3 Manual source (no network)
 
@@ -412,6 +424,18 @@ The `probe` command sends a test request to a candidate site from the server. It
 - It stops at the first block signature for a host and records it.
 - At most once per 30 days per host (the command refuses earlier runs unless the person adds `--force`).
 
+### 13.6 Google Sheets API (export)
+
+The export to Google Sheets writes to the owner's own spreadsheet, with the owner's service account. It is an authenticated API with published quotas, not a site that the collector reads. So robots.txt, the per-host delay, the breaker and the challenge signatures do not apply. These rules apply:
+
+- The code lives in the `http` package, like all network code. TLS checks stay on. Timeouts: 10 s to connect, 60 s to read.
+- Few requests. One export is at most 4 requests (read the tab titles, add tabs, clear, write). An export runs by hand, or from its own timer at most once per day. It never runs once per `collect` run.
+- Quotas. The Sheets API allows 60 requests per minute per user and 300 per minute per project. One export stays far below.
+- Retries. Retry only 429, 500, 502, 503 and 504, and network errors. Use at most 3 retries with exponential backoff and jitter: `uniform(0, min(64, 2 ** attempt))` seconds, as Google recommends. If `Retry-After` is present, wait at least that long. If the wait is more than 64 s, stop the export.
+- Never retry 400, 401, 403 or 404. These mean a wrong configuration, a wrong key or a missing share. A person must fix them.
+- Secrets. The key file comes from `LoadCredential` or the configuration. The logs and error messages must never contain the key, the access token or an `Authorization` header.
+- Observability. Log one line per call (method, API path, status, time in ms) and one summary line. Write `collect_prices_last_export_timestamp_seconds` and `collect_prices_last_export_success` to the metrics file.
+
 ## 14. Review checklist
 
 The good-citizen agent applies this list to each commit that changes one of these: the network code, the scheduler, the `[network]` configuration, a source adapter, the deployment units.
@@ -432,6 +456,7 @@ The good-citizen agent applies this list to each commit that changes one of thes
 - [ ] Raw files are bounded by age and size.
 - [ ] Logs and metrics as in section 11. No secret or cookie in logs.
 - [ ] Nothing from section 7 (proxy, browser, CAPTCHA, spoofing, fingerprinting, forbidden API).
+- [ ] Google Sheets calls follow section 13.6: few requests, retries only on 429 and 5xx, no secret in logs.
 - [ ] No disabled source of 13.4 becomes reachable.
 - [ ] New behavior has tests with the fake clock, sleep, random generator and transport. No test uses the network.
 - [ ] The timer and service units match section 6.1.

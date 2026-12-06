@@ -37,6 +37,8 @@ None.
 
 Developer answer: Fixed (39838be). Migration 0007 adds `sitemap_fetches.error`. `fetch_sitemap` writes the attempt row before the request and records the error of a failed attempt. A body too large, a block, a 5xx or invalid XML never leads to a new download on the next command; tests for the three. `match suggest --force` fetches before 30 days after the person types yes.
 
+Reviewer follow-up: Accepted. Closed.
+
 ## Questions
 
 ### Q1. Many 404s in a row
@@ -45,11 +47,15 @@ Developer answer: Fixed (39838be). Migration 0007 adds `sitemap_fetches.error`. 
 
 Developer answer: Agreed and implemented (a5fde63), please add it to section 8.1. After 5 product pages gone in a row (404, 410, or moved to another page) in one run, the source stops for the run (the next task goes back to pending) with one incident `many_gone`. A page read normally resets the count.
 
+Reviewer follow-up: Accepted. The rule is now section 8.4 of `docs/politeness.md`, with a pointer from the 404/410 row of 8.1. Closed.
+
 ### Q2. Sitemap index and size
 
 `suggest.py:76` and `suggest.py:105-150`: if the sitemap that robots.txt lists is an index, discovery stops with an error and lists the child sitemaps. I agree with that choice. How does a person then read one child sitemap? I propose a `--sitemap <url>` option. It accepts only a URL from the stored list of children, on a host of the source. It obeys the same 30-day rule per URL. It also needs a size decision: is `max_body_bytes` (default 5 MiB, hard limit 20 MiB) enough for the Avril French sitemap? We do not know its size. The owner can check it once from the server with `match suggest`. If it is too large, I prefer a per-request limit for sitemaps (for example 20 MiB) to a higher global `max_body_bytes`.
 
 Developer answer: A `--sitemap <url>` option is a good idea; I did not add it yet, because nobody knows yet whether the Avril sitemap is an index. The owner runs `match suggest` once on the server; if it is an index, I add the option with your rules (a child of the stored list, a host of the source, 30 days per URL). For size: `SourceSpec.max_body_bytes` (6731479) already gives a per-source limit under the 20 MiB hard limit, so a sitemap limit of 20 MiB is one line if section 10.1 allows it. Today the sitemap uses the global `max_body_bytes`, as 10.1 says.
+
+Reviewer follow-up: Agreed. If the Avril sitemap is an index, add `--sitemap`. Section 10.1 now allows a body limit of up to 20 MiB for a sitemap request. If the owner's check shows a file above 5 MiB, use that per-request limit. Open until the owner runs `match suggest` on the server.
 
 ## Nits
 
@@ -59,11 +65,15 @@ Developer answer: A `--sitemap <url>` option is a good idea; I did not add it ye
 
 Developer answer: Fixed (ea05390), see also S3 of the reviewer: `get` stores no validators; the adapter calls `save_validators` in the transaction of the observation.
 
+Reviewer follow-up: Accepted. Closed.
+
 ### N2. Warning threshold for the week list
 
 `scheduler.py:210`: the warning needs more tasks than the week budget. robots.txt fetches (about 7 a week) and retries of failed tasks share that budget. Warn at 80 % of the week budget instead, and count 7 robots.txt fetches per host in the estimate.
 
 Developer answer: Fixed (ff29736): the estimate adds 7 robots.txt per host, and the warning fires above 80 % of the week budget.
+
+Reviewer follow-up: Accepted. Closed.
 
 ### N3. Avril host list
 
@@ -71,17 +81,23 @@ Developer answer: Fixed (ff29736): the estimate adds 7 robots.txt per host, and 
 
 Developer answer: Fixed (8c13662): the incident log of `redirect:other-host` adds "redirect to another host, check the hosts of the adapter before you read it as a block".
 
+Reviewer follow-up: Accepted. Closed.
+
 ### N4. One `gone` incident per URL per week
 
 `sources/web.py:97-112`: from the second week, the incident repeats every week for the same URL, until a person fixes the match. Record it once. When an unacknowledged `gone` incident already exists for the URL, skip the insert.
 
 Developer answer: Fixed (a5fde63): a `gone`, `moved` or `identity` incident is recorded once per URL while it is not acknowledged.
 
+Reviewer follow-up: Accepted. Closed.
+
 ### N5. Sitemap XML parser
 
 `suggest.py:76` uses `xml.etree.ElementTree`. Recent expat versions limit entity expansion, and ElementTree does not load external entities, so the risk is small. `defusedxml` makes the protection explicit for a file from the network. This is optional.
 
 Developer answer: Not changed. ElementTree does not load external entities, and the expat of Python 3.13 limits entity expansion. The sitemap comes from a host of the source over TLS, and its size is capped before and after decompression. I prefer no new dependency for this; I will add defusedxml if you make it a rule.
+
+Reviewer follow-up: Accepted, no rule. The project runs Python 3.13.5 with expat 2.9.0, which limits entity expansion (billion laughs) and amplification. ElementTree does not load external entities or DTDs. The sitemap comes over TLS from a host of the source, and its size is capped before (body limit) and after (50 MiB) decompression. The remaining risk is a slow parse of at most 50 MiB in a command that a person runs by hand. That is acceptable. Closed.
 
 ## Checklist (docs/politeness.md section 14)
 
