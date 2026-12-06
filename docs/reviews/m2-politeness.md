@@ -63,7 +63,7 @@ Developer answer: Fixed, all three points. (1) `cli.main` installs a SIGTERM han
 - Scenario: the site has an origin bug and answers 500 to every product page. I reproduced it: 10 pages sent 11 requests (robots.txt included) with no stop. In production the run budget (15) caps it. But the collector still sends 15 requests per run, 40 per day, to a host that is clearly broken. The same happens for `too_large`, `decoding`, 400 and 406. The spec says "after 3 transient failures in a row, stop the host" and puts 500 in "no retry". It does not say to keep going. That is a gap in my spec, and the fix is cheap.
 - Fix: count every failed request in the per-host streak: any 5xx, any 4xx that does not trip the breaker, and any error kind. Stop the host for the run after 3 in a row. Keep "no retry" for 500. I will add this to section 8.1 of `docs/politeness.md` in my next change.
 
-Developer answer:
+Developer answer: Fixed, following the updated section 8.1. The client counts every failed request in the per-host streak (renamed from "transient"): network errors and timeouts, any 5xx, a 4xx that does not trip the breaker except 404 and 410, and a body that is too large, does not decode or was interrupted. Each retry counts. Any 2xx, 304, 404 or 410 resets it. After 3 failures the current request fails as usual and the host is stopped for the run. A 500 is still never retried. Tests: ten pages answering 500, 400, 406 or 501 send three requests and stop the host; a 404, 410 or 200 between failures resets the count; three bodies too large stop the host.
 
 ### S3. False positives in the generic signatures can stop Avril for the week
 

@@ -69,7 +69,7 @@ MAX_RETRY_AFTER = 30 * 86400  # the clamp of section 8.3
 UNREADABLE_RETRY_AFTER = 86400
 BACKOFF_BASE = 60
 BACKOFF_CAP = 900
-TRANSIENT_STREAK_LIMIT = 3
+FAILURE_STREAK_LIMIT = 3
 UNPARSABLE_STREAK_LIMIT = 3
 ROBOTS_STALE_GRACE = timedelta(days=7)
 ROBOTS_UNREACHABLE_INCIDENT = timedelta(days=30)
@@ -286,7 +286,7 @@ class PoliteClient:
         self._robots: dict[str, RobotsPolicy] = {}
         self._last_end: dict[str, datetime] = {}
         self._last_end_any: datetime | None = None
-        self._transient_streak: dict[str, int] = {}
+        self._failure_streak: dict[str, int] = {}
         self._stopped: dict[str, str] = {}
         self._blocked: set[str] = set()
         self._robots_incident_reported: set[str] = set()
@@ -625,8 +625,11 @@ class PoliteClient:
                     not_before=not_before,
                     is_robots=is_robots,
                 )
+            except RequestFailed as error:
+                self._note_failure(host, str(error))  # too_large, decoding, interrupted
+                raise
             except _Transient as error:
-                stopped = self._note_transient(host, error.kind)
+                stopped = self._note_failure(host, error.kind)
                 if attempt >= retries:
                     raise RequestFailed(f"{error.kind} for {mask_url(url)}") from None
                 if stopped:
@@ -653,7 +656,7 @@ class PoliteClient:
                 if wait is not None and wait > MAX_SHORT_RETRY_AFTER:
                     self._set_not_before(host, wait)
                     self._stop_host(host, f"Retry-After of {wait:.0f} s")
-                stopped = self._note_transient(host, f"status {response.status}")
+                stopped = self._note_failure(host, f"status {response.status}")
                 limit = min(retries, 1) if response.status == 408 else retries
                 if attempt >= limit:
                     return response
@@ -670,7 +673,10 @@ class PoliteClient:
                 )
                 continue
 
-            self._transient_streak[host] = 0
+            if response.status >= 400 and response.status not in GONE_STATUSES:
+                self._note_failure(host, f"status {response.status}")  # 500, 400, 406...
+            elif response.status < 300 or response.status in {304, *GONE_STATUSES}:
+                self._failure_streak[host] = 0
             return response
 
     def _send_once(
@@ -849,16 +855,18 @@ class PoliteClient:
         log.warning("host-stopped host=%s reason=%s", host, reason)
         raise HostStopped(f"{host}: {reason}")
 
-    def _note_transient(self, host: str, kind: str) -> bool:
-        """Count a transient error. After 3 in a row, stop the host for the run (8.1).
+    def _note_failure(self, host: str, kind: str) -> bool:
+        """Count a failed request: a network error, a timeout, any 5xx, a 4xx that does
+        not trip the breaker (except 404 and 410), a body too large or that does not
+        decode. Each retry counts. After 3 in a row, stop the host for the run (8.1).
 
         Return True if the host is now stopped. The current request still ends as it
         would (failed after its retries); the next request to the host is refused.
         """
-        streak = self._transient_streak.get(host, 0) + 1
-        self._transient_streak[host] = streak
-        if streak >= TRANSIENT_STREAK_LIMIT and host not in self._stopped:
-            reason = f"{streak} transient errors in a row (last: {kind})"
+        streak = self._failure_streak.get(host, 0) + 1
+        self._failure_streak[host] = streak
+        if streak >= FAILURE_STREAK_LIMIT and host not in self._stopped:
+            reason = f"{streak} failed requests in a row (last: {kind})"
             self._stopped[host] = reason
             log.warning("host-stopped host=%s reason=%s", host, reason)
         return host in self._stopped

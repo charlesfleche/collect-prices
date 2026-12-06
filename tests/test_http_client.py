@@ -1,5 +1,6 @@
 """Tests of docs/politeness.md for the http module, with a fake clock and fake sites."""
 
+import contextlib
 import gzip
 import random
 import sqlite3
@@ -733,3 +734,44 @@ def test_request_row_exists_before_the_answer(env: Env) -> None:
     rows = env.conn.execute("SELECT status, error_kind FROM http_requests").fetchall()
     assert [tuple(row) for row in rows] == [(200, None), (None, "interrupted")]
     assert env.conn.execute("SELECT last_request_end_at FROM host_state").fetchone()[0]
+
+
+@pytest.mark.parametrize("status", [500, 400, 406, 501])
+def test_repeated_failures_stop_the_host(env: Env, status: int) -> None:
+    """Politeness S2 and 8.1: any 5xx and other 4xx count in the failure streak."""
+    pages = [f"https://avril.ca/fr/p{n}.html" for n in range(10)]
+    env.web.routes.update({page: html(status_code=status) for page in pages})
+    failures = stops = 0
+    with env.client() as client:
+        for page in pages:
+            try:
+                client.get(AVRIL, page)
+            except RequestFailed:
+                failures += 1
+            except HostStopped:
+                stops += 1
+    assert (failures, stops) == (3, 7)
+    assert env.web.urls() == [ROBOTS, *pages[:3]]  # no retry of a 500, no 4th page
+
+
+def test_success_404_and_410_reset_the_failure_streak(env: Env) -> None:
+    answers = [500, 500, 404, 500, 500, 410, 500, 500, 200, 500, 500]
+    pages = [f"https://avril.ca/fr/p{n}.html" for n in range(len(answers))]
+    env.web.routes.update({p: html(status_code=s) for p, s in zip(pages, answers, strict=True)})
+    with env.client() as client:
+        for page in pages:
+            with contextlib.suppress(RequestFailed):
+                client.get(AVRIL, page)
+    assert env.web.urls() == [ROBOTS, *pages]  # never three failures in a row
+
+
+def test_body_failures_count_in_the_streak(env: Env) -> None:
+    env.configure(max_body_bytes=1024)
+    pages = [f"https://avril.ca/fr/p{n}.html" for n in range(4)]
+    env.web.routes.update({page: html("x" * 5000) for page in pages})
+    with env.client() as client:
+        for page in pages[:3]:
+            with pytest.raises(RequestFailed, match="too_large"):
+                client.get(AVRIL, page)
+        with pytest.raises(HostStopped):
+            client.get(AVRIL, pages[3])
