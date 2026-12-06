@@ -75,6 +75,14 @@ def last_probe(conn: sqlite3.Connection, host: str) -> datetime | None:
     return datetime.strptime(row[0], db.TIMESTAMP_FORMAT).replace(tzinfo=UTC)
 
 
+def is_challenge(signature: str) -> bool:
+    """A vendor or CAPTCHA signature, or a redirect to a challenge path. Not a status,
+    a redirect to another host or a login page, nor unparsable pages."""
+    if signature == "redirect:challenge-path":
+        return True
+    return not signature.startswith(("status:", "redirect:")) and "unparsable" not in signature
+
+
 def probe_site(
     conn: sqlite3.Connection, client: PoliteClient, run_id: int, site: Site, *, force: bool
 ) -> ProbeResult:
@@ -133,7 +141,7 @@ def probe_site(
     ).fetchone()
     signature = None if signature is None else signature[0]
     # A challenge is a vendor signature; a bare blocking status is a block, not a challenge.
-    challenge = signature is not None and not signature.startswith("status:")
+    challenge = signature is not None and is_challenge(signature)
     result = ProbeResult(
         site.key,
         host,

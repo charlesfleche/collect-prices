@@ -331,6 +331,7 @@ class PoliteClient:
             )
             if response.status in REDIRECT_STATUSES and "location" in response.headers:
                 target = urljoin(url, response.headers["location"])
+                self._check_redirect_target(url, target)
                 reason = challenges.detect_redirect(target)
                 if reason is None and _host(target) not in source.hosts:
                     reason = "redirect:other-host"
@@ -359,6 +360,15 @@ class PoliteClient:
                 return response
             raise RequestFailed(f"status {response.status} for {mask_url(url)}")
         raise RequestFailed(f"more than {self._net.max_redirects} redirects from {mask_url(url)}")
+
+    @staticmethod
+    def _check_redirect_target(url: str, target: str) -> None:
+        """No downgrade from https to http and no other port: a failure, not a block."""
+        before, after = urlsplit(url), urlsplit(target)
+        if before.scheme == "https" and after.scheme != "https":
+            raise RequestFailed(f"redirect from https to {after.scheme}: {mask_url(target)}")
+        if after.port != before.port:
+            raise RequestFailed(f"redirect to another port: {mask_url(target)}")
 
     def check_source(self, source: SourceSpec) -> None:
         """Raise ``Blocked`` if the breaker of the source is open or the source disabled."""
@@ -547,6 +557,10 @@ class PoliteClient:
             )
             return self._policy_from_state(state, "not modified")
         if 200 <= status < 300:
+            if "html" in response.headers.get("content-type", "").lower():
+                # RFC 9309 parses it anyway (no rules: allow all), but a person should
+                # look: robots.txt may redirect to a home or login page.
+                log.warning("robots-html host=%s url=%s: robots.txt answered HTML", host, url)
             body = decode_robots(response.body)
             self._conn.execute(
                 """UPDATE host_state SET robots_status = ?, robots_body = ?,

@@ -18,7 +18,7 @@ from collect_prices.basket import load_basket
 from collect_prices.config import Config, load_config, require_file
 from collect_prices.errors import CollectPricesError
 from collect_prices.probe import SITES, format_table
-from collect_prices.runs import AlreadyRunning
+from collect_prices.runs import AlreadyRunning, process_lock
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -187,12 +187,23 @@ def _probe(args: argparse.Namespace) -> int:
 
 def _source_reset(args: argparse.Namespace) -> int:
     config = _config(args)
-    conn = db.open_database(config.database)
-    try:
-        operations.reset_source(conn, args.source, input, print, db.utc_now())
-    finally:
-        conn.close()
+    # The lock keeps a reset from interleaving with a trip of a running collect.
+    with process_lock(config.state_dir):
+        conn = db.open_database(config.database)
+        try:
+            operations.reset_source(conn, args.source, _ask, print, db.utc_now())
+        finally:
+            conn.close()
     return EXIT_OK
+
+
+def _ask(question: str) -> str:
+    """input(), where the end of the input means "no" (review of milestone 2, N1)."""
+    try:
+        return input(question)
+    except EOFError:
+        print()
+        return ""
 
 
 def _not_implemented(name: str, milestone: int) -> Callable[[argparse.Namespace], int]:

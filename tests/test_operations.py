@@ -348,3 +348,50 @@ def test_probe_obeys_a_host_block_of_another_source(
     assert result.robots_result == "not probed"
     assert "avril_en" in (result.error or "")
     assert web.requests == []
+
+
+def test_source_reset_with_closed_stdin_changes_nothing(
+    config: Config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of milestone 2, N1: end of input means no."""
+    conn = db.open_database(config.database)
+    conn.execute("INSERT INTO source_state (source, breaker, reason) VALUES ('avril', 'open', 'x')")
+    conn.close()
+    path = tmp_path / "config.toml"
+    path.write_text(f'[paths]\nstate_dir = "{config.state_dir}"\n')
+
+    def closed(_prompt: str) -> str:
+        raise EOFError
+
+    monkeypatch.setattr("builtins.input", closed)
+    assert cli.main(["--config", str(path), "source", "reset", "avril"]) == cli.EXIT_OK
+    assert query(config, "SELECT breaker FROM source_state")[0][0] == "open"
+
+
+def test_source_reset_waits_for_a_running_collect(
+    config: Config, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Politeness N2: the reset takes the run lock."""
+    path = tmp_path / "config.toml"
+    path.write_text(f'[paths]\nstate_dir = "{config.state_dir}"\n')
+    caplog.set_level("INFO")
+    with runs.process_lock(config.state_dir):
+        assert cli.main(["--config", str(path), "source", "reset", "avril"]) == cli.EXIT_OK
+    assert "another run holds" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("signature", "challenge"),
+    [
+        ("cloudflare:body", True),
+        ("captcha:title", True),
+        ("redirect:challenge-path", True),
+        ("redirect:other-host", False),
+        ("redirect:login", False),
+        ("status:403", False),
+        ("3 unparsable responses in a row", False),
+    ],
+)
+def test_probe_challenge_column(signature: str, challenge: bool) -> None:
+    """Politeness N1: "challenge: yes" means a vendor or CAPTCHA signature only."""
+    assert probe.is_challenge(signature) is challenge

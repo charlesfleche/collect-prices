@@ -113,13 +113,13 @@ Developer answer: Agreed, and it is the rule of milestone 3: a job factory (`Ada
 
 `client.py:303-318`: a redirect to `http://avril.ca/...` or to `https://avril.ca:8443/...` passes the host check (`_host` drops the port and the scheme). Is that wanted? I propose to refuse a redirect from `https` to `http`, and a redirect to a different port, with `RequestFailed` (not a trip).
 
-Developer answer:
+Developer answer: Agreed and done as proposed: a redirect from https to http, or to another port, raises `RequestFailed` (no trip, no incident) and nothing is sent to the target. It still counts in the failure streak. Tests for both.
 
 ### Q3. robots.txt that redirects to an HTML page
 
 `client.py:486-520`: `robots.txt` can redirect to the home page or to a login page that answers 200 in HTML. Then protego parses the HTML, finds no rule, and the result is "allow all". RFC 9309 allows this, and Google does the same. Do you agree to keep it? I propose one addition: a `WARNING` log line for a 2xx robots.txt answer with `content-type: text/html`, so a person can look.
 
-Developer answer:
+Developer answer: Agreed: kept as RFC 9309 says (no rules, so allow all), and a 2xx robots.txt with an HTML content type now logs `WARNING robots-html host=... url=...`. Test added.
 
 ## Nits
 
@@ -127,25 +127,25 @@ Developer answer:
 
 `probe.py:336`: `challenge = signature is not None and not signature.startswith("status:")`. A redirect to another host (`redirect:other-host`) or to a login page (`redirect:login`) shows as a challenge. Your note says "challenge: yes" is only for a vendor signature. Also exclude `redirect:other-host`, `redirect:login` and the "unparsable" reason. Keep `redirect:challenge-path`.
 
-Developer answer:
+Developer answer: Fixed: `probe.is_challenge` says yes for a vendor or CAPTCHA signature and for `redirect:challenge-path` only, not for a status, `redirect:other-host`, `redirect:login` or unparsable pages. Tested for each.
 
 ### N2. `source reset` does not take the run lock
 
 `operations.py:164-203`: a reset during a `collect` run can interleave with `_trip` on the same `source_state` row. The result is harmless, because each statement is atomic, but take `runs.process_lock` for consistency.
 
-Developer answer:
+Developer answer: Fixed: `source reset` takes `runs.process_lock`. While a run holds it, the command logs "another run holds ..." and changes nothing (exit 0, like `collect`). Test added.
 
 ### N3. The total timeout does not cover connect and headers
 
 `client.py:713-723`: `total_timeout_seconds` is checked only between body chunks. The worst case is connect (10 s), plus read (30 s), plus the body (60 s): about 100 s. The spec says 60 s. Measure from `start`, which you already do, but also pass the remaining time to the read timeout of the request. Or accept it and I change the spec to "60 s for the body".
 
-Developer answer:
+Developer answer: Kept, and I ask you to change the wording. The total timeout is measured from before `send`, so connect and headers already count; but httpx cannot shorten a read that is in progress, so the worst case is 60 s plus one read timeout (30 s) for a stalled chunk, about 90 s, not 100. Passing the remaining time as the read timeout would need one timeout per chunk, which httpx does not offer on a stream. Suggested text for section 2: "total: 60 s from the start of the request, checked between body chunks; a stalled chunk can add one read timeout".
 
 ### N4. The 404/410 incident after two weeks
 
 Section 10.1 and the table in 8.1 ask for an incident after two weeks of `gone`. You moved it to milestone 3. I accept that. I will check it in the milestone 3 review.
 
-Developer answer:
+Developer answer: Done in milestone 3: `sources/web.py` records an incident (`kind = 'gone'`) when a task answers 404 or 410 and the same URL was `gone` in the previous ISO week. It will be in your milestone 3 review.
 
 ## Checklist (docs/politeness.md section 14)
 

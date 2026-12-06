@@ -844,3 +844,27 @@ def test_source_reset_clears_the_host_block(env: Env) -> None:
     operations.reset_source(env.conn, "avril", lambda _q: "yes", lambda _m: None, "now")
     with env.client() as client:
         assert client.get(other, PAGE2).status == 200
+
+
+@pytest.mark.parametrize(
+    ("location", "reason"),
+    [
+        ("http://avril.ca/fr/oeufs-12-456.html", "https to http"),
+        ("https://avril.ca:8443/fr/oeufs-12-456.html", "another port"),
+    ],
+)
+def test_redirect_downgrade_or_other_port_fails(env: Env, location: str, reason: str) -> None:
+    """Politeness Q2: a failure, not a block, and nothing is sent to the target."""
+    env.web.routes[PAGE] = httpx.Response(301, headers={"location": location})
+    with env.client() as client, pytest.raises(RequestFailed, match=reason):
+        client.get(AVRIL, PAGE)
+    assert env.web.urls() == [ROBOTS, PAGE]
+    assert env.count("incidents") == 0
+
+
+def test_robots_txt_in_html_is_logged(env: Env, caplog: pytest.LogCaptureFixture) -> None:
+    """Politeness Q3: kept as RFC 9309 says (no rules, allow all), with a WARNING."""
+    env.web.routes[ROBOTS] = html("<html><title>Accueil</title></html>")
+    with env.client() as client:
+        assert client.get(AVRIL, PAGE).status == 200
+    assert "robots-html host=avril.ca" in caplog.text
