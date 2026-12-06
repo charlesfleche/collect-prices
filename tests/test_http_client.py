@@ -815,3 +815,32 @@ def test_not_before_far_beyond_the_clamp_is_skew(env: Env) -> None:
     with env.client() as client, pytest.raises(HostStopped, match="clock skew"):
         client.get(AVRIL, PAGE2)
     assert env.count("incidents", "kind = 'clock_skew'") == 1
+
+
+def test_a_trip_blocks_the_host_for_every_source(env: Env) -> None:
+    """Politeness S5 and 9.1: the site blocked the IP address, not the source name."""
+    other = SourceSpec("avril_en", frozenset({"avril.ca"}))
+    env.web.routes[PAGE] = html(status_code=403)
+    with env.client() as client:
+        with pytest.raises(Blocked):
+            client.get(AVRIL, PAGE)
+        with pytest.raises(HostStopped, match="source avril"):
+            client.get(other, PAGE2)
+    with env.client() as client, pytest.raises(HostStopped, match="source avril"):
+        client.get(other, PAGE2)  # a later run in the same week
+    assert env.web.urls() == [ROBOTS, PAGE]
+    env.clock.advance(7 * 86400)  # next week: the breaker closes by itself for one try
+    with env.client() as client:
+        assert client.get(other, PAGE2).status == 200
+
+
+def test_source_reset_clears_the_host_block(env: Env) -> None:
+    from collect_prices import operations
+
+    other = SourceSpec("avril_en", frozenset({"avril.ca"}))
+    env.web.routes[PAGE] = html(status_code=403)
+    with env.client() as client, pytest.raises(Blocked):
+        client.get(AVRIL, PAGE)
+    operations.reset_source(env.conn, "avril", lambda _q: "yes", lambda _m: None, "now")
+    with env.client() as client:
+        assert client.get(other, PAGE2).status == 200

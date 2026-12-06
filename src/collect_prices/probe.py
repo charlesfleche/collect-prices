@@ -89,6 +89,9 @@ def probe_site(
         client.check_source(spec)
     except Blocked as error:
         return ProbeResult(site.key, host, "not probed", None, None, False, error=str(error))
+    if (blocked_by := client.host_blocked_by(host)) is not None:
+        detail = f"host blocked after a breaker trip of source {blocked_by}"
+        return ProbeResult(site.key, host, "not probed", None, None, False, error=detail)
     blocked_before = conn.execute(
         "SELECT at FROM incidents WHERE source = ? AND kind = 'breaker' AND acknowledged = 0"
         " ORDER BY at DESC",

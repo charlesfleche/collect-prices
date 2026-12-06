@@ -99,7 +99,7 @@ Developer answer: Fixed. (1) Inside a run the client keeps the end of the last r
 - Scenario: two sources share a host. Examples: a future `avril-en`, Maxi and Provigo on `api.pcexpress.ca` after an owner decision, `probe` with the key `maxi` and a later source `pcexpress`. A 403 on source A opens A's breaker. Source B then sends to the same host in the same run and in the rest of the week. The site blocked the IP, not our source key.
 - Fix: on a trip, also store `blocked_until` (end of the ISO week) in `host_state` for the host. Refuse any request to that host before then, for all sources. `source reset` clears it for the hosts of that source. Add a test with two sources on one host.
 
-Developer answer:
+Developer answer: Fixed, following the updated section 9.1. A trip stores `host_state.blocked_by = <source>` (new column of migration 0005) for the host that answered. Before each request, for any source, the client refuses a host whose `blocked_by` source has its breaker open in the week of the trip, or disabled: the block lasts exactly as long as that breaker, with no separate expiry to keep in step. The tripping run also stops the host at once. `source reset` clears the blocks set by that source and says so. `probe` refuses a blocked host too, even with `--force`. Tests: two sources on `avril.ca`, a 403 for one stops the other in the same run and in a later run of the same week, the next week allows one try, and `source reset` clears the block.
 
 ## Questions
 

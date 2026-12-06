@@ -331,3 +331,20 @@ def test_a_killed_run_is_closed_by_the_next_one(config: Config, clock: FakeClock
     row = conn.execute("SELECT status, error_text FROM runs WHERE id = ?", (stale,)).fetchone()
     assert tuple(row) == ("failed", "interrupted")
     conn.close()
+
+
+def test_probe_obeys_a_host_block_of_another_source(
+    config: Config, env: operations.Environment, web: FakeWeb
+) -> None:
+    setup_sites(web)
+    conn = db.open_database(config.database)
+    conn.execute(
+        "INSERT INTO source_state (source, breaker, opened_at, opened_week)"
+        " VALUES ('avril_en', 'disabled', '2026-11-30T10:00:00Z', '2026-W49')"
+    )
+    conn.execute("INSERT INTO host_state (host, blocked_by) VALUES ('avril.ca', 'avril_en')")
+    conn.close()
+    (result,) = operations.run_probe(config, env, ["avril"], force=True)
+    assert result.robots_result == "not probed"
+    assert "avril_en" in (result.error or "")
+    assert web.requests == []

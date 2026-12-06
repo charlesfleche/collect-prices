@@ -697,6 +697,7 @@ class PoliteClient:
         host = _host(url)
         if host in self._stopped:
             raise HostStopped(f"{host}: {self._stopped[host]}")
+        self._check_host_block(host)
         self._check_not_before(source, host)
         left = self.budget_left(host)
         if left <= 0:
@@ -861,6 +862,27 @@ class PoliteClient:
             limit = timedelta(seconds=MAX_RETRY_AFTER) + SKEW_LIMIT
             self._check_skew(source, host, not_before, "not_before", limit)
             self._stop_host(host, f"not before {format_timestamp(not_before)} (Retry-After)")
+
+    def host_blocked_by(self, host: str) -> str | None:
+        """The source whose breaker trip blocks ``host`` for every source, or None.
+
+        The block lasts as long as that breaker: open in the week of the trip, or
+        disabled until ``source reset`` (politeness 9.1). The site blocked the IP
+        address, not a source name.
+        """
+        row = self._conn.execute(
+            """SELECT h.blocked_by FROM host_state h
+               JOIN source_state s ON s.source = h.blocked_by
+               WHERE h.host = ? AND (s.breaker = 'disabled'
+                 OR (s.breaker = 'open' AND s.opened_week = ?))""",
+            (host, iso_week(self._clock.now())),
+        ).fetchone()
+        return None if row is None else row[0]
+
+    def _check_host_block(self, host: str) -> None:
+        blocked_by = self.host_blocked_by(host)
+        if blocked_by is not None:
+            self._stop_host(host, f"blocked after a breaker trip of source {blocked_by}")
 
     def _check_skew(
         self, source: SourceSpec, host: str, moment: datetime, what: str, limit: timedelta
@@ -1049,6 +1071,11 @@ class PoliteClient:
             raw_path=raw_path,
         )
         self._blocked.add(source.key)
+        self._conn.execute("INSERT OR IGNORE INTO host_state (host) VALUES (?)", (host,))
+        self._conn.execute(
+            "UPDATE host_state SET blocked_by = ? WHERE host = ?", (source.key, host)
+        )
+        self._stopped.setdefault(host, f"blocked after a breaker trip of source {source.key}")
         if headers is not None:
             try:
                 wait = parse_retry_after(headers.get("retry-after"), now)
