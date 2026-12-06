@@ -76,10 +76,62 @@ def test_unparsable_pages(fixture: str, reason: str) -> None:
         parse(fixture)
 
 
-def test_price_with_three_decimals_is_refused() -> None:
-    body = (FIXTURES / "microdata.html").read_bytes().replace(b"11.99 ", b"11.999")
-    with pytest.raises(Unparsable, match="not a price"):
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("12.990000", "12.99"), ("11.995", "12.00"), ("11.994", "11.99"), ("7", "7.00")],
+)
+def test_a_machine_decimal_is_rounded_to_cents(value: str, expected: str) -> None:
+    """Review m3 Q3: structured data may carry "12.990000"."""
+    body = (FIXTURES / "microdata.html").read_bytes().replace(b"11.99 ", value.encode())
+    _info, reading = AvrilAdapter().parse(URL, body)
+    assert reading.shelf_price == Decimal(expected)
+
+
+@pytest.mark.parametrize("value", ["0", "0.00", "0,00 $", "-1", "1e3", "NaN"])
+def test_a_price_of_zero_or_strange_is_refused(value: str) -> None:
+    """Review m3 S2: a shop shows 0 for a product that cannot be bought."""
+    body = (FIXTURES / "microdata.html").read_bytes().replace(b"11.99 ", value.encode())
+    with pytest.raises(Unparsable, match="price"):
         AvrilAdapter().parse(URL, body)
+
+
+RELATED = b"""<div class="block related">
+  <div class="price-box" data-product-id="%s">
+    <span data-price-amount="%s" data-price-type="finalPrice"></span>
+    <span data-price-amount="%s" data-price-type="oldPrice"></span>
+  </div>
+</div>
+</body>"""
+
+
+def test_a_related_product_on_sale_is_not_the_sale_of_the_product() -> None:
+    """Review m3 S1: only the price box whose final price is the shelf price counts."""
+    body = (FIXTURES / "microdata.html").read_bytes()
+    body = body.replace(b"</body>", RELATED % (b"77", b"3.49", b"7.99"))
+    _info, reading = AvrilAdapter().parse(URL, body)
+    assert (reading.regular_price, reading.on_sale) == (None, False)
+    # Two related products on sale: still not refused.
+    body = body.replace(b"</body>", RELATED % (b"78", b"2.49", b"5.99"))
+    _info, reading = AvrilAdapter().parse(URL, body)
+    assert reading.on_sale is False
+
+
+def test_the_sale_of_the_product_with_a_related_block() -> None:
+    body = (FIXTURES / "sale.html").read_bytes()
+    body = body.replace(b"</body>", RELATED % (b"77", b"3.49", b"7.99"))
+    _info, reading = AvrilAdapter().parse(URL, body)
+    assert (reading.shelf_price, reading.regular_price, reading.on_sale) == (
+        Decimal("1.79"),
+        Decimal("2.49"),
+        True,
+    )
+
+
+def test_boxes_at_the_same_price_that_disagree_give_no_sale() -> None:
+    body = (FIXTURES / "sale.html").read_bytes()
+    body = body.replace(b"</body>", RELATED % (b"77", b"1.79", b"1.99"))
+    _info, reading = AvrilAdapter().parse(URL, body)
+    assert reading.on_sale is False
 
 
 @pytest.mark.parametrize(

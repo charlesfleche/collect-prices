@@ -10,8 +10,9 @@ Rules of docs/politeness.md 13.1: French pages only, product pages only, never
 ``/catalogsearch/``; product URLs come from the sitemap during matching.
 """
 
+import logging
 import re
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, ClassVar
 
 from collect_prices.money import PriceParseError, parse_price
@@ -26,6 +27,8 @@ from collect_prices.sources.structured import (
 )
 from collect_prices.sources.web import WebAdapter
 from collect_prices.units import UnitParseError, find_size, parse_size
+
+log = logging.getLogger(__name__)
 
 _PRODUCT_URL = re.compile(r"^https://avril\.ca/fr/[a-z0-9][a-z0-9-]*\.html$")
 _SKU_IN_URL = re.compile(r"-(\d+(?:-\d+)?)\.html$")
@@ -46,15 +49,38 @@ def _text(value: Any) -> str | None:
     return None
 
 
+_MACHINE_DECIMAL = re.compile(r"^[0-9]+(?:\.[0-9]+)?$")
+
+
 def _price(value: Any, what: str) -> Decimal:
+    """A price from structured data: a JSON number, a machine decimal or a label.
+
+    A machine decimal such as "12.990000" is rounded to cents, half up (review m3
+    Q3). A price of 0 or less is refused: shops show 0 for a product that cannot
+    be bought (review m3 S2).
+    """
     if isinstance(value, (int, Decimal)) and not isinstance(value, bool):
         value = str(value)
     if not isinstance(value, str):
         raise Unparsable(f"{what} missing")
+    text = value.strip()
+    if _MACHINE_DECIMAL.match(text):
+        price = Decimal(text).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    else:
+        try:
+            price = parse_price(text)
+        except PriceParseError as error:
+            raise Unparsable(f"{what} {value!r} is not a price") from error
+    if price <= 0:
+        raise Unparsable(f"{what} {value!r} is not a positive price")
+    return price
+
+
+def _amount(value: str) -> Decimal | None:
     try:
-        return parse_price(value.strip())
-    except PriceParseError as error:
-        raise Unparsable(f"{what} {value!r} is not a price") from error
+        return _price(value, "price box")
+    except Unparsable:
+        return None
 
 
 def _in_stock(value: Any) -> bool | None:
@@ -195,11 +221,24 @@ class AvrilAdapter(WebAdapter):
 
     @staticmethod
     def _regular_price(page: PageData, price: Decimal) -> Decimal | None:
-        """The price before a sale, from Magento's oldPrice box, if higher."""
-        olds = {value.strip() for value in page.price_boxes.get("oldPrice", [])}
-        if not olds:
+        """The price before a sale, from the oldPrice of Magento's price box, if higher.
+
+        A page also shows price boxes of related products. Only a box whose
+        finalPrice is the shelf price can be the box of the product. If such boxes
+        disagree on the old price, the sale is unknown: no regular price, rather
+        than the sale of another product (review m3 S1).
+        """
+        olds: set[Decimal | None] = set()
+        for types in page.price_boxes.values():
+            finals = {_amount(value) for value in types.get("finalPrice", [])}
+            if finals != {price}:
+                continue
+            olds |= {_amount(value) for value in types.get("oldPrice", [])}
+            if not types.get("oldPrice"):
+                olds.add(price)  # this box says: no sale
+        if len(olds) != 1 or None in olds:
+            if olds:
+                log.info("avril: price boxes disagree on the regular price, no sale recorded")
             return None
-        if len(olds) != 1:
-            raise Unparsable("several regular prices")
-        regular = _price(olds.pop(), "regular price")
-        return regular if regular > price else None
+        regular = olds.pop()
+        return regular if regular is not None and regular > price else None

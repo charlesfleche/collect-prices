@@ -32,8 +32,11 @@ class PageData:
     json_ld_errors: int = 0
     microdata: list[MicrodataItem] = field(default_factory=list)
     meta: dict[str, list[str]] = field(default_factory=dict)  # og:*, product:* properties
-    # Magento price boxes: data-price-type ("finalPrice", "oldPrice") -> amounts.
-    price_boxes: dict[str, list[str]] = field(default_factory=dict)
+    # Magento price amounts, grouped by price box: the data-product-id of the nearest
+    # enclosing element (None outside any), then data-price-type ("finalPrice",
+    # "oldPrice") -> amounts. A page has one box for the product and one for each
+    # related product it shows.
+    price_boxes: dict[str | None, dict[str, list[str]]] = field(default_factory=dict)
 
 
 class _Extractor(HTMLParser):
@@ -45,6 +48,7 @@ class _Extractor(HTMLParser):
         self._items: list[MicrodataItem] = []
         self._text: list[list[str]] = []
         self._script: list[str] | None = None
+        self._box_ids: list[tuple[int, str]] = []  # (stack depth, data-product-id)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         values = {name: value or "" for name, value in attrs}
@@ -55,9 +59,11 @@ class _Extractor(HTMLParser):
                 values.get("content", "").strip()
             )
         if "data-price-type" in values and "data-price-amount" in values:
-            self.data.price_boxes.setdefault(values["data-price-type"], []).append(
-                values["data-price-amount"]
-            )
+            box = self._box_ids[-1][1] if self._box_ids else None
+            types = self.data.price_boxes.setdefault(box, {})
+            types.setdefault(values["data-price-type"], []).append(values["data-price-amount"])
+        if "data-product-id" in values and tag not in _VOID:
+            self._box_ids.append((len(self._stack), values["data-product-id"].strip()))
 
         itemprop = values.get("itemprop")
         new_item: MicrodataItem | None = None
@@ -95,6 +101,8 @@ class _Extractor(HTMLParser):
             return  # a stray end tag
         while self._stack:
             open_tag, item, waiting = self._stack.pop()
+            if self._box_ids and self._box_ids[-1][0] == len(self._stack):
+                self._box_ids.pop()
             if waiting is not None:
                 text = " ".join("".join(self._text.pop()).split())
                 self._add(waiting, text)

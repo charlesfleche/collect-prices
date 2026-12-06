@@ -75,6 +75,8 @@ class WebAdapter(ABC):
             raise RequestFailed(f"304 without a previous reading for {task.url}")
         try:
             info, reading = self.parse(response.url, response.body)
+            if reading.shelf_price <= 0:  # for every adapter (review m3 S2)
+                raise Unparsable(f"shelf price {reading.shelf_price} is not positive")
         except Unparsable as error:
             # The validators are not kept: next week asks in full (politeness 10.2).
             client.report_unparsable(spec, task.url, response.body)  # may trip the breaker
