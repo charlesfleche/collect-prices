@@ -1,0 +1,34 @@
+# Example configuration of collect-prices. Copy it to config.toml (ignored by git)
+# or point to it with --config or the COLLECT_PRICES_CONFIG environment variable.
+#
+# Unknown keys are errors. Relative paths are relative to the directory of this
+# file, except paths.database, which is relative to the state directory.
+
+[paths]
+# Directory for the database, the lock file and the raw responses. Default: the
+# STATE_DIRECTORY environment variable that systemd sets (/var/lib/collect-prices
+# with StateDirectory=collect-prices), else "state" next to this file.
+# state_dir = "state"
+
+# SQLite database, relative to the state directory. Default: "collect-prices.sqlite".
+# database = "collect-prices.sqlite"
+
+# Reference basket loaded by `collect-prices load-basket`.
+# Default: "data/reference/nnfb_2019_basket.csv".
+# basket_csv = "data/reference/nnfb_2019_basket.csv"
+
+[network]
+# Identification sent in the User-Agent and From headers (docs/politeness.md,
+# section 3). The collector refuses to send any request while these are empty or
+# use example.com, example.org or localhost. The URL must point to a page that says
+# what the collector does and how to ask the owner to stop it.
+contact_url = "https://example.org/collect-prices"
+contact_email = "prices@example.org"
+
+# One table per source. "enabled" is required; the other keys belong to the adapter
+# of the source (milestone 3) and are checked by it.
+[sources.manual]
+enabled = true
+
+[sources.avril]
+enabled = false
