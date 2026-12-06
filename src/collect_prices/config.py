@@ -14,6 +14,7 @@ import re
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
+from importlib import resources
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -24,7 +25,18 @@ DEFAULT_CONFIG = Path("config.toml")
 STATE_DIRECTORY_ENV = "STATE_DIRECTORY"
 DEFAULT_STATE_DIR = Path("state")
 DEFAULT_DATABASE = Path("collect-prices.sqlite")
-DEFAULT_BASKET_CSV = Path("data/reference/nnfb_2019_basket.csv")
+
+
+def packaged_file(name: str) -> Path:
+    """A reference file shipped in the package (``collect_prices/data/reference``).
+
+    The reference data is part of the program, so the deployed service needs no copy
+    step (review of milestone 1, S5).
+    """
+    return Path(str(resources.files("collect_prices.data.reference").joinpath(name)))
+
+
+DEFAULT_BASKET_CSV = packaged_file("nnfb_2019_basket.csv")
 MIB = 1024 * 1024
 
 # docs/politeness.md section 13.4: these sources stay disabled until the owner decides
@@ -158,7 +170,9 @@ def parse_config(
     else:
         state_dir = base_dir / DEFAULT_STATE_DIR
     database = state_dir / _string(paths, "database", "paths.", default=str(DEFAULT_DATABASE))
-    basket_csv = base_dir / _string(paths, "basket_csv", "paths.", default=str(DEFAULT_BASKET_CSV))
+    basket_csv = DEFAULT_BASKET_CSV
+    if "basket_csv" in paths:
+        basket_csv = base_dir / _string(paths, "basket_csv", "paths.")
 
     metrics = _table(data, "metrics")
     _check_keys(metrics, {"textfile_path"}, "metrics.")

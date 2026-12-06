@@ -4,6 +4,7 @@ import pytest
 
 from collect_prices.config import (
     CONFIG_ENV,
+    DEFAULT_BASKET_CSV,
     STATE_DIRECTORY_ENV,
     ConfigError,
     find_config_file,
@@ -18,7 +19,8 @@ def test_example_config_loads() -> None:
     config = load_config(REPO / "config.example.toml", environ={})
     assert config.state_dir == REPO / "state"
     assert config.database == REPO / "state" / "collect-prices.sqlite"
-    assert config.basket_csv == REPO / "data/reference/nnfb_2019_basket.csv"
+    assert config.basket_csv == DEFAULT_BASKET_CSV
+    assert config.basket_csv.is_file()
     assert config.basket_csv.is_file()
     assert config.network.contact_email == "prices@example.org"
     assert config.network.min_delay_seconds == 45

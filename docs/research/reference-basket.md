@@ -12,10 +12,10 @@ We also want a public price series to compare our prices with the Quebec and Can
 ## Decision
 
 - **Primary list: Health Canada, 2019 National Nutritious Food Basket (NNFB).** 61 food items.
-  File: `data/reference/nnfb_2019_basket.csv`.
+  File: `src/collect_prices/data/reference/nnfb_2019_basket.csv`.
 - **Benchmark: Statistics Canada table 18-10-0245-01, "Monthly average retail prices for selected products".**
   110 products (106 food, 4 non-food), monthly, Quebec and Canada series.
-  File: `data/reference/statcan_18100245_products.csv`.
+  File: `src/collect_prices/data/reference/statcan_18100245_products.csv`.
 
 We map each NNFB item to the nearest StatCan product. 56 of 61 items have a StatCan product:
 37 are an exact match and 19 are an approximate match. 5 items have no StatCan product
@@ -69,7 +69,7 @@ API alternative: the StatCan Web Data Service gives one series by vector ID, for
 `https://www150.statcan.gc.ca/t1/wds/rest/getDataFromVectorsAndLatestNPeriods` (POST, JSON body
 `[{"vectorId":1159447154,"latestN":12}]` for eggs in Quebec). The zip file is simpler for a monthly batch job.
 
-Quebec vector IDs: see column `vector_quebec` in `data/reference/statcan_18100245_products.csv`
+Quebec vector IDs: see column `vector_quebec` in `src/collect_prices/data/reference/statcan_18100245_products.csv`
 (Canada: column `vector_canada`). Examples for Quebec:
 
 - eggs, 1 dozen: `v1159447154`
@@ -133,10 +133,10 @@ Note: some product names in the CSV end with a space (for example `"Brown rice, 
 
 ## Files
 
-- `data/reference/nnfb_2019_basket.csv`: 61 items. Columns: `item_id`, `official_name` (official Health Canada name),
+- `src/collect_prices/data/reference/nnfb_2019_basket.csv`: 61 items. Columns: `item_id`, `official_name` (official Health Canada name),
   `name_en`, `name_fr`, `category`, `reference_quantity`, `reference_unit`, `normalization_unit`, `size_basis`,
   `statcan_product`, `statcan_match`, `statcan_vector_quebec`, `statcan_vector_canada`, `notes`.
-- `data/reference/statcan_18100245_products.csv`: 110 StatCan products. Columns: `statcan_member_id`,
+- `src/collect_prices/data/reference/statcan_18100245_products.csv`: 110 StatCan products. Columns: `statcan_member_id`,
   `product_name`, `size_quantity`, `size_unit`, `normalization_unit`, `size_method`, `is_food`,
   `vector_quebec`, `vector_canada`, `latest_ref_date`, `latest_price_quebec_cad`, `latest_price_canada_cad`
   (latest values: October 2026).

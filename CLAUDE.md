@@ -25,7 +25,8 @@ does not block a commit. Every commit must pass them.
 - `src/collect_prices/migrations/NNNN_name.sql`: schema migrations, applied in order.
 - `tests/`: pytest. Tests never use the network; adapters use recorded responses in
   `tests/fixtures/`.
-- `data/reference/`: the basket and the StatCan product list (research output).
+- `src/collect_prices/data/reference/`: the basket and the StatCan product list
+  (research output), shipped in the package and read with `importlib.resources`.
 - `config.example.toml`: documented configuration. Local `config.toml` and `state/` are
   ignored by git.
 

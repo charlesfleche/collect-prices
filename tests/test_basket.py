@@ -6,9 +6,9 @@ import pytest
 
 from collect_prices import db
 from collect_prices.basket import CSV_COLUMNS, BasketError, LoadResult, load_basket, read_basket
+from collect_prices.config import DEFAULT_BASKET_CSV
 
-REPO = Path(__file__).resolve().parent.parent
-BASKET_CSV = REPO / "data" / "reference" / "nnfb_2019_basket.csv"
+BASKET_CSV = DEFAULT_BASKET_CSV
 
 ROW = {
     "item_id": "milk_2pct",

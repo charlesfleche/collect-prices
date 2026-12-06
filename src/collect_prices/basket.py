@@ -1,4 +1,4 @@
-"""Load the reference basket CSV (``data/reference/nnfb_2019_basket.csv``) into the database.
+"""Load the reference basket CSV (``collect_prices/data/reference/nnfb_2019_basket.csv``).
 
 The load is an idempotent upsert: a second load of the same file changes nothing. An
 item that is no longer in the file becomes inactive; it is not deleted, because matches

@@ -14,8 +14,8 @@
 # database = "collect-prices.sqlite"
 
 # Reference basket loaded by `collect-prices load-basket`.
-# Default: "data/reference/nnfb_2019_basket.csv".
-# basket_csv = "data/reference/nnfb_2019_basket.csv"
+# Default: the copy shipped in the package (collect_prices/data/reference/).
+# basket_csv = "my-basket.csv"
 
 [network]
 # Identification sent in the User-Agent and From headers (docs/politeness.md,

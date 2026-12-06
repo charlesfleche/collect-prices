@@ -6,7 +6,7 @@ The orchestrator wrote this document after the two research reports in `docs/res
 
 At the start of the project, the owner was away. The orchestrator took these decisions. After the owner answers the questions in `docs/owner-questions.md`, each decision can change.
 
-1. The reference basket is Health Canada's 2019 National Nutritious Food Basket, in `data/reference/nnfb_2019_basket.csv`. Statistics Canada table 18-10-0245-01 is the benchmark.
+1. The reference basket is Health Canada's 2019 National Nutritious Food Basket, in `src/collect_prices/data/reference/nnfb_2019_basket.csv`. Statistics Canada table 18-10-0245-01 is the benchmark.
 2. The collector never gets around a technical protection. It obeys robots.txt. It does not use a headless browser to pass a Cloudflare or Akamai challenge. It does not fake a browser User-Agent. If a site refuses the server, the source stays disabled until the owner decides.
 3. The first automatic source is Avril, because it is the only nearby store that answered a plain client and that robots.txt allows.
 4. A manual source lets a person enter shelf prices from a CSV file. It covers Le Détour, Adonis, Rachelle-Béry, Costco and the check of online prices against shelf prices.
@@ -26,7 +26,7 @@ The code is a Python package, `collect_prices`, in a `src/` layout, with one com
 | `http` | The only way for code to reach the network. Owned by the good-citizen agent's rules in `docs/politeness.md`. |
 | `scheduler` | Spreads the weekly work over the week. Keeps its state in the database, so a stopped run continues at the next run. |
 | `sources` | One module per source, with a common interface and a registry. A new source is one new module plus one configuration entry. |
-| `matching` | Links each basket item to one or more products of each source. Search helpers propose candidates. A person accepts them in `data/matches/<source>.csv`, which is under version control. |
+| `matching` | Links each basket item to one or more products of each source. Search helpers propose candidates. A person accepts them in `src/collect_prices/data/matches/<source>.csv`, which is under version control and ships in the package. |
 | `benchmark` | Imports the Statistics Canada Quebec series for the basket items. |
 | `export` | CSV files, an Excel workbook (openpyxl), and an update of a Google Sheet (Google service account, optional dependency). |
 | `report` | Standalone HTML pages with inline SVG and no JavaScript library: basket cost per store, price per normalized unit per item, evolution over time, comparison with the StatCan benchmark. |
@@ -45,6 +45,10 @@ The code is a Python package, `collect_prices`, in a `src/` layout, with one com
 - `benchmark_prices`: StatCan product, geography, month, price.
 
 The database keeps every observation. Reports and exports compute from it, so a change in normalization rules does not need a new collection.
+
+## Reference data
+
+The reference CSV files (the basket, the StatCan product list, and later the accepted matches) live in `src/collect_prices/data/` and ship in the package. The code reads them with `importlib.resources`, so the deployed service needs no copy step. A configuration key (for example `paths.basket_csv`) can point to another file. The developer chose this after the review of milestone 1 (finding S5).
 
 ## Weekly spread
 

@@ -11,10 +11,7 @@ REPO = Path(__file__).resolve().parent.parent
 @pytest.fixture
 def config(tmp_path: Path) -> Path:
     path = tmp_path / "config.toml"
-    path.write_text(
-        '[paths]\nstate_dir = "state"\n'
-        f'basket_csv = "{REPO / "data/reference/nnfb_2019_basket.csv"}"\n'
-    )
+    path.write_text('[paths]\nstate_dir = "state"\n')
     return path
 
 
