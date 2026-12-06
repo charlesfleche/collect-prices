@@ -33,7 +33,7 @@ The code is a Python package, `collect_prices`, in a `src/` layout, with one com
 
 ## Data model
 
-- `sources`: a banner and a store (name, address, the identifier the website uses).
+- `sources`: a banner and a store (name, address, the identifier the website uses). One source is one store and one configuration key. The manual source is not one source: each store that a person visits has its own key (for example `[sources.adonis_verdun]` with `adapter = "manual"`), and the manual CSV has a `source` column with that key. So a product id is unique per store, and the reports compare stores, not input methods. The developer decided this after the review of milestone 1 (question Q2).
 - `basket_items`: the rows of the reference basket.
 - `products`: a product of one source (source product id, name, brand, size text, parsed quantity and unit, URL).
 - `item_matches`: basket item to product, with a confidence and the person who accepted it.
