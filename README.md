@@ -1,0 +1,151 @@
+# collect-prices
+
+collect-prices records the prices of a grocery basket at stores near Pointe-Saint-Charles, Montreal, every week. It compares the stores and follows the prices over time.
+
+- The basket is the Montreal Nutritious Food Basket (2019): 61 items, each with a reference quantity, such as 4 L of milk.
+- A source is one store. The program reads a store website once a week per product, slowly and politely. A person can also enter the prices of a store that has no website.
+- The benchmark is the monthly average price for Quebec from Statistics Canada, table 18-10-0245-01.
+- The outputs are static HTML report pages, an xlsx file, CSV files and an optional Google Sheet.
+
+Design documents:
+
+- `docs/brief.md`: the request of the owner.
+- `docs/architecture.md`: the decisions and the price rules.
+- `docs/politeness.md`: the rules that keep the collector a good citizen of the sites it reads.
+- `docs/adding-a-source.md`: how to add a store.
+- `docs/runbook.md`: the procedures for problems on the server.
+
+## Quick start on your machine
+
+You need uv. These commands use the network only to install the dependencies. They send no request to a store.
+
+```sh
+uv sync --all-extras
+uv run collect-prices demo-report /tmp/demo-report   # invented stores and prices
+xdg-open /tmp/demo-report/index.html
+```
+
+A copy of the demo report is in `docs/demo-report/`.
+
+To work with your own data:
+
+```sh
+cp config.example.toml config.toml      # then edit contact_url and contact_email
+uv run collect-prices init-db
+uv run collect-prices load-basket
+uv run collect-prices manual-template --source adonis_verdun -o visit.csv
+# Fill in visit.csv in a spreadsheet, then:
+uv run collect-prices import-manual visit.csv
+uv run collect-prices report reports/
+```
+
+Do not run `collect` or `probe` from your machine. They send requests from your IP address, with a database that the server does not know (`docs/politeness.md`, section 5).
+
+Development: `git config core.hooksPath .githooks` once per clone. Each commit then passes `uv run ruff check`, `uv run ruff format --check`, `uv run ty check` and `uv run pytest`.
+
+## Install on the server
+
+The server runs Debian 13. The Ansible role draft is in `deploy/ansible/collect_prices/`. It follows the conventions of the `ansible-automation` repository. Copy it to `roles/collect_prices` of that repository, and add a play with the `systemd_handlers` and `collect_prices` roles for the host.
+
+The server builds nothing: Debian has no uv package, and the server cannot read this private repository. You build on your machine, and the role copies the result.
+
+1. On your machine, run `deploy/build.sh`. It writes the wheel and `requirements.txt` (with hashes) to `dist/`. By default, the role reads `../collect-prices/dist` from the directory of the playbook, so keep the two repositories side by side, or set `collect_prices_dist_dir`.
+2. In `group_vars`, set `collect_prices_contact_url` and `collect_prices_contact_email`. The play fails while they are empty. The URL must point to a page that says what the collector does and how to ask you to stop it.
+3. Set `collect_prices_sources`, the list of stores (see `defaults/main.yml`). For the Google Sheet, set `collect_prices_gsheet_spreadsheet_id` and the vaulted `collect_prices_google_key`, the JSON key of the service account.
+4. Run `uv run molecule converge -- --tags collect_prices` first. In Molecule, only the manual sources stay enabled and there is no Google export, so no request leaves the VM.
+5. Run `ansible-playbook playbook.yml --tags collect_prices`.
+
+The role installs the program in `/opt/collect-prices/venv` and the configuration in `/etc/collect-prices/config.toml`. The units go to `/etc/systemd/system/`, and `deploy/systemd/` has copies with the default values. The database is `/var/lib/collect-prices/collect-prices.sqlite`.
+
+- `collect-prices-collect.timer` starts the collection 4 times a day at odd minutes, with a random delay. Each run does its share of the work of the week.
+- `collect-prices-export.timer` starts at 03:41. It writes the report and the xlsx file to `/var/www/collect-prices`. Then it updates the Google Sheet, if you configured one.
+- `collect-prices-run` runs any other command as the service, with the same database: `sudo collect-prices-run <command>`.
+
+`deploy/caddy/collect-prices.caddy.example` is an example Caddy site that serves the report over Wireguard only.
+
+## First run on the server
+
+Do these steps in order, after the first deployment. Each step sends few requests. Wait for the result of a step before the next.
+
+1. Probe the candidate sites from the network of the server:
+
+   ```sh
+   sudo collect-prices-run probe
+   ```
+
+   For each site, the command reads robots.txt and at most one page, and says whether the site answers. It refuses a site probed less than 30 days ago.
+
+2. Enable a store that answers. Add it to `collect_prices_sources` with `enabled: true`, and deploy. Only the adapters that exist can be enabled (today: `avril`, `manual` and `statcan`).
+
+3. Find its products:
+
+   ```sh
+   sudo collect-prices-run match suggest --source avril
+   ```
+
+   The command reads the sitemap of the site once (at most once per 30 days) and proposes product URLs for each basket item.
+
+4. Accept the matches. Open each proposed page in your browser and check the product. Write the products that you accept in `src/collect_prices/data/matches/avril.csv` of this repository (see `docs/adding-a-source.md`, step 5). Commit the file, run `deploy/build.sh` and deploy again.
+
+5. Check the plan of the first collect. It sends no request:
+
+   ```sh
+   sudo collect-prices-run collect --dry-run
+   ```
+
+6. Start the first collect with the service itself, and follow its log:
+
+   ```sh
+   sudo systemctl start collect-prices-collect.service
+   journalctl -u collect-prices-collect.service -f
+   ```
+
+   A run reads only its share of the week. The other runs of the week read the rest.
+
+7. Check the result:
+
+   ```sh
+   systemctl list-timers 'collect-prices*'
+   cat /var/lib/prometheus/node-exporter/collect_prices.prom
+   sudo systemctl start collect-prices-export.service
+   ```
+
+   Then open the report (`/var/www/collect-prices/index.html`, or the Caddy site). The "Sources and data quality" page lists the incidents and the items without a match.
+
+## Add a store
+
+Read `docs/adding-a-source.md`. A store that a person visits needs one configuration entry. A store whose site an adapter reads needs a configuration entry and a matches file. A new kind of site needs a new adapter and a review of the site against `docs/politeness.md`.
+
+To enter the prices of a visit on the server:
+
+```sh
+sudo collect-prices-run manual-template --source adonis_verdun > visit.csv
+# Fill in visit.csv, then copy it where the service can read it:
+sudo install -D -m 644 visit.csv /var/lib/collect-prices/inbox/visit.csv
+sudo collect-prices-run import-manual /var/lib/collect-prices/inbox/visit.csv
+```
+
+## Reports and exports
+
+`collect-prices report DIR` writes four standalone HTML pages. They need no JavaScript and no network, and they work on a phone, in light and dark mode.
+
+- Basket: the cost of the comparable basket at each store in the latest week. A store that prices less than 70 % of the basket (`report.min_coverage`) is shown apart and is not ranked.
+- Items: each basket item at each store, with the price per kg, L, unit or dozen. The lowest price is marked.
+- Evolution: a price index per store over the weeks, and one small chart per item with the Statistics Canada price for Quebec.
+- Sources and data quality: the last run, the incidents and the items without a match.
+
+`collect-prices export xlsx FILE` writes the tables for people: readable column names, real numbers and dates, and a `read_me` sheet that explains each column. `collect-prices export csv DIR` writes the same tables for programs (`--csv-dialect fr` for Excel in French). `collect-prices export gsheet` replaces the tabs of the Google Sheet and keeps your other tabs.
+
+The price rules are in `docs/architecture.md`, "From observations to prices".
+
+## Politeness, in short
+
+The full rules are in `docs/politeness.md`. The program enforces them, and the configuration cannot go past the hard limits.
+
+- Every request has an honest User-Agent with your contact URL and e-mail, and a `From` header. Without a real contact, no request goes out.
+- The collector obeys robots.txt, reads one language, and never uses a site search.
+- Two requests to one host are at least 45 seconds apart, plus a random delay.
+- One host gets at most 15 requests per run, 40 per day and 250 per week.
+- One price per product per week, spread over 4 runs a day, away from the evening peak. A page that did not change costs a short 304 answer.
+- A block, a CAPTCHA or a 429 answer trips the circuit breaker: the source stops until the next week. Two weeks in a row disable it until a person resets it. The collector never tries to get around a block.
+- Some banners stay disabled until you decide (`docs/politeness.md`, 13.4).
