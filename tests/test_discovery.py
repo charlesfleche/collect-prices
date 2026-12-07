@@ -1,0 +1,93 @@
+"""match search: the discovery searches (docs/politeness.md 10.4) with real answers."""
+
+import random
+from pathlib import Path
+
+import httpx
+from fakes import FakeClock, FakeWeb
+
+from collect_prices import db, discovery, matches, operations
+from collect_prices.basket import load_basket
+from collect_prices.config import DEFAULT_BASKET_CSV, Config, NetworkConfig, SourceConfig
+from collect_prices.sources import iga, metro, pcexpress
+
+REAL = Path(__file__).parent / "fixtures" / "real"
+IGA = SourceConfig(
+    "iga_mullins", True, {"algolia_app_id": "A", "algolia_api_key": "k"},
+    adapter="iga", banner="IGA", store_id="8639",
+)  # fmt: skip
+
+
+def test_real_search_answers() -> None:
+    maxi = pcexpress.parse_search(
+        (REAL / "maxi/pcx-search-lait-2-store8662.json").read_bytes(), "maxi"
+    )
+    assert len(maxi) == 24 and all(c.url.startswith("https://www.maxi.ca/fr/") for c in maxi)
+    algolia = iga.parse_search((REAL / "iga/algolia-search-lait-2-store8639.json").read_bytes())
+    assert len(algolia) == 20 and algolia[0].source_product_id == "213830"
+    page = (REAL / "superc/search-lait-store572.html").read_bytes()
+    tiles = metro.parse_search(page, "https://www.superc.ca")
+    assert tiles and all("/p/" in c.url for c in tiles)
+    assert len({c.source_product_id for c in tiles}) == len(tiles)
+
+
+def _setup(tmp_path: Path) -> Config:
+    config = Config(
+        tmp_path / "state", tmp_path / "state" / "db.sqlite", DEFAULT_BASKET_CSV,
+        NetworkConfig(), sources={"iga_mullins": IGA}, file=tmp_path / "config.toml",
+    )  # fmt: skip
+    conn = db.open_database(config.database)
+    load_basket(conn, DEFAULT_BASKET_CSV)
+    conn.close()
+    return config
+
+
+def test_the_discovery_budget_and_the_daily_cap(tmp_path: Path) -> None:
+    config = _setup(tmp_path)
+    clock = FakeClock()
+    answer = (REAL / "iga/algolia-search-lait-2-store8639.json").read_bytes()
+    web = FakeWeb(clock, {iga.QUERIES: httpx.Response(200, content=answer)})
+    env = operations.Environment(clock, random.Random(1), web.transport)
+    [(_key, first)] = operations.run_search(config, env, "iga_mullins")
+    assert first.searched == 10 and first.stopped_by == "budget"  # 10 per run
+    [(_key, second)] = operations.run_search(config, env, "iga_mullins")
+    assert second.searched == 10  # 20 per day
+    [(_key, third)] = operations.run_search(config, env, "iga_mullins")
+    assert third.searched == 0
+    assert len(web.requests) == 20
+    clock.advance(86400)
+    [(_key, fourth)] = operations.run_search(config, env, "iga_mullins")
+    assert fourth.searched == 10  # a new day
+    # Each item is searched once; a person can ask for one again.
+    conn = db.open_database(config.database)
+    done = conn.execute("SELECT count(*) FROM discovery_searches").fetchone()[0]
+    assert done == 30
+    items = conn.execute("SELECT count(*) FROM basket_items WHERE active = 1").fetchone()[0]
+    assert len(discovery.pending_items(conn, IGA)) == items - 30
+    conn.close()
+    path = discovery.candidates_file(config.state_dir, IGA)
+    assert path.name == "iga-iga.csv"
+    # The loader skips the candidate rows until a person accepts them.
+    found = matches.read_matches(
+        path, needs_url=False, is_product_url=lambda _u: True, product_id_from_url=str
+    )
+    assert found == []
+
+
+def test_the_price_run_comes_first(tmp_path: Path) -> None:
+    """At 50 requests of the group today, discovery waits for the next day."""
+    config = _setup(tmp_path)
+    clock = FakeClock()
+    conn = db.open_database(config.database)
+    stamp = db.format_timestamp(clock.now())
+    conn.executemany(
+        """INSERT INTO http_requests (source, host, site_group, url, started_at, status)
+           VALUES ('iga_wellington', 'l0apusih50-dsn.algolia.net', 'sobeys', 'x', ?, 200)""",
+        [(stamp,)] * 50,
+    )
+    conn.close()
+    web = FakeWeb(clock, {})
+    env = operations.Environment(clock, random.Random(1), web.transport)
+    [(_key, result)] = operations.run_search(config, env, "iga_mullins")
+    assert result.searched == 0 and result.stopped_by == "budget"
+    assert web.requests == []

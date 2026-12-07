@@ -26,8 +26,9 @@ from typing import Any, ClassVar
 from urllib.parse import urlencode, urlsplit
 
 from collect_prices.config import ConfigError, SourceConfig
-from collect_prices.http import SourceSpec
+from collect_prices.http import PoliteClient, SourceSpec
 from collect_prices.sources.base import Unparsable
+from collect_prices.sources.candidates import Candidate
 from collect_prices.sources.records import ProductInfo, Reading
 from collect_prices.sources.web import WebAdapter
 from collect_prices.units import UnitParseError, parse_size
@@ -151,3 +152,42 @@ class PcExpressAdapter(WebAdapter):
             note=note,
         )
         return info, reading
+
+    def search(
+        self, client: PoliteClient, source: SourceConfig, spec: SourceSpec, query: str
+    ) -> list[Candidate]:
+        """One keyword search, first page only, 24 results as the website (10.4)."""
+        banner, _key, store_id = self._options(source)
+        body = {
+            "lang": "fr", "term": query, "banner": banner, "storeId": store_id,
+            "pagination": {"from": 0, "size": 24},
+        }  # fmt: skip
+        response = client.post(
+            spec, f"{API}/products/search", json.dumps(body).encode(),
+            content_type="application/json", accept=self.accept,
+        )  # fmt: skip
+        return parse_search(response.body, banner)
+
+
+def parse_search(body: bytes, banner: str) -> list[Candidate]:
+    """The products of a search answer, without the sponsored ones (ads)."""
+    try:
+        results = json.loads(body)["results"]
+    except (ValueError, KeyError, TypeError) as error:
+        raise Unparsable(f"no results in the search answer: {error}") from error
+    found = []
+    for item in results:
+        if not isinstance(item, dict) or item.get("sponsored") or not item.get("code"):
+            continue
+        price = ((item.get("prices") or {}).get("price") or {}).get("value")
+        found.append(
+            Candidate(
+                item["code"],
+                str(item.get("name") or ""),
+                f"https://{BANNERS[banner]}/fr{item.get('link') or '/p/' + item['code']}",
+                item.get("brand"),
+                item.get("packageSize"),
+                None if price is None else str(price),
+            )
+        )
+    return found

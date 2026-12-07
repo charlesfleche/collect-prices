@@ -28,9 +28,10 @@ from urllib.parse import urlsplit
 
 from collect_prices import db
 from collect_prices.config import ConfigError, SourceConfig
-from collect_prices.http import RequestFailed, SourceSpec
+from collect_prices.http import PoliteClient, RequestFailed, SourceSpec
 from collect_prices.scheduler import SourceJob, Task, finish_task, match_candidates
 from collect_prices.sources.base import SourceContext, Unparsable
+from collect_prices.sources.candidates import Candidate
 from collect_prices.sources.records import ProductInfo, Reading, record_observation, update_product
 from collect_prices.units import UnitParseError, parse_size
 
@@ -241,3 +242,42 @@ class IgaAdapter:
             )
             finish_task(conn, task, "done", now)
         self._observed.add((context.run_id, task_id))
+
+    def search(
+        self, client: PoliteClient, source: SourceConfig, spec: SourceSpec, query: str
+    ) -> list[Candidate]:
+        """One keyword search, first page only, 20 hits as the iga.ca page (10.4)."""
+        _app, _key, store = self._options(source)
+        body = {
+            "requests": [{
+                "indexName": INDEX, "query": query, "hitsPerPage": 20, "page": 0,
+                "filters": f"storeId:{store} AND isVisible:true AND isMassOffers:false",
+            }]
+        }  # fmt: skip
+        response = client.post(spec, QUERIES, json.dumps(body).encode(), content_type="text/plain")
+        return parse_search(response.body)
+
+
+def parse_search(body: bytes) -> list[Candidate]:
+    try:
+        hits = json.loads(body)["results"][0]["hits"]
+    except (ValueError, KeyError, IndexError, TypeError) as error:
+        raise Unparsable(f"no hits in the Algolia answer: {error}") from error
+    found = []
+    for hit in hits:
+        if not isinstance(hit, dict) or not hit.get("articleNumber"):
+            continue
+        size = None
+        if hit.get("itemAmountValue") and hit.get("itemAmountUnit"):
+            size = f"{hit['itemAmountValue']} {str(hit['itemAmountUnit']).lower()}"
+        found.append(
+            Candidate(
+                str(hit["articleNumber"]),
+                " ".join(str(hit.get("name") or "").split()),
+                f"https://www.iga.ca/fr/produits/{hit.get('pageSlug') or ''}",
+                hit.get("brand"),
+                size,
+                None if hit.get("price") is None else str(hit["price"]),
+            )
+        )
+    return found

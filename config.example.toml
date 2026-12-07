@@ -73,6 +73,15 @@
 # challenge_wait_seconds = 15     # wait for a challenge to clear on its own; at most 30
 # session_minutes = 45            # one browser session per group per run; at most 60
 
+# Discovery (docs/politeness.md 10.4): `match search`, and the collect timer after
+# the price run, search each basket item once per banner with the site's search.
+# The values below are the defaults, per site group.
+[discovery]
+# searches_per_run = 10           # at most 20
+# searches_per_day = 20           # at most 40
+# searches_per_week = 100         # at most 200
+# group_requests_per_day = 50     # all the requests of the group today; at most 50
+
 # Site groups: the hosts of one company share the budgets, delays and breaker
 # (docs/politeness.md 2.1): loblaw (Maxi, Provigo, PC Express API), metro (Metro,
 # Super C), sobeys (IGA), avril, statcan. A group without a table uses httpx and

@@ -86,6 +86,8 @@ def read_matches(
             values = {key: (value or "").strip() for key, value in row.items() if key}
             if not any(values.values()):
                 continue
+            if values.get("confidence") == "candidate":
+                continue  # a proposal of `match search`, not accepted yet
             try:
                 matches.append(_match(values, needs_url, is_product_url, product_id_from_url))
             except ValueError as error:

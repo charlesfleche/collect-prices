@@ -12,8 +12,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 
-from collect_prices import db, matches, metrics, probe, runs, scheduler, sources
-from collect_prices.config import Config, SourceConfig
+from collect_prices import db, discovery, matches, metrics, probe, runs, scheduler, sources
+from collect_prices.config import Config, SourceConfig, require_file
 from collect_prices.errors import UsageError
 from collect_prices.http import Clock, PoliteClient, SystemClock, Transport, raw, site_group
 from collect_prices.sources import records
@@ -130,6 +130,69 @@ def _prepare_source(
     return adapter.job(context)
 
 
+def _discover(
+    conn: sqlite3.Connection,
+    config: Config,
+    env: Environment,
+    run_id: int,
+    *,
+    only: str | None = None,
+    items: set[str] | None = None,
+) -> list[tuple[str, discovery.DiscoveryResult]]:
+    """The discovery searches of the sources whose adapter can search, one banner
+    once, on the machine of their group."""
+    results = []
+    with PoliteClient(
+        conn, config, run_id, clock=env.clock, rng=env.rng, transport=env.transport,
+        purpose="search",
+    ) as client:  # fmt: skip
+        seen: set[str] = set()
+        for source in _enabled(config, only):
+            adapter = sources.ADAPTERS.get(source.adapter)
+            if adapter is None or not hasattr(adapter, "search"):
+                continue
+            key = discovery.banner_key(source)
+            spec = adapter.spec_for(source)  # ty: ignore[missing-attribute]
+            groups = {site_group(host) for host in spec.hosts}
+            other = [g for g in sorted(groups) if config.group(g).run_on not in {"", env.hostname}]
+            if key in seen or other:
+                continue
+            seen.add(key)
+            if items:
+                discovery.forget(conn, source, items)
+            result = discovery.run_discovery(conn, config, client, source, adapter, items=items)  # ty: ignore[invalid-argument-type]
+            log.info(
+                "discovery source=%s searched=%d failed=%d left=%d stopped_by=%s",
+                source.key, result.searched, result.failed, result.left, result.stopped_by,
+            )  # fmt: skip
+            results.append((source.key, result))
+    return results
+
+
+def run_search(
+    config: Config, env: Environment, key: str, items: set[str] | None = None
+) -> list[tuple[str, discovery.DiscoveryResult]]:
+    """``match search``: the discovery searches of one source now, within the budget."""
+    require_file(config, "match search")
+    source = config.sources.get(key)
+    if source is None or not source.enabled:
+        raise UsageError(f"[sources.{key}] is not enabled in the configuration")
+    with runs.process_lock(config.state_dir):
+        conn = db.open_database(config.database)
+        try:
+            run_id = runs.start_run(conn, "match-search", env.clock.now())
+            status = "failed"
+            try:
+                found = _discover(conn, config, env, run_id, only=key, items=items)
+                status = "ok"
+            finally:
+                runs.finish_run(conn, run_id, env.clock.now(), status=status,
+                                observations=0, errors=0, error_text=None)  # fmt: skip
+            return found
+        finally:
+            conn.close()
+
+
 def _other_machine(
     config: Config, job: scheduler.SourceJob, hostname: str
 ) -> tuple[str, str] | None:
@@ -219,6 +282,9 @@ def _collect(
                 done += result.done
                 observations += result.observed
                 errors += result.failed
+        if command == "collect" and only is None:
+            # After the price run, which comes first (politeness 10.4).
+            _discover(conn, config, env, run_id)
         success = True
     except BaseException as error:
         error_text = _error_text(error)

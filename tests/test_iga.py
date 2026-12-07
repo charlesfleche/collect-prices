@@ -79,7 +79,13 @@ def test_one_request_reads_a_batch(tmp_path: Path) -> None:
     web = FakeWeb(clock, {QUERIES: httpx.Response(200, json={"results": [{"hits": hits}]})})
     env = operations.Environment(clock, random.Random(1), web.transport, hostname="pi")
     operations.collect(replace(config), env)
-    assert len(web.requests) == 1
+    conn = db.open_database(config.database)
+    purposes = conn.execute("SELECT purpose, count(*) FROM http_requests GROUP BY purpose")
+    # One price request; then the discovery searches, 10 per run (politeness 10.4).
+    assert dict(purposes.fetchall()) == {"price": 1, "search": 10}
+    conn.close()
+    candidates = tmp_path / "state" / "candidates" / "iga-iga-mullins.csv"
+    assert "candidate" in candidates.read_text(encoding="utf-8")
     body = json.loads(web.requests[0].content)["requests"][0]
     assert body["filters"].startswith("storeId:8639 AND (articleNumber:")
     assert body["hitsPerPage"] == 3

@@ -34,7 +34,7 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 import httpx
 
-from collect_prices.config import Config
+from collect_prices.config import Config, DiscoveryConfig
 from collect_prices.db import TIMESTAMP_FORMAT, format_timestamp
 from collect_prices.http import challenges, raw
 from collect_prices.http.clock import (
@@ -224,6 +224,7 @@ class PoliteClient:
         min_gap_between_requests: float = 0.0,
         curl_session_factory: Callable[[str], CurlSession] | None = None,
         fetch_robots: bool = False,
+        purpose: str = "price",
     ) -> None:
         """``fetch_robots``: True for ``probe`` and ``match suggest`` only. The weekly
         run never fetches robots.txt (a real browser never does, docs/politeness.md 4):
@@ -238,6 +239,8 @@ class PoliteClient:
         self._min_gap = min_gap_between_requests
         self._config = config
         self._fetch_robots = fetch_robots
+        # "search" for the discovery searches of `match search` (politeness 10.4).
+        self.purpose = purpose
         self._robots_hints: set[str] = set()
         self._accept_encoding = accept_encoding()
         self._httpx = HttpxFetcher(
@@ -462,6 +465,33 @@ class PoliteClient:
             self._net.requests_per_run - run_count,
             self._net.requests_per_day - day_count,
             self._net.requests_per_week - week_count,
+        )
+
+    def search_budget_left(self, host: str, limits: DiscoveryConfig) -> int:
+        """Searches left for the group of ``host`` under the discovery budget (10.4):
+        per run, day and week, and the cap on all the requests of the group today."""
+        now = self._clock.now()
+        run, day, week, everything = self._conn.execute(
+            """SELECT
+                 count(*) FILTER (WHERE purpose = 'search' AND run_id = ?),
+                 count(*) FILTER (WHERE purpose = 'search' AND started_at >= ?),
+                 count(*) FILTER (WHERE purpose = 'search'),
+                 count(*) FILTER (WHERE started_at >= ?)
+               FROM http_requests WHERE site_group = ? AND started_at >= ?""",
+            (
+                self._run_id,
+                format_timestamp(day_start(now)),
+                format_timestamp(day_start(now)),
+                site_group(host),
+                format_timestamp(week_start(now)),
+            ),
+        ).fetchone()
+        return min(
+            limits.searches_per_run - run,
+            limits.searches_per_day - day,
+            limits.searches_per_week - week,
+            limits.group_requests_per_day - everything,
+            self.budget_left(host),
         )
 
     def robots_policy(self, source: SourceSpec, host: str) -> RobotsPolicy:
@@ -1001,8 +1031,8 @@ class PoliteClient:
         host = _host(url)
         row_id = self._conn.execute(
             """INSERT INTO http_requests (run_id, source, host, site_group, url, started_at,
-               error_kind, attempt, slept_ms, is_robots)
-               VALUES (?, ?, ?, ?, ?, ?, 'in_flight', ?, ?, ?) RETURNING id""",
+               error_kind, attempt, slept_ms, is_robots, purpose)
+               VALUES (?, ?, ?, ?, ?, ?, 'in_flight', ?, ?, ?, ?) RETURNING id""",
             (
                 self._run_id,
                 source.key,
@@ -1013,6 +1043,7 @@ class PoliteClient:
                 attempt,
                 round(slept * 1000),
                 int(is_robots),
+                self.purpose,
             ),
         ).fetchone()[0]
         self._set_last_end(host, started_at, self._clock.monotonic())

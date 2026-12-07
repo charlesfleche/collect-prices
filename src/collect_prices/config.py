@@ -147,6 +147,18 @@ class BrowserConfig:
             raise ConfigError("browser.dwell_max_seconds is less than dwell_min_seconds")
 
 
+@dataclass(frozen=True, slots=True)
+class DiscoveryConfig:
+    """``[discovery]``: the budget of the one-time keyword searches of ``match
+    search``, per site group (docs/politeness.md 10.4). ``group_requests_per_day``
+    caps all the requests of a group in a day: above it, discovery waits."""
+
+    searches_per_run: int = _limit(10, 1, 20)
+    searches_per_day: int = _limit(20, 1, 40)
+    searches_per_week: int = _limit(100, 1, 200)
+    group_requests_per_day: int = _limit(50, 1, 50)
+
+
 BACKENDS = ("httpx", "curl_cffi", "browser")
 
 
@@ -219,6 +231,7 @@ class Config:
     basket_csv: Path
     network: NetworkConfig = field(default_factory=NetworkConfig)
     browser: BrowserConfig = field(default_factory=BrowserConfig)
+    discovery: DiscoveryConfig = field(default_factory=DiscoveryConfig)
     groups: Mapping[str, GroupConfig] = field(default_factory=lambda: MappingProxyType({}))
     # Planned timer starts, "HH:MM" in America/Montreal, sorted. The scheduler counts
     # the starts left in the week to split the work (docs/politeness.md section 6.2).
@@ -305,8 +318,8 @@ def parse_config(
     """
     environ = os.environ if environ is None else environ
     sections = {
-        "paths", "network", "browser", "groups", "schedule", "metrics", "sources", "gsheet",
-        "report",
+        "paths", "network", "browser", "discovery", "groups", "schedule", "metrics",
+        "sources", "gsheet", "report",
     }  # fmt: skip
     _check_keys(data, sections, "")
     paths = _table(data, "paths")
@@ -346,6 +359,7 @@ def parse_config(
         matches_dir=matches_dir,
         network=_parse_network(_table(data, "network")),
         browser=_parse_limits(BrowserConfig, _table(data, "browser"), "browser."),
+        discovery=_parse_limits(DiscoveryConfig, _table(data, "discovery"), "discovery."),
         groups=_parse_groups(_table(data, "groups")),
         timer_starts=_parse_schedule(_table(data, "schedule")),
         metrics_textfile=base_dir / textfile if textfile else None,

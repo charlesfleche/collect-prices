@@ -14,7 +14,17 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import NoReturn
 
-from collect_prices import dataset, db, export, manual, operations, report, statcan, suggest
+from collect_prices import (
+    dataset,
+    db,
+    discovery,
+    export,
+    manual,
+    operations,
+    report,
+    statcan,
+    suggest,
+)  # fmt: skip
 from collect_prices.basket import load_baskets
 from collect_prices.config import Config, load_config, require_file
 from collect_prices.errors import CollectPricesError, UsageError
@@ -114,22 +124,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     statcan_parser.set_defaults(handler=_import_statcan)
 
-    match = commands.add_parser("match", help="find the products of a source")
-    match_commands = match.add_subparsers(dest="match_command", required=True)
-    suggest_parser = match_commands.add_parser(
-        "suggest",
-        help="propose product URLs from the sitemap of the site (one request per 30 days)",
-    )
-    suggest_parser.add_argument("--source", required=True, help="source key")
-    suggest_parser.add_argument(
-        "--limit", type=int, default=3, help="URLs per basket item (default: 3)"
-    )
-    suggest_parser.add_argument(
-        "--force",
-        action="store_true",
-        help="fetch the sitemap again before 30 days (after a configuration fix); asks for yes",
-    )
-    suggest_parser.set_defaults(handler=_match_suggest)
+    _add_match(commands)
 
     _add_export(commands)
     report_parser = commands.add_parser(
@@ -156,6 +151,36 @@ def build_parser() -> argparse.ArgumentParser:
 
 class Terminated(SystemExit):
     """SIGTERM from systemd (stop, shutdown, RuntimeMaxSec)."""
+
+
+def _add_match(commands: argparse._SubParsersAction) -> None:
+    """match suggest (sitemap) and match search (the site's search, politeness 10.4)."""
+    match = commands.add_parser("match", help="find the products of a source")
+    match_commands = match.add_subparsers(dest="match_command", required=True)
+    suggest_parser = match_commands.add_parser(
+        "suggest",
+        help="propose product URLs from the sitemap of the site (one request per 30 days)",
+    )
+    suggest_parser.add_argument("--source", required=True, help="source key")
+    suggest_parser.add_argument(
+        "--limit", type=int, default=3, help="URLs per basket item (default: 3)"
+    )
+    suggest_parser.add_argument(
+        "--force",
+        action="store_true",
+        help="fetch the sitemap again before 30 days (after a configuration fix); asks for yes",
+    )
+    suggest_parser.set_defaults(handler=_match_suggest)
+    search_parser = match_commands.add_parser(
+        "search",
+        help="search the basket items with the site's own search, within the discovery"
+        " budget (the collect timer also runs it after the price run)",
+    )
+    search_parser.add_argument("--source", required=True, help="source key")
+    search_parser.add_argument(
+        "--item", action="append", default=None, help="search this item again (repeatable)"
+    )
+    search_parser.set_defaults(handler=_match_search)
 
 
 def _add_database_commands(commands: argparse._SubParsersAction) -> None:
@@ -462,6 +487,19 @@ def _demo_report(args: argparse.Namespace) -> int:
         conn.close()
     for path in report.write_report(data, args.directory, demo.DEMO_NOW, settings, demo=True):
         print(path)
+    return EXIT_OK
+
+
+def _match_search(args: argparse.Namespace) -> int:
+    config = _config(args)
+    items = set(args.item) if args.item else None
+    for key, result in operations.run_search(config, operations.Environment(), args.source, items):
+        print(
+            f"{key}: {result.searched} searched, {result.failed} failed, {result.left} left"
+            + (f" (stopped: {result.stopped_by})" if result.stopped_by else "")
+        )
+    source = config.sources[args.source]
+    print(f"Candidates: {discovery.candidates_file(config.state_dir, source)}")
     return EXIT_OK
 
 

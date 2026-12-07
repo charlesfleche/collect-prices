@@ -17,17 +17,19 @@ The matches give the product pages, on www.metro.ca or www.superc.ca.
 """
 
 import html
+import itertools
 import logging
 import re
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import ClassVar
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from collect_prices import db
 from collect_prices.config import ConfigError, SourceConfig
-from collect_prices.http import HostStopped, Response, SourceSpec
+from collect_prices.http import HostStopped, PoliteClient, Response, SourceSpec
 from collect_prices.sources.base import SourceContext, Unparsable
+from collect_prices.sources.candidates import Candidate
 from collect_prices.sources.records import ProductInfo, Reading
 from collect_prices.sources.web import WebAdapter
 from collect_prices.units import UnitParseError, parse_size
@@ -187,3 +189,43 @@ class MetroAdapter(WebAdapter):
             note=note,
         )
         return info, reading
+
+    def search(
+        self, client: PoliteClient, source: SourceConfig, spec: SourceSpec, query: str
+    ) -> list[Candidate]:
+        """The first page of the site's search (10.4). The store is the one of the
+        session, which the price run sets; the prices are only hints."""
+        if "super c" in source.banner.lower():
+            url = f"https://www.superc.ca/recherche?{urlencode({'filter': query})}"
+        else:
+            url = f"https://www.metro.ca/epicerie-en-ligne/recherche?{urlencode({'filter': query})}"
+        response = client.get(spec, url, conditional=False)
+        return parse_search(response.body, f"https://{urlsplit(url).hostname}")
+
+
+_TILE = re.compile(r'<div class="default-product-tile ')
+
+
+def parse_search(body: bytes, origin: str) -> list[Candidate]:
+    """The product tiles of a search page, without the sponsored ones."""
+    page = body.decode("utf-8", errors="replace")
+    starts = [match.start() for match in _TILE.finditer(page)] + [len(page)]
+    found: dict[str, Candidate] = {}
+    for start, end in itertools.pairwise(starts):
+        tile = page[start:end]
+        head = tile[: tile.find(">")]
+        code = re.search(r'data-product-code="([0-9A-Za-z_-]+)"', head)
+        if code is None or "sponsored" in head or code[1] in found:
+            continue
+        name = re.search(r'data-product-name="([^"]*)"', head)
+        brand = re.search(r'data-product-brand="([^"]*)"', head)
+        link = re.search(r'<a href="([^"]*/p/[0-9A-Za-z_-]+)"', tile)
+        size = re.search(r'class="head__unit-details">\s*([^<]*?)\s*<', tile)
+        price = _MAIN_PRICE.search(tile)
+        found[code[1]] = Candidate(
+            code[1], html.unescape(name[1]) if name else "",
+            origin + (link[1] if link else f"/p/{code[1]}"),
+            html.unescape(brand[1]) if brand else None,
+            html.unescape(size[1]) if size else None, price[1] if price else None,
+        )  # fmt: skip
+    return list(found.values())
