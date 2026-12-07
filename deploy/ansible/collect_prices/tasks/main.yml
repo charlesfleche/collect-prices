@@ -3,19 +3,6 @@
   become: true
   block:
 
-    - name: Check the contact of the collector
-      ansible.builtin.assert:
-        that:
-          - collect_prices_contact_url | length > 0
-          - collect_prices_contact_email | length > 0
-          - not (collect_prices_contact_url ~ ' ' ~ collect_prices_contact_email)
-            is search('example\.(com|org)|localhost')
-        fail_msg: >-
-          Set collect_prices_contact_url and collect_prices_contact_email: a page
-          that says what the collector does and how to ask to stop it, and the
-          e-mail of the person responsible (docs/politeness.md, 3.1).
-        quiet: true
-
     - name: Find the wheel built by deploy/build.sh
       ansible.builtin.set_fact:
         collect_prices_wheels: "{{ query('ansible.builtin.fileglob', collect_prices_dist_dir ~ '/collect_prices-*.whl') }}"

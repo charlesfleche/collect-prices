@@ -41,7 +41,7 @@ The `kind` column says what happened:
 | Kind | Meaning | What you do |
 | --- | --- | --- |
 | `breaker`, `blocked`, `challenge` | The site refused the collector (401, 403, 429, a CAPTCHA or a challenge page). The breaker is open. | Read "The breaker tripped". |
-| `robots_disallow`, `robots_status`, `robots_unreachable` and the other `robots_` kinds | robots.txt forbids the page, or the collector cannot read robots.txt. | Read robots.txt of the site in your browser. If the site forbids the pages now, remove the matches. Never work around robots.txt. |
+| `robots_disallow`, `robots_status`, `robots_unreachable` and the other `robots_` kinds | robots.txt disallows the page, or the collector cannot read robots.txt. Since 2026-12-06, robots.txt is a hint only (`docs/politeness.md`, section 4). | Read robots.txt of the site in your browser. A newly disallowed path often means that the site watches it. |
 | `unparsable` | A page did not give one product with one price. Three in a row trip the breaker. | Read "Check a real page against the parser". |
 | `gone` | The product page answered 404 or 410 two weeks in a row. | Find the new page of the product, or remove the match. |
 | `moved`, `identity` | The page now redirects to another product, or shows another product. | Check the URL in your browser. Correct the matches file. |
@@ -59,8 +59,8 @@ What the collector does by itself: the breaker stays open until the end of the I
 Do not reset the breaker only to make the collector run again. A site that blocks you once will block you again, and a ban of the IP address can last long.
 
 1. Read the incidents of the source (see above). Look at the status and the saved body.
-2. Find the cause. Examples: the site added a bot protection, the site is down, or the User-Agent or contact page is wrong. A 429 means that the site found the collector too fast, even with the delays.
-3. If the cause is on our side, fix it first, and deploy. For example, fix the contact page, or ask the good-citizen agent to review the limits.
+2. Find the cause. Examples: the site added a bot protection, or the site is down. A 429 means that the site found the collector too fast, even with the delays.
+3. If the cause is on our side, fix it first, and deploy. For example, ask the good-citizen agent to review the limits. Never change the setup only to get past a block (`docs/politeness.md`, section 7).
 4. If the site now refuses automated clients, leave the source disabled. Set `enabled: false` for it in `collect_prices_sources`, and deploy.
 5. When you know the cause and fixed it, reset the source:
 

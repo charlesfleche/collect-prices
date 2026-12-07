@@ -22,7 +22,6 @@ def test_example_config_loads() -> None:
     assert config.basket_csv == DEFAULT_BASKET_CSV
     assert config.basket_csv.is_file()
     assert config.basket_csv.is_file()
-    assert config.network.contact_email == "prices@example.org"
     assert config.network.min_delay_seconds == 45
     assert config.timer_starts == ("01:23", "06:47", "11:11", "14:37")
     assert config.metrics_textfile is None
@@ -35,7 +34,6 @@ def test_defaults_without_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     config = load_config(environ={})
     assert config.state_dir == tmp_path / "state"
     assert config.database == tmp_path / "state" / "collect-prices.sqlite"
-    assert config.network.contact_url == ""
     assert config.sources == {}
 
 
@@ -75,7 +73,7 @@ def test_find_config_file_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
         ({"network": {"contact": "x"}}, "unknown configuration key: network.contact"),
         ({"paths": "x"}, "paths must be a table"),
         ({"paths": {"database": 3}}, "paths.database must be a string"),
-        ({"network": {"contact_email": 3}}, "network.contact_email must be a string"),
+        ({"network": {"accept_language": 3}}, "network.accept_language must be a string"),
         ({"sources": {"avril": True}}, "sources.avril must be a table"),
         ({"sources": {"avril": {}}}, "sources.avril.enabled must be true or false"),
         ({"sources": {"avril": {"enabled": "yes"}}}, "sources.avril.enabled must be true"),
@@ -172,3 +170,11 @@ def test_source_description(tmp_path: Path) -> None:
     assert adonis.address == "4601 boul. des Sources"
     assert adonis.options == {}
     assert (sources["avril"].adapter, sources["avril"].banner) == ("avril", "avril")
+
+
+def test_an_old_contact_is_ignored(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """The owner decision of 2026-12-06: anonymous requests (docs/politeness.md 3.1)."""
+    data = {"network": {"contact_url": "https://x.test/", "contact_email": "a@x.test"}}
+    config = parse_config(data, base_dir=tmp_path, environ={})
+    assert not hasattr(config.network, "contact_url")
+    assert "network.contact_url is ignored" in caplog.text

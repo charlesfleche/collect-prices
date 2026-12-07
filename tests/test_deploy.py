@@ -28,16 +28,13 @@ NAMES = [
     "collect-prices-export.timer",
     "collect-prices-run",
 ]
-CONTACT = {
-    "collect_prices_contact_url": "https://prices.le-detour.invalid/about",
-    "collect_prices_contact_email": "owner@le-detour.invalid",
-}
+HOST = {"inventory_hostname": "srv1"}
 
 
 def role_vars(**extra: Any) -> dict[str, Any]:
     """The defaults, with their Jinja expressions resolved as Ansible does."""
     values = yaml.safe_load((ROLE / "defaults" / "main.yml").read_text(encoding="utf-8"))
-    values = values | CONTACT | extra
+    values = values | HOST | extra
     environment = jinja2.Environment(autoescape=False)  # not HTML
     for key, value in values.items():
         if isinstance(value, str) and "{{" in value and "playbook_dir" not in value:
@@ -76,8 +73,13 @@ def test_collect_timer_follows_politeness() -> None:
     timer = set(render("collect-prices-collect.timer").splitlines())
     assert wanted <= timer
     service = render("collect-prices-collect.service")
-    # RuntimeMaxSec=3h of 6.1 has no effect on a oneshot: TimeoutStartSec does it.
     assert "Type=oneshot" in service and "TimeoutStartSec=3h" in service
+    # docs/politeness.md 14.6
+    for line in ("CPUQuota=100%", "TasksMax=1024", "Nice=10", "IOSchedulingClass=idle",
+                 "KillMode=control-group", "MemoryMax=2560M"):  # fmt: skip
+        assert line in service.splitlines()
+    pi = render("collect-prices-collect.service", inventory_hostname="pi1")
+    assert "MemoryHigh=1228M" in pi and "MemoryMax=1536M" in pi
 
 
 def test_configuration_matches_the_timer(tmp_path: Path) -> None:
@@ -88,7 +90,6 @@ def test_configuration_matches_the_timer(tmp_path: Path) -> None:
     }
     text = render("config.toml", collect_prices_sources=sources)
     config = parse_config(tomllib.loads(text), base_dir=tmp_path, environ={})
-    assert config.network.contact_url == CONTACT["collect_prices_contact_url"]
     assert config.network.keep_raw is False
     assert all(config.sources[key].enabled for key in sources)
     assert config.sources["avril"].store_name == 'Avril "Griffintown"'
@@ -133,9 +134,9 @@ def test_development_sends_no_request(tmp_path: Path) -> None:
 def test_room_for_a_browser() -> None:
     """Milestone 7: a later browser backend gets more time, memory and system calls."""
     plain = render("collect-prices-collect.service")
-    assert "MemoryMax=512M" in plain and "RestrictNamespaces=true" in plain
+    assert "RestrictNamespaces=true" in plain and "RestrictNamespaces=false" not in plain
     browser = render("collect-prices-collect.service", collect_prices_browser_enabled=True)
-    assert "TimeoutStartSec=4h" in browser and "MemoryMax=1536M" in browser
+    assert not [line for line in browser.splitlines() if "--no-sandbox" in line.split("#")[0]]
     assert browser.index("RestrictNamespaces=false") > browser.index("RestrictNamespaces=true")
 
 

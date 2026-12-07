@@ -2,8 +2,7 @@
 # file. The keys are described in config.example.toml of the repository.
 
 [network]
-contact_url = {{ collect_prices_contact_url | tojson }}
-contact_email = {{ collect_prices_contact_email | tojson }}
+# Anonymous requests: no contact (docs/politeness.md 3.1)
 keep_raw = {{ collect_prices_keep_raw | tojson }}
 
 [schedule]

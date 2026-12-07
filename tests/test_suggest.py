@@ -56,7 +56,7 @@ def config(tmp_path: Path) -> Config:
         tmp_path / "state",
         tmp_path / "state" / "db.sqlite",
         DEFAULT_BASKET_CSV,
-        NetworkConfig(contact_url="https://prices.owner.test/", contact_email="me@owner.test"),
+        NetworkConfig(),
         sources={"avril": SourceConfig("avril", True)},
         file=tmp_path / "config.toml",
     )

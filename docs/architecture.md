@@ -19,7 +19,7 @@ The code is a Python package, `collect_prices`, in a `src/` layout, with one com
 
 | Component | Role |
 |---|---|
-| `config` | Reads a TOML configuration file: database path, enabled sources, store identifiers, contact information for the User-Agent, rate limits, Google Sheet identifier. |
+| `config` | Reads a TOML configuration file: database path, enabled sources, store identifiers, rate limits, Google Sheet identifier. |
 | `db` | SQLite schema and migrations (a `schema_version` table and numbered SQL steps). |
 | `basket` | Loads the reference basket CSV into the database. |
 | `units` | Parses sizes such as "4 L", "12 x 355 ml", "1.36 kg", "dozen". Converts quantities and computes the price per normalization unit. |

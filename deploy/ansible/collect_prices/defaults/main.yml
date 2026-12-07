@@ -1,11 +1,4 @@
 ---
-# Required. The page that says what the collector does and how to ask the owner
-# to stop it, and the e-mail of the person responsible. They go into the
-# User-Agent and From headers of every request (docs/politeness.md, 3.1). The
-# play fails while one is empty or uses example.com, example.org or localhost.
-collect_prices_contact_url: ""
-collect_prices_contact_email: ""
-
 # The wheel and dist/requirements.txt, built on the controller by
 # deploy/build.sh of the collect-prices repository (a sibling checkout by default)
 collect_prices_dist_dir: "{{ playbook_dir }}/../collect-prices/dist"
@@ -21,16 +14,20 @@ collect_prices_keep_raw: false
 collect_prices_timers_enabled: true
 
 # Room for a browser backend (not implemented yet). When true, the role installs
-# collect_prices_browser_packages, and the collect service gets the system calls
-# and namespaces that Chromium needs, more time and more memory.
+# collect_prices_browser_packages, and the collect service gets the user
+# namespaces and system calls that the Chromium sandbox needs (docs/politeness.md
+# 14.6: the sandbox stays on).
 collect_prices_browser_enabled: false
 collect_prices_browser_packages:
   - chromium
   - fonts-liberation
-# Limits of one collect run (docs/politeness.md 6.1 for the time). MemoryMax stops
-# a run that grows without limit, a browser included.
-collect_prices_collect_timeout: "{{ '4h' if collect_prices_browser_enabled else '3h' }}"
-collect_prices_collect_memory_max: "{{ '1536M' if collect_prices_browser_enabled else '512M' }}"
+
+# Resource limits of the collect service, per machine (docs/politeness.md 14.6).
+# A host not in the table gets "default".
+collect_prices_collect_limits:
+  pi1: {memory_high: 1228M, memory_max: 1536M}
+  srv1: {memory_high: 2G, memory_max: 2560M}
+  default: {memory_high: 1228M, memory_max: 1536M}
 
 # Where the application lives on the server
 collect_prices_venv: /opt/collect-prices/venv

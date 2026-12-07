@@ -16,9 +16,7 @@ from collect_prices.http import PoliteClient, SourceSpec
 from collect_prices.http.clock import MONTREAL
 
 AVRIL = SourceSpec("avril", frozenset({"avril.ca"}))
-NETWORK = NetworkConfig(
-    contact_url="https://prices.owner.test/about", contact_email="me@owner.test"
-)
+NETWORK = NetworkConfig()
 # Monday 2026-12-07, 00:00 in Montreal.
 MONDAY = datetime(2026, 12, 7, tzinfo=MONTREAL).astimezone(UTC)
 

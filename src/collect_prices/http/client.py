@@ -35,7 +35,7 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 import httpx
 
-from collect_prices.config import Config, NetworkConfig
+from collect_prices.config import Config
 from collect_prices.db import TIMESTAMP_FORMAT, format_timestamp
 from collect_prices.http import challenges, raw
 from collect_prices.http.clock import (
@@ -51,7 +51,6 @@ from collect_prices.http.errors import (
     BudgetExhausted,
     Disallowed,
     HostStopped,
-    IdentificationError,
     RequestFailed,
 )
 from collect_prices.http.robots import Access, RobotsPolicy, decode_robots
@@ -82,7 +81,6 @@ ROBOTS_STALE_GRACE = timedelta(days=7)
 # not_before can legally be 30 days ahead (the Retry-After clamp), so it gets more.
 SKEW_LIMIT = timedelta(days=1)
 ROBOTS_UNREACHABLE_INCIDENT = timedelta(days=30)
-PLACEHOLDER_DOMAINS = ("example.com", "example.org", "example.net", "localhost")
 # Section 3.2: the only request headers, with Host.
 ALLOWED_HEADERS = frozenset(
     {
@@ -125,33 +123,10 @@ def mask_url(url: str) -> str:
     return urlunsplit(parts._replace(query=urlencode(query, safe="*")))
 
 
-def _is_placeholder(host: str) -> bool:
-    host = host.lower().rstrip(".")
-    return any(host == domain or host.endswith("." + domain) for domain in PLACEHOLDER_DOMAINS)
-
-
-def check_identification(network: NetworkConfig) -> None:
-    """Refuse to run without a real contact (docs/politeness.md section 3.1)."""
-    parts = urlsplit(network.contact_url)
-    if parts.scheme not in {"http", "https"} or not parts.hostname:
-        raise IdentificationError(
-            "network.contact_url must be the URL of a page about this collector"
-        )
-    if _is_placeholder(parts.hostname):
-        raise IdentificationError(
-            f"network.contact_url uses a placeholder domain: {network.contact_url}"
-        )
-    _, at, domain = network.contact_email.rpartition("@")
-    if not at or not domain or " " in network.contact_email:
-        raise IdentificationError("network.contact_email must be an email address")
-    if _is_placeholder(domain):
-        raise IdentificationError(
-            f"network.contact_email uses a placeholder domain: {network.contact_email}"
-        )
-
-
-def user_agent(network: NetworkConfig) -> str:
-    return f"collect-prices/{_package_version()} (+{network.contact_url}; {network.contact_email})"
+def user_agent() -> str:
+    """The neutral User-Agent of the HTTP backend: it names the software, never the
+    owner, and never a library or a browser (docs/politeness.md 3.2)."""
+    return f"collect-prices/{_package_version()}"
 
 
 def parse_retry_after(value: str | None, now: datetime) -> float | None:
@@ -264,7 +239,6 @@ class PoliteClient:
         max_retries: int | None = None,
         min_gap_between_requests: float = 0.0,
     ) -> None:
-        check_identification(config.network)
         self._conn = conn
         self._net = config.network
         self._raw_dir = config.raw_dir
@@ -273,7 +247,7 @@ class PoliteClient:
         self._rng = rng or random.Random()  # jitter, not cryptography
         self._max_retries = self._net.max_retries if max_retries is None else max_retries
         self._min_gap = min_gap_between_requests
-        self._user_agent = user_agent(self._net)
+        self._user_agent = user_agent()
         self._accept_encoding = accept_encoding()
         if transport is None:
             transport = httpx.HTTPTransport(
@@ -818,7 +792,6 @@ class PoliteClient:
     ) -> dict[str, str]:
         headers = {
             "User-Agent": self._user_agent,
-            "From": self._net.contact_email,
             "Accept": accept,
             "Accept-Encoding": self._accept_encoding,
             "Accept-Language": source.accept_language or self._net.accept_language,

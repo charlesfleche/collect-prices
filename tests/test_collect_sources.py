@@ -17,9 +17,7 @@ from collect_prices.config import DEFAULT_BASKET_CSV, Config, NetworkConfig, Sou
 FIXTURES = Path(__file__).parent / "fixtures" / "avril"
 MILK = "https://avril.ca/fr/lait-2-4-l-200111-1.html"
 HEADER = "item_id,url,source_product_id,product_name,confidence,accepted_by,accepted_at,note\n"
-NETWORK = NetworkConfig(
-    contact_url="https://prices.owner.test/about", contact_email="me@owner.test"
-)
+NETWORK = NetworkConfig()
 
 
 def page(name: str, **headers: str) -> httpx.Response:

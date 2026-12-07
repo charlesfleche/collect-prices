@@ -6,17 +6,26 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-# docs/politeness.md 6.1: a stuck run never overlaps the next one forever. It
-# asks for RuntimeMaxSec=3h, but systemd ignores RuntimeMaxSec for a oneshot: a
-# oneshot runs in its start phase, which TimeoutStartSec limits.
-TimeoutStartSec={{ collect_prices_collect_timeout }}
-MemoryMax={{ collect_prices_collect_memory_max }}
+# docs/politeness.md 6.1: a stuck run never overlaps the next one forever.
+# systemd ignores RuntimeMaxSec for a oneshot: TimeoutStartSec limits it.
+TimeoutStartSec=3h
+# docs/politeness.md 14.6: the machine stays usable for its other work, and no
+# browser process outlives the run
+{% set limit = collect_prices_collect_limits[inventory_hostname] | default(collect_prices_collect_limits['default']) %}
+MemoryHigh={{ limit.memory_high }}
+MemoryMax={{ limit.memory_max }}
+CPUQuota=100%
+TasksMax=1024
+Nice=10
+IOSchedulingClass=idle
+KillMode=control-group
 ExecStart={{ collect_prices_venv }}/bin/collect-prices collect
 # Also after a failed run: the metrics say it failed
 ExecStopPost=+/usr/local/libexec/collect-prices-publish metrics %S/collect-prices {{ collect_prices_textfile_dir }}
 {% include 'hardening.j2' %}
 {% if collect_prices_browser_enabled %}
-# Chromium sandboxes its renderers with user namespaces and more system calls
+# The Chromium sandbox stays on (never --no-sandbox): it needs user namespaces,
+# and it installs its own seccomp filters
 RestrictNamespaces=false
 SystemCallFilter=
 {% endif %}

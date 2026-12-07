@@ -32,12 +32,8 @@
 # extra_basket_csv = "my-extra-basket.csv"
 
 [network]
-# Identification sent in the User-Agent and From headers (docs/politeness.md,
-# section 3). The collector refuses to send any request while these are empty or
-# use example.com, example.org or localhost. The URL must point to a page that says
-# what the collector does and how to ask the owner to stop it.
-contact_url = "https://example.org/collect-prices"
-contact_email = "prices@example.org"
+# The requests are anonymous: the User-Agent is "collect-prices/<version>", with
+# no contact and no From header (docs/politeness.md, section 3).
 
 # Accept-Language of every request. Read one language only, matching the URLs.
 # accept_language = "fr-CA,fr;q=0.9"

@@ -30,7 +30,7 @@ A copy of the demo report is in `docs/demo-report/`.
 To work with your own data:
 
 ```sh
-cp config.example.toml config.toml      # then edit contact_url and contact_email
+cp config.example.toml config.toml
 uv run collect-prices init-db
 uv run collect-prices load-basket
 uv run collect-prices manual-template --source adonis_verdun -o visit.csv
@@ -50,10 +50,9 @@ The server runs Debian 13. The Ansible role draft is in `deploy/ansible/collect_
 The server builds nothing: Debian has no uv package, and the server cannot read this private repository. You build on your machine, and the role copies the result.
 
 1. On your machine, run `deploy/build.sh`. It writes the wheel and `requirements.txt` (with hashes) to `dist/`. By default, the role reads `../collect-prices/dist` from the directory of the playbook, so keep the two repositories side by side, or set `collect_prices_dist_dir`.
-2. In `group_vars`, set `collect_prices_contact_url` and `collect_prices_contact_email`. The play fails while they are empty. The URL must point to a page that says what the collector does and how to ask you to stop it.
-3. Set `collect_prices_sources`, the list of stores (see `defaults/main.yml`). For the Google Sheet, set `collect_prices_gsheet_spreadsheet_id` and the vaulted `collect_prices_google_key`, the JSON key of the service account.
-4. Run `uv run molecule converge -- --tags collect_prices` first. In Molecule, only the manual sources stay enabled and there is no Google export, so no request leaves the VM.
-5. Run `ansible-playbook playbook.yml --tags collect_prices`.
+2. Set `collect_prices_sources`, the list of stores (see `defaults/main.yml`). For the Google Sheet, set `collect_prices_gsheet_spreadsheet_id` and the vaulted `collect_prices_google_key`, the JSON key of the service account.
+3. Run `uv run molecule converge -- --tags collect_prices` first. In Molecule, only the manual sources stay enabled and there is no Google export, so no request leaves the VM.
+4. Run `ansible-playbook playbook.yml --tags collect_prices`.
 
 The role installs the program in `/opt/collect-prices/venv` and the configuration in `/etc/collect-prices/config.toml`. The units go to `/etc/systemd/system/`, and `deploy/systemd/` has copies with the default values. The database is `/var/lib/collect-prices/collect-prices.sqlite`.
 
@@ -142,12 +141,14 @@ The price rules are in `docs/architecture.md`, "From observations to prices".
 
 ## Politeness, in short
 
-The full rules are in `docs/politeness.md`. The program enforces them, and the configuration cannot go past the hard limits.
+The full rules are in `docs/politeness.md`, which follows the owner decision of 2026-12-06. The program enforces them, and the configuration cannot go past the hard limits. Milestone 8 brings the site groups, the browser backend and the new robots.txt rules into the code.
 
-- Every request has an honest User-Agent with your contact URL and e-mail, and a `From` header. Without a real contact, no request goes out.
-- The collector obeys robots.txt, reads one language, and never uses a site search.
-- Two requests to one host are at least 45 seconds apart, plus a random delay.
-- One host gets at most 15 requests per run, 40 per day and 250 per week.
+- The requests are anonymous: the User-Agent of the HTTP backend is `collect-prices/<version>`, with no contact and no `From` header.
+- No proxy, no VPN, no CAPTCHA solving, and no stealth tools. A challenge that a browser does not pass on its own stops the collector.
+- The collector reads one language, and never uses a site search in the weekly run.
+- Two requests to one site group are at least 45 seconds apart, plus a random delay.
+- One site group gets at most 15 requests per run, 40 per day and 250 per week.
+- Each site group runs from one machine only, srv1 or pi1.
 - One price per product per week, spread over 4 runs a day, away from the evening peak. A page that did not change costs a short 304 answer.
 - A block, a CAPTCHA or a 429 answer trips the circuit breaker: the source stops until the next week. Two weeks in a row disable it until a person resets it. The collector never tries to get around a block.
 - Some banners stay disabled until you decide (`docs/politeness.md`, 13.4).

@@ -13,7 +13,6 @@ from collect_prices.http.errors import (
     BudgetExhausted,
     Disallowed,
     HostStopped,
-    IdentificationError,
     NetworkError,
     RequestFailed,
 )
@@ -25,7 +24,6 @@ __all__ = [
     "Clock",
     "Disallowed",
     "HostStopped",
-    "IdentificationError",
     "NetworkError",
     "PoliteClient",
     "RequestFailed",

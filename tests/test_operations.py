@@ -10,9 +10,7 @@ from collect_prices import cli, db, operations, probe, runs, scheduler, sources
 from collect_prices.config import Config, NetworkConfig, SourceConfig
 from collect_prices.http import SourceSpec
 
-NETWORK = NetworkConfig(
-    contact_url="https://prices.owner.test/about", contact_email="me@owner.test"
-)
+NETWORK = NetworkConfig()
 
 
 @pytest.fixture
@@ -245,19 +243,9 @@ def test_collect_while_another_run_holds_the_lock(
     config: Config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = tmp_path / "config.toml"
-    path.write_text(
-        f'[paths]\nstate_dir = "{config.state_dir}"\n'
-        '[network]\ncontact_url = "https://prices.owner.test/"\n'
-        'contact_email = "me@owner.test"\n'
-    )
+    path.write_text(f'[paths]\nstate_dir = "{config.state_dir}"\n')
     with runs.process_lock(config.state_dir):
         assert cli.main(["--config", str(path), "collect"]) == cli.EXIT_OK
-
-
-def test_collect_refuses_placeholder_contact(tmp_path: Path) -> None:
-    path = tmp_path / "config.toml"
-    path.write_text('[network]\ncontact_url = "https://example.org/"\n')
-    assert cli.main(["--config", str(path), "collect"]) == cli.EXIT_ERROR
 
 
 # --------------------------------------------------------------- source reset

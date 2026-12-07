@@ -3,6 +3,7 @@
 import contextlib
 import gzip
 import random
+import re
 import sqlite3
 from dataclasses import replace
 from datetime import timedelta
@@ -20,7 +21,6 @@ from collect_prices.http import (
     BudgetExhausted,
     Disallowed,
     HostStopped,
-    IdentificationError,
     PoliteClient,
     RequestFailed,
     SourceSpec,
@@ -31,9 +31,7 @@ AVRIL = SourceSpec("avril", frozenset({"avril.ca"}))
 ROBOTS = "https://avril.ca/robots.txt"
 PAGE = "https://avril.ca/fr/lait-2-4-l-123.html"
 PAGE2 = "https://avril.ca/fr/oeufs-12-456.html"
-NETWORK = NetworkConfig(
-    contact_url="https://prices.owner.test/about", contact_email="me@owner.test"
-)
+NETWORK = NetworkConfig()
 
 
 @pytest.fixture
@@ -86,42 +84,21 @@ def env(conn: sqlite3.Connection, clock: FakeClock, web: FakeWeb, tmp_path: Path
     return Env(conn, clock, web, tmp_path)
 
 
-# --------------------------------------------------------------- identification
+# --------------------------------------------------------------- identity
 
 
-@pytest.mark.parametrize(
-    ("url", "email", "key"),
-    [
-        ("", "me@owner.test", "network.contact_url"),
-        ("https://example.org/x", "me@owner.test", "network.contact_url"),
-        ("https://www.example.com/x", "me@owner.test", "network.contact_url"),
-        ("http://localhost:8000/", "me@owner.test", "network.contact_url"),
-        ("https://prices.owner.test", "", "network.contact_email"),
-        ("https://prices.owner.test", "prices@example.org", "network.contact_email"),
-        ("https://prices.owner.test", "not an email", "network.contact_email"),
-    ],
-)
-def test_no_request_without_real_contact(env: Env, url: str, email: str, key: str) -> None:
-    env.configure(contact_url=url, contact_email=email)
-    with pytest.raises(IdentificationError, match=key):
-        env.client()
-    assert env.web.requests == []
-
-
-def test_headers_are_honest_and_complete(env: Env) -> None:
+def test_headers_are_anonymous_and_complete(env: Env) -> None:
+    """docs/politeness.md 3.1 and 3.2: no contact, a neutral User-Agent."""
     with env.client() as client:
         client.get(AVRIL, PAGE)
     assert env.web.urls() == [ROBOTS, PAGE]
     for request in env.web.requests:
-        assert request.headers["user-agent"].startswith("collect-prices/")
-        assert request.headers["user-agent"].endswith(
-            "(+https://prices.owner.test/about; me@owner.test)"
-        )
-        assert request.headers["from"] == "me@owner.test"
+        assert re.fullmatch(r"collect-prices/[0-9][0-9a-z.+-]*", request.headers["user-agent"])
+        assert "from" not in request.headers
         assert request.headers["accept-language"] == "fr-CA,fr;q=0.9"
         assert "gzip" in request.headers["accept-encoding"]
         assert set(request.headers.keys()) <= {
-            "host", "user-agent", "from", "accept", "accept-encoding", "accept-language",
+            "host", "user-agent", "accept", "accept-encoding", "accept-language",
             "if-none-match", "if-modified-since",
         }  # fmt: skip
     assert env.web.requests[0].headers["accept"] == "text/plain"

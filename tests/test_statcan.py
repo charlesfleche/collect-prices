@@ -128,8 +128,6 @@ def config(tmp_path: Path) -> Config:
         tmp_path / "state" / "db.sqlite",
         tmp_path / "b.csv",
         NetworkConfig(
-            contact_url="https://prices.owner.test/",
-            contact_email="me@owner.test",
             max_body_bytes=1024,  # smaller than the zip: the source limit applies
         ),
         sources={"statcan": SourceConfig("statcan", True)},

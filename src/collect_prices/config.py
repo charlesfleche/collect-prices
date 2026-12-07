@@ -11,6 +11,7 @@ Network values outside the hard limits of ``docs/politeness.md`` (section 2) are
 errors too: the limits protect the owner from a typing mistake.
 """
 
+import logging
 import os
 import re
 import tomllib
@@ -23,6 +24,8 @@ from types import MappingProxyType
 from typing import Any
 
 from collect_prices.errors import CollectPricesError
+
+log = logging.getLogger(__name__)
 
 CONFIG_ENV = "COLLECT_PRICES_CONFIG"
 DEFAULT_CONFIG = Path("config.toml")
@@ -109,8 +112,6 @@ class NetworkConfig:
     One connection per host and in total is not a setting: the client is sequential.
     """
 
-    contact_url: str = ""
-    contact_email: str = ""
     accept_language: str = "fr-CA,fr;q=0.9"
     keep_raw: bool = False
     min_delay_seconds: float = _limit(45, 10)
@@ -350,11 +351,19 @@ def _parse_gsheet(table: Mapping[str, Any], base_dir: Path) -> GsheetConfig:
     return GsheetConfig(sheet or None, base_dir / credentials if credentials else None)
 
 
+# Removed by the owner decision of 2026-12-06 (docs/politeness.md 3.1): the requests
+# are anonymous. An old configuration that still has them loads, and they are ignored.
+IGNORED_NETWORK_KEYS = frozenset({"contact_url", "contact_email"})
+
+
 def _parse_network(table: Mapping[str, Any]) -> NetworkConfig:
     known = {f.name: f for f in fields(NetworkConfig)}
-    _check_keys(table, set(known), "network.")
+    _check_keys(table, set(known) | IGNORED_NETWORK_KEYS, "network.")
     values: dict[str, Any] = {}
     for key, value in table.items():
+        if key in IGNORED_NETWORK_KEYS:
+            log.warning("network.%s is ignored: the requests carry no contact", key)
+            continue
         kind = known[key].type
         name = f"network.{key}"
         if kind is bool:
