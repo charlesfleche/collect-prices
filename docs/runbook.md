@@ -10,11 +10,13 @@ Terms:
 
 Run a collect-prices command as the service, with `sudo collect-prices-run <command>`. It uses the same database as the timers. Do not run `collect-prices` directly as root or as your user. It then uses a second database, which does not know the budgets of the service (`docs/politeness.md`, section 5).
 
-To read the database, open it read-only:
+To read the database, use the `query` command. It opens the database read-only, as the service user, and prints the rows separated by tabs:
 
 ```sh
-sudo sqlite3 -readonly -box /var/lib/collect-prices/collect-prices.sqlite
+sudo collect-prices-run query "SELECT * FROM incidents ORDER BY id DESC LIMIT 20"
 ```
+
+Never open the database with `sqlite3` as root, even read-only. SQLite then creates the files `collect-prices.sqlite-wal` and `collect-prices.sqlite-shm`, and root owns them. Every later write of the service fails with "attempt to write a readonly database".
 
 ## See what the collector did
 
@@ -97,34 +99,39 @@ The tests of the parser use synthetic pages, because the developer cannot fetch 
 
 All the data is in the state directory `/var/lib/collect-prices`: the database `collect-prices.sqlite`, its WAL files, the raw pages and the lock file. With `DynamicUser`, the real directory is `/var/lib/private/collect-prices`, and `/var/lib/collect-prices` is a link to it. The configuration comes from Ansible, and the program comes from the wheel, so they need no backup.
 
-Back up the database with the `borgmatic_snippet` role of `ansible-automation`, like `roles/mattermost/tasks/backup.yml` does. A snippet file for collect-prices can be:
+Each day, the export service first runs `collect-prices backup`. The command writes a consistent copy of the database to `/var/lib/collect-prices/backup/collect-prices.sqlite`, checks it, and keeps the latest copy only. The service user owns the copy. Nothing writes the copy until the next export, so a file backup of it is safe.
+
+Back up that file, not the live database. A file copy of the live database is not safe: the backup tool reads the database and its WAL file at different moments, and the pair can then be inconsistent. With borgmatic, add the directory to the sources, for example with a snippet role on the host:
 
 ```yaml
 ---
-# The raw pages are kept 30 days only, and the database is dumped below
 source_directories:
-    - /var/lib/private/collect-prices/raw
-
-# A consistent copy, also during a collect run (the database uses WAL)
-sqlite_databases:
-    - name: collect-prices
-      path: /var/lib/private/collect-prices/collect-prices.sqlite
+    - /var/lib/private/collect-prices/backup
 ```
 
-Do not back up the database file only with a file copy: a copy during a run can be inconsistent. borgmatic dumps it with the `sqlite3` command, which the role installs.
+The role does not install this snippet: each host has its own backup setup. Add the snippet in the repository that describes the host.
+
+To make a copy now:
+
+```sh
+sudo collect-prices-run backup
+```
 
 To restore:
 
 1. Stop the timers: `sudo systemctl stop collect-prices-collect.timer collect-prices-export.timer`.
-2. Make sure that no run is active: `systemctl is-active collect-prices-collect.service` must say `inactive`.
-3. Restore the database with borgmatic, as for the other snippets.
-4. Start the timers again on the next day: `sudo systemctl start collect-prices-collect.timer collect-prices-export.timer`.
+2. Make sure that no run is active: `systemctl is-active collect-prices-collect.service collect-prices-export.service` must say `inactive` twice.
+3. Extract `collect-prices.sqlite` from the backup into `/var/lib/collect-prices/inbox/`, where the service user can read it. For example: `sudo install -D -m 644 collect-prices.sqlite /var/lib/collect-prices/inbox/restore.sqlite`.
+4. Restore it: `sudo collect-prices-run restore /var/lib/collect-prices/inbox/restore.sqlite`. The command checks the file with `PRAGMA integrity_check`, then copies it into the live database, under the process lock. The live file keeps its owner, so the service can write it after.
+5. Start the timers again on the next day: `sudo systemctl start collect-prices-collect.timer collect-prices-export.timer`.
+
+Do not copy a database file over the live one with `cp` as root. Root then owns the new file, and the service cannot write it.
 
 The request log, the budgets and the breakers are in the database. A restored copy does not know the requests sent after the backup. If you start the timers again on the same day, the collector can go past the daily budget of a host. On the next day, the daily budget is correct again.
 
 ## After a deployment
 
-Ansible runs `collect-prices-setup.service` after each change. It migrates the database and loads the basket, and sends no request. If it fails, the deployment fails. Read its log:
+Before it installs anything, the role stops the two timers and waits until no collect-prices service runs. A collect run can last 3 hours, so a deployment can wait that long. The role never stops a run. At the end, it starts the timers again. Ansible runs `collect-prices-setup.service` after each change. It migrates the database and loads the basket, and sends no request. If it fails, the deployment fails. Read its log:
 
 ```sh
 journalctl -u collect-prices-setup.service -n 50
