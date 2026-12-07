@@ -436,6 +436,9 @@ def _parse_groups(table: Mapping[str, Any]) -> Mapping[str, GroupConfig]:
         backend = _string(value, "backend", prefix, default="httpx")
         if backend not in BACKENDS:
             raise ConfigError(f"{prefix}backend must be one of {', '.join(BACKENDS)}")
+        if backend == "browser":
+            # The probe of 2026-12-07 found no banner that needs it (politeness 13.4).
+            raise ConfigError(f"{prefix}backend: the browser backend is not built yet")
         impersonate = _string(value, "impersonate", prefix, default="")
         if backend == "curl_cffi" and not re.fullmatch(r"chrome[0-9]+", impersonate):
             # One fixed real Chrome profile per group (docs/politeness.md 3.4).

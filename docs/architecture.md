@@ -105,6 +105,18 @@ Backups (review of milestone 7, S2). The export service first runs `collect-pric
 Target change (2026-12-06). The owner moves production to the home infrastructure repository (host `pi`, Raspberry Pi OS trixie, where pi1 is an nspawn container), not `ansible-automation`. That repository installs Python tools with uv from apt, runs services as a system user with its home in `/var/lib/<name>`, and serves sites with Caddy. The role for it comes after milestone 8. Until then, `deploy/` stays generic, and the reports stay on the host.
 
 In development (`deployment_is_dev`), the configuration keeps only the manual sources enabled, and the export service has no Google step. So Molecule sends no request to a store, to StatCan or to Google.
+## Milestone 8: backends, site groups and the banners
+
+Site groups (docs/politeness.md 2.1). Budgets, delays, not_before and breaker blocks count per company: `loblaw` (Maxi, Provigo, the PC Express API), `metro` (Metro, Super C), `sobeys` (IGA and its Algolia host), `avril`, `statcan`. The table is `http/groups.py`; `group_state` holds the per-group state, and `http_requests.site_group` the request log. robots.txt stays per host. A trip of one source raises `Blocked` for every source of its group.
+
+Backends. The `PoliteClient` keeps every rule; a backend (`http/fetch.py`) only sends one request and reads the body. `[groups.<group>] backend` chooses it: `httpx` (default, neutral User-Agent) or `curl_cffi` (3.4: one fixed Chrome profile per group, a persistent cookie jar per group in `<state_dir>/cookies/`, and the Linux User-Agent and `sec-ch-ua-platform` of the profile's Chrome version, because the curl_cffi profiles are macOS ones). The browser backend is not built: the probe found no banner that needs it, and the configuration refuses it. `run_on` names the only machine of a group; a collect elsewhere skips it. The client also POSTs (APIs, the Metro store form) with the same rules, and a source can carry API headers that are never logged.
+
+robots.txt is a hint (4): the weekly run never fetches it; `probe` and `match suggest` fetch it at most once per 30 days. A disallowed path is logged and still sent.
+
+Adapters. `pcexpress` (one GET of the product API per product), `iga` (one Algolia POST per batch of at most 20 products; the batch finishes all its tasks), `metro` (product pages through curl_cffi; the page shows the store of the session, and the adapter sets it once per run and host with the site's own POST if it is wrong, then stops with a `wrong_store` incident if it is still wrong). The matches of PC Express and Metro give the product page; the request goes to the API or the page. The IGA matches give the product number in `source_product_id`.
+
+Discovery (10.4). `match search`, and the collect timer after the price run, search each basket item once per banner with the site's own search, within a budget of its own per group (10 per run, 20 per day, 100 per week) and only while the group made fewer than 50 requests today. Searches are stored in `discovery_searches` and logged with `purpose = 'search'`. The proposals go to `<state_dir>/candidates/<adapter>-<banner>.csv` with the confidence `candidate`, which the matches loader skips: a person accepts a row and copies it into `data/matches/<source>.csv`. The candidates are written in the state directory because the package data directory is read-only on the server.
+
 ## Quality rules
 
 - uv for the environment and the lock file. ruff for lint and format. ty for type checking. pytest for tests.

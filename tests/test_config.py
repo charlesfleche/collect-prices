@@ -184,13 +184,13 @@ def test_groups_and_browser(tmp_path: Path) -> None:
     data = {
         "browser": {"navigations_per_run": 10},
         "groups": {
-            "metro": {"backend": "browser", "run_on": "pi1"},
+            "metro": {"backend": "httpx", "run_on": "pi1"},
             "sobeys": {"backend": "curl_cffi", "impersonate": "chrome131", "run_on": "srv1"},
         },
     }
     config = parse_config(data, base_dir=tmp_path, environ={})
     assert config.browser.navigations_per_run == 10
-    assert config.group("metro").backend == "browser"
+    assert config.group("metro").run_on == "pi1"
     assert config.group("sobeys").impersonate == "chrome131"
     assert config.group("avril").backend == "httpx"  # no table: the defaults
 
@@ -202,6 +202,7 @@ def test_groups_and_browser(tmp_path: Path) -> None:
         ({"browser": {"min_delay_seconds": 20}}, "outside the hard limit"),
         ({"browser": {"dwell_min_seconds": 20, "dwell_max_seconds": 10}}, "dwell_max"),
         ({"groups": {"metro": {"backend": "selenium"}}}, "backend must be one of"),
+        ({"groups": {"metro": {"backend": "browser"}}}, "not built yet"),
         ({"groups": {"metro": {"backend": "curl_cffi"}}}, "impersonate must name"),
         ({"groups": {"metro": {"backend": "curl_cffi", "impersonate": "safari17"}}}, "Chrome"),
         ({"groups": {"metro": {"impersonate": "chrome131"}}}, "only for the curl_cffi"),
