@@ -9,7 +9,9 @@ curl_cffi sets the headers of the Chrome version of the profile (``sec-ch-ua``, 
 macOS ones, and section 3.4 asks for the Linux values on both machines. So the
 User-Agent and ``sec-ch-ua-platform`` are the Linux values of the same Chrome
 version, built from the profile name, like the browser backend (14.3); a test checks
-that the versions of ``User-Agent`` and ``sec-ch-ua`` agree.
+that the versions of ``User-Agent`` and ``sec-ch-ua`` agree. A request that the
+site's own script sends gets the ``Sec-Fetch-*`` headers of a ``fetch`` instead of the
+navigation ones (``script_headers``).
 
 curl_cffi is an optional extra (``uv sync --extra curl``): it is imported only when a
 group uses this backend.
@@ -22,6 +24,7 @@ from collections.abc import Callable, Iterator, Mapping
 from http.cookiejar import MozillaCookieJar
 from pathlib import Path
 from typing import Any, Protocol, cast
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -50,6 +53,49 @@ def linux_user_agent(major: int) -> str:
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)"
         f" Chrome/{major}.0.0.0 Safari/537.36"
     )
+
+
+HTML = "text/html"
+
+
+def script_headers(url: str, headers: Mapping[str, str], method: str) -> dict[str, str | None]:
+    """The headers of a request that the site's own script sends (section 3.4).
+
+    curl_cffi adds the navigation headers of the profile to every request. A
+    ``fetch`` from the page has other ones: ``Sec-Fetch-Mode: cors``, ``Sec-Fetch-Dest:
+    empty``, the site relation, and no ``Sec-Fetch-User`` and no
+    ``Upgrade-Insecure-Requests``. A value of ``None`` makes curl_cffi drop the
+    header. A page ``GET`` keeps the headers of the profile.
+
+    >>> script_headers("https://a.ca/p", {}, "GET")
+    {}
+    >>> script_headers("https://a.ca/s", {"Origin": "https://a.ca"}, "POST")["Sec-Fetch-Site"]
+    'same-origin'
+    """
+    lower = {key.lower(): value for key, value in headers.items()}
+    accept = lower.get("accept")
+    if method == "GET" and "x-requested-with" not in lower and (accept is None or HTML in accept):
+        return {}
+    target = urlsplit(url)
+    origin = lower.get("origin") or lower.get("referer")
+    site = "same-origin"
+    if origin is not None:
+        source = urlsplit(origin)
+        if (source.scheme, source.netloc) != (target.scheme, target.netloc):
+            # The two last labels name the site well enough for .ca and .com hosts.
+            same = _site(source.hostname) == _site(target.hostname)
+            site = "same-site" if same else "cross-site"
+    return {
+        "Sec-Fetch-Site": site,
+        "Sec-Fetch-Mode": "cors",
+        "Sec-Fetch-Dest": "empty",
+        "Sec-Fetch-User": None,
+        "Upgrade-Insecure-Requests": None,
+    }
+
+
+def _site(host: str | None) -> str:
+    return ".".join((host or "").split(".")[-2:])
 
 
 class CurlResponse(Protocol):
@@ -134,11 +180,13 @@ class CurlFetcher:
         method: str = "GET",
         content: bytes | None = None,
     ) -> None:
+        sent: dict[str, str | None] = dict(headers)
+        sent.update(script_headers(url, headers, method))
         try:
             response = self._session.request(
                 method,
                 url,
-                headers=dict(headers),
+                headers=sent,
                 data=content,
                 allow_redirects=False,  # each hop is checked and counted by the client
                 stream=True,

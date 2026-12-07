@@ -19,7 +19,8 @@ from fakes import FakeClock
 from collect_prices import db
 from collect_prices.config import Config, GroupConfig, NetworkConfig
 from collect_prices.http import Blocked, PoliteClient, SourceSpec
-from collect_prices.http.curl import CurlFetcher, chrome_major, linux_user_agent
+from collect_prices.http.curl import CurlFetcher, chrome_major, linux_user_agent, script_headers
+from collect_prices.http.fetch import Transfer
 
 METRO = SourceSpec("metro", frozenset({"www.metro.ca"}))
 PAGE = "https://www.metro.ca/epicerie-en-ligne/allees/lait-123"
@@ -134,18 +135,24 @@ def test_profile_names() -> None:
         chrome_major("safari17")
 
 
-def test_real_curl_cffi_headers_agree_on_a_local_server(tmp_path: Path) -> None:
-    """Section 3.4: User-Agent and sec-ch-ua name the version of the profile, with the
-    Linux platform. A server on 127.0.0.1 records what curl_cffi really sends."""
+def _echo(
+    tmp_path: Path, headers: dict[str, str], *, method: str = "GET", path: str = "/"
+) -> dict[str, str]:
+    """Send one request with the real curl_cffi to a server on 127.0.0.1, and return
+    the headers that the server received."""
     pytest.importorskip("curl_cffi")
     seen: dict[str, str] = {}
 
     class Handler(http.server.BaseHTTPRequestHandler):
-        def do_GET(self) -> None:
+        def _answer(self) -> None:
             seen.update({key.lower(): value for key, value in self.headers.items()})
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
             self.send_response(200)
+            self.send_header("Content-Length", "2")
             self.end_headers()
             self.wfile.write(b"ok")
+
+        do_GET = do_POST = _answer
 
         def log_message(self, format: str, *args: object) -> None:
             pass
@@ -153,20 +160,28 @@ def test_real_curl_cffi_headers_agree_on_a_local_server(tmp_path: Path) -> None:
     server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
     try:
         fetcher = CurlFetcher(
             "local", "chrome152", tmp_path / "cookies", FakeClock(),
             connect_timeout=5, read_timeout=5, total_timeout=1e9,
         )  # fmt: skip
-        from collect_prices.http.fetch import Transfer
-
         result = Transfer()
-        headers = fetcher.identity_headers() | {"Accept-Language": "fr-CA,fr;q=0.9"}
-        fetcher.send(f"http://127.0.0.1:{server.server_port}/", headers, 0.0, 1024, result)
+        sent = fetcher.identity_headers() | {"Accept-Language": "fr-CA,fr;q=0.9"}
+        sent |= {key: value.replace("BASE", base) for key, value in headers.items()}
+        content = b"a=1" if method == "POST" else None
+        fetcher.send(base + path, sent, 0.0, 1024, result, method=method, content=content)
         fetcher.close()
     finally:
         server.shutdown()
     assert result.status == 200, result.error_kind
+    return seen
+
+
+def test_real_curl_cffi_headers_agree_on_a_local_server(tmp_path: Path) -> None:
+    """Section 3.4: User-Agent and sec-ch-ua name the version of the profile, with the
+    Linux platform. A server on 127.0.0.1 records what curl_cffi really sends."""
+    seen = _echo(tmp_path, {})
     ua_major = re.search(r"Chrome/([0-9]+)\.", seen["user-agent"])
     ch_major = re.search(r'"Google Chrome";v="([0-9]+)"', seen["sec-ch-ua"])
     assert ua_major and ch_major and ua_major.group(1) == ch_major.group(1) == "152"
@@ -177,3 +192,38 @@ def test_real_curl_cffi_headers_agree_on_a_local_server(tmp_path: Path) -> None:
     for value in seen.values():
         for platform in ("mac", "Macintosh", "Windows", "Win64"):
             assert platform not in value, value
+    # A page GET keeps the navigation headers of the profile.
+    assert seen["sec-fetch-mode"] == "navigate"
+    assert seen["sec-fetch-dest"] == "document"
+    assert seen["sec-fetch-user"] == "?1"
+    assert seen["upgrade-insecure-requests"] == "1"
+
+
+def test_a_script_post_has_the_headers_of_a_fetch(tmp_path: Path) -> None:
+    """Section 3.4: the store POST carries the headers of a same-origin fetch."""
+    headers = {
+        "X-Requested-With": "XMLHttpRequest",
+        "Origin": "BASE",
+        "Referer": "BASE/fr/allee/p/1",
+        "Accept": "*/*",
+        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+    }
+    seen = _echo(tmp_path, headers, method="POST", path="/stores/my-store/51")
+    assert seen["sec-fetch-mode"] == "cors"
+    assert seen["sec-fetch-dest"] == "empty"
+    assert seen["sec-fetch-site"] == "same-origin"
+    assert "sec-fetch-user" not in seen
+    assert "upgrade-insecure-requests" not in seen
+    assert seen["x-requested-with"] == "XMLHttpRequest"
+    assert seen["accept"] == "*/*"
+
+
+def test_script_headers() -> None:
+    assert script_headers("https://a.ca/p", {"Accept": "text/html,*/*"}, "GET") == {}
+    json = script_headers("https://api.a.ca/x", {"Accept": "application/json"}, "GET")
+    assert json["Sec-Fetch-Mode"] == "cors"
+    assert json["Sec-Fetch-Site"] == "same-origin"
+    other = script_headers("https://api.a.ca/x", {"Origin": "https://www.a.ca"}, "POST")
+    assert other["Sec-Fetch-Site"] == "same-site"
+    away = script_headers("https://b.ca/x", {"Referer": "https://a.ca/"}, "POST")
+    assert away["Sec-Fetch-Site"] == "cross-site"
