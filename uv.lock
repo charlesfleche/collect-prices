@@ -261,7 +261,7 @@ requires-dist = [
     { name = "protego", specifier = ">=0.7.0" },
     { name = "requests", marker = "extra == 'gsheet'", specifier = ">=2.34.2" },
 ]
-provides-extras = ["xlsx", "gsheet", "curl", "browser"]
+provides-extras = ["xlsx", "gsheet", "curl"]
 
 [package.metadata.requires-dev]
 dev = [
