@@ -74,7 +74,7 @@
         # Only the pinned files of uv.lock: pip refuses a file with another hash
         # Wheels only: a missing wheel for the architecture (arm64 on pi1) fails
         # here, instead of a build that needs a compiler
-        extra_args: --require-hashes --no-deps --no-cache-dir --only-binary=:all:
+        extra_args: "--require-hashes --no-deps --no-cache-dir --only-binary=:all:"
 
     - name: Install the application in the venv
       ansible.builtin.pip:
