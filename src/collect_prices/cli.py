@@ -324,7 +324,7 @@ def _export(args: argparse.Namespace) -> int:
         api = export.google_api(config) if args.export_command == "gsheet" else None
         conn = db.open_database(config.database)
         try:
-            tables = dataset.all_tables(conn, config.report.min_coverage)
+            tables = dataset.all_tables(conn, config.report)
         finally:
             conn.close()
         if args.export_command == "csv":
@@ -352,7 +352,7 @@ def _report(args: argparse.Namespace) -> int:
     config = _config(args)
     conn = db.open_database(config.database)
     try:
-        data = dataset.report_data(conn)
+        data = dataset.report_data(conn, sold_by_the_piece=config.report.sold_by_the_piece)
     finally:
         conn.close()
     for path in report.write_report(data, args.directory, SystemClock().now(), config.report):
@@ -361,12 +361,12 @@ def _report(args: argparse.Namespace) -> int:
 
 
 def _demo_report(args: argparse.Namespace) -> int:
+    settings = _config(args).report
     conn = demo.demo_database()
     try:
-        data = dataset.report_data(conn)
+        data = dataset.report_data(conn, sold_by_the_piece=settings.sold_by_the_piece)
     finally:
         conn.close()
-    settings = _config(args).report
     for path in report.write_report(data, args.directory, demo.DEMO_NOW, settings, demo=True):
         print(path)
     return EXIT_OK

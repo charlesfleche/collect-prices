@@ -114,3 +114,13 @@ language = "en"           # the page text; only English for now
 # A store is compared with the others in a week if it prices at least this share of
 # the basket that week; the others are shown apart (reports and exports).
 min_coverage = 0.7
+# A point of the price index needs at least this many items in common with the base
+# week of the store.
+# min_index_items = 10
+# A price older than this many days is shown greyed and never marked "lowest".
+# max_age_days = 21
+# Basket items priced per unit that the stores sell by the piece: a product of
+# these items without a size counts as 1 unit. Another item without a size counts
+# as 1 unit only if the store shows its unit price per unit.
+# sold_by_the_piece = ["cantaloupe_fresh", "celery_fresh", "cucumber_fresh",
+#                      "iceberg_lettuce_fresh", "romaine_lettuce_fresh"]

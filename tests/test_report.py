@@ -6,7 +6,7 @@ of the output, look at the diff, and commit the new files.
 
 import os
 import re
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from html.parser import HTMLParser
 from pathlib import Path
@@ -104,7 +104,9 @@ def test_pages_are_standalone(demo_pages: dict[str, str]) -> None:
 
 def test_index_page(demo_pages: dict[str, str]) -> None:
     html = demo_pages["index.html"]
-    assert "Comparable basket, week 2026-W49" in html
+    # Sunday of week 49: the page shows week 48, the last complete one (review m6 S3).
+    assert "Comparable basket, week 2026-W48" in html
+    assert "Week 2026-W49 is in progress" in html
     assert re.search(r"\d+,\d\d\N{NO-BREAK SPACE}\$", html)  # fr-CA money
     # Store D prices about half of the basket: shown apart, not ranked (review m4-m5 S1).
     assert html.count('class="bar s') == 3
@@ -118,11 +120,18 @@ def test_items_page_marks_the_lowest(demo_pages: dict[str, str]) -> None:
     assert 'class="num best"' in html
     assert ">lowest</span>" in html
     assert "/kg" in html and "/L" in html
+    # Store E was visited 9 weeks ago: grey, with its date, never the lowest (m6 S4).
+    assert html.count('<span class="old">') > 5
+    assert "too old to compare" in html
+    assert '<span lang="fr">Lait 2 % M.G.</span>' in html  # review m6 N1
 
 
 def test_evolution_and_quality(demo_pages: dict[str, str]) -> None:
     assert 'class="ref"' in demo_pages["evolution.html"]  # the StatCan step line
-    assert "Basket cost index per store" in demo_pages["evolution.html"]
+    evolution = demo_pages["evolution.html"]
+    assert "Price index per store" in evolution
+    assert '<details class="data"><summary>The values of the chart' in evolution
+    assert ">2026-W49<" not in evolution  # the current week is not drawn
     quality = demo_pages["quality.html"]
     assert "gone two weeks in a row" in quality
     assert "Basket items without a product" in quality
@@ -146,3 +155,30 @@ def test_cli_report(tmp_path: Path) -> None:
     assert "No prices yet." in (tmp_path / "out" / "index.html").read_text(encoding="utf-8")
     assert main(["--config", str(config), "demo-report", str(tmp_path / "demo")]) == EXIT_OK
     assert "$" in (tmp_path / "demo" / "index.html").read_text(encoding="utf-8")
+
+
+def test_html_in_names_is_escaped(tmp_path: Path) -> None:
+    """Review m6 N4: the full report, with HTML in a product and a store name."""
+    conn = demo.demo_database()
+    evil = '<img src=x onerror="alert(1)">'
+    with db.transaction(conn):
+        conn.execute("UPDATE products SET name = ? WHERE id = 1", (f"Lait {evil}",))
+        conn.execute("UPDATE sources SET store_name = ? WHERE key = 'demo_a'", (evil,))
+    data = dataset.report_data(conn)
+    paths = write_report(data, tmp_path, demo.DEMO_NOW, ReportConfig(), demo=True)
+    for path in paths:
+        html = path.read_text(encoding="utf-8")
+        assert "<img" not in html, path.name
+        assert 'onerror="' not in html, path.name
+
+
+def test_a_partial_current_week_is_not_shown(tmp_path: Path) -> None:
+    """Review m6 S3: on Tuesday, the new week has few readings and stays in progress."""
+    conn = demo.demo_database()
+    data = dataset.report_data(conn)
+    tuesday = demo.DEMO_NOW + timedelta(days=2)
+    paths = write_report(data, tmp_path, tuesday, ReportConfig(), demo=True)
+    index = (tmp_path / "index.html").read_text(encoding="utf-8")
+    assert "Comparable basket, week 2026-W49<" in index
+    assert "Week 2026-W50 is in progress" in index
+    assert len(paths) == 4

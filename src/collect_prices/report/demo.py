@@ -21,11 +21,13 @@ from collect_prices.units import parse_size
 DEMO_NOW = datetime(2026, 12, 6, 20, 0, tzinfo=UTC)
 WEEKS = 12
 STORES = (
-    # key, name, price level, share of the basket the store carries
-    ("demo_a", "Store A (demo)", Decimal("0.96"), 0.98),
-    ("demo_b", "Store B (demo)", Decimal("1.00"), 0.9),
-    ("demo_c", "Store C (demo)", Decimal("1.07"), 0.95),
-    ("demo_d", "Store D (demo)", Decimal("1.02"), 0.55),
+    # key, name, price level, share of the basket the store carries, weeks read
+    # (None: every week; Store E is a store that a person visited once, long ago)
+    ("demo_a", "Store A (demo)", Decimal("0.96"), 0.98, None),
+    ("demo_b", "Store B (demo)", Decimal("1.00"), 0.9, None),
+    ("demo_c", "Store C (demo)", Decimal("1.07"), 0.95, None),
+    ("demo_d", "Store D (demo)", Decimal("1.02"), 0.55, None),
+    ("demo_e", "Store E (demo)", Decimal("0.90"), 0.4, (3,)),
 )
 CENT = Decimal("0.01")
 
@@ -62,7 +64,7 @@ def demo_database(seed: int = 6) -> sqlite3.Connection:
     run_id = runs.start_run(conn, "collect", DEMO_NOW - timedelta(hours=2))
     count = 0
     with db.transaction(conn):
-        for position, (key, name, level, share) in enumerate(STORES):
+        for position, (key, name, level, share, visits) in enumerate(STORES):
             source_id = records.ensure_source(
                 conn, SourceConfig(key, True, adapter="manual", banner=name, store_name=name)
             )
@@ -86,8 +88,8 @@ def demo_database(seed: int = 6) -> sqlite3.Connection:
                 )
                 trend = Decimal(rng.randint(-4, 8)) / 1000  # per week
                 price = base[item["item_id"]] * level
-                for week in range(WEEKS):
-                    if rng.random() < 0.06:
+                for week in visits or range(WEEKS):
+                    if rng.random() < 0.06 and visits is None:
                         continue  # not read that week
                     day = first_week + timedelta(weeks=week, days=position % 4)
                     moment = datetime.combine(day, datetime.min.time(), UTC) + timedelta(hours=16)

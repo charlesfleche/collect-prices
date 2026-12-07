@@ -174,15 +174,50 @@ def test_bulk_against_packaged() -> None:
     assert dataset.choose([bag, bulk]) == bulk
 
 
-def test_index_is_the_chained_geometric_mean() -> None:
-    found = [reading("a", "x", "1.00", 48), reading("a", "y", "4.00", 48),
-             reading("a", "x", "1.21", 49), reading("a", "y", "4.00", 49),
-             reading("a", "z", "9.00", 49),  # new: does not move the index
-             reading("a", "x", "1.21", 51)]  # fmt: skip
-    index = dict(dataset.basket_index(found)["a"])
-    assert index["2026-W48"] == 100
-    assert index["2026-W49"].quantize(Decimal("0.01")) == Decimal("110.00")  # sqrt(1.21 x 1)
-    assert index["2026-W51"].quantize(Decimal("0.01")) == Decimal("110.00")  # W50 missing
+def basket(source: str, week: int, prices: dict[str, str]) -> list[dataset.Reading]:
+    return [reading(source, item, price, week) for item, price in prices.items()]
+
+
+def test_index_compares_with_a_fixed_base() -> None:
+    """Review m6 S1: an item missing for one week does not bias the index."""
+    found = [*basket("a", 47, {"x": "1", "y": "1"}), *basket("a", 48, {"x": "2"}),
+             *basket("a", 49, {"x": "2", "y": "1"})]  # fmt: skip
+    series = dataset.price_index(found, basket_size=2, min_items=1)["a"]
+    values = {week: round(value, 2) for week, value, _items in series.points}
+    assert values == {"2026-W47": 100, "2026-W48": 200, "2026-W49": Decimal("141.42")}
+    assert series.bases == ["2026-W47"]
+
+
+def test_index_needs_coverage_and_enough_items() -> None:
+    """Review m6 S2: the base needs coverage; a nearly empty week has no point."""
+    full = {f"i{n}": "2.00" for n in range(12)}
+    found = [*basket("a", 46, {"i0": "1.00"}),  # 1 of 12 items: not a base
+             *basket("a", 47, full),
+             *basket("a", 48, {"i0": "4.00", "i1": "4.00"}),  # 2 items: no point
+             *basket("a", 49, full | {"i0": "2.20"})]  # fmt: skip
+    series = dataset.price_index(found, basket_size=12)["a"]
+    weeks = [week for week, _value, _items in series.points]
+    assert weeks == ["2026-W47", "2026-W49"]
+    assert series.points[1][2] == 12
+    assert round(series.points[1][1], 2) == Decimal("100.80")  # 1.1 ** (1 / 12)
+
+
+def test_index_moves_its_base_when_items_change() -> None:
+    old = {f"o{n}": "1.00" for n in range(10)}
+    new = {f"n{n}": "3.00" for n in range(10)}
+    kept = {f"o{n}": "1.21" for n in range(4)}  # 4 of the 10 base items remain
+    found = [*basket("a", 47, old), *basket("a", 48, kept | new),
+             *basket("a", 49, dict.fromkeys(new, "3.30"))]  # fmt: skip
+    series = dataset.price_index(found, basket_size=14, min_coverage=Decimal(0), min_items=2)["a"]
+    assert series.bases == ["2026-W47", "2026-W48"]
+    values = [round(value, 1) for _week, value, _items in series.points]
+    assert values == [100, Decimal("121.0"), Decimal("133.1")]
+
+
+def test_product_changes() -> None:
+    first = reading("a", "milk", "2.00", 48, product_id=1)
+    other = reading("a", "milk", "1.90", 49, product_id=2, product="Lait bio")
+    assert dataset.product_changes([first, other]) == [("2026-W49", "a", first, other)]
 
 
 def test_week_boundary_in_montreal() -> None:
@@ -252,3 +287,22 @@ def test_all_tables(conn) -> None:
         "benchmark",
         "benchmark_comparison",
     ]
+
+
+def test_a_piece_without_a_size(conn, tmp_path: Path) -> None:
+    """Review m6: a lettuce has no size on the page; it is 1 unit if sold by the piece."""
+    config = Config(
+        tmp_path / "state", tmp_path / "state" / "db.sqlite", DEFAULT_BASKET_CSV,
+        sources={"adonis": SourceConfig("adonis", True, adapter="manual", banner="Adonis")},
+    )  # fmt: skip
+    visit = tmp_path / "lettuce.csv"
+    visit.write_text(
+        HEADER + "adonis;2026-12-05;romaine_lettuce_fresh;Laitue romaine;1,99 $;;;;;\n",
+        encoding="utf-8",
+    )
+    manual.import_file(config, visit, NOW)
+    plain = [r for r in dataset.readings(conn) if r.item_id == "romaine_lettuce_fresh"]
+    assert plain[0].no_unit_price_reason == "no size"
+    found = dataset.readings(conn, frozenset({"romaine_lettuce_fresh"}))
+    lettuce = next(r for r in found if r.item_id == "romaine_lettuce_fresh")
+    assert (lettuce.normalized_price, lettuce.size_text) == (Decimal("1.99"), dataset.PIECE_SIZE)

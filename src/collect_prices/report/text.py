@@ -19,14 +19,21 @@ LABELS: Mapping[str, Mapping[str, str]] = {
         "nav_quality": "Sources and data quality",
         "generated": "Generated on {date}.",
         "demo": "Demo: synthetic prices and invented stores, not real data.",
+        "index_title_page": "Basket cost by store",
         "week_basket": "Comparable basket, week {week}",
+        "week_basket_in_progress": "Comparable basket, week {week} (in progress)",
+        "current_week_note": (
+            "Week {week} is in progress: the collector reads the prices over the whole"
+            " week. Its readings so far are in the table “Data freshness”."
+        ),
         "week_basket_note": (
             "{items} items priced at all {stores} compared stores this week. Each item is priced"
             " at its reference quantity, at the lowest price per unit among the products"
             " of the store."
         ),
         "no_comparison": (
-            "Fewer than two stores priced {coverage} % of the basket this week: no ranking."
+            "No ranking this week. A ranking needs two stores that each price at least"
+            " {coverage} % of the basket in the same week, and {stores} store(s) did."
         ),
         "partial_title": "Stores with a partial basket, not ranked",
         "partial_note": (
@@ -42,11 +49,12 @@ LABELS: Mapping[str, Mapping[str, str]] = {
         "freshness": "Data freshness",
         "last_reading": "Last reading",
         "days_ago": "Days ago",
-        "readings_week": "Readings this week",
+        "readings_week": "Items read in {week} (in progress)",
         "items_title": "Price per unit, item by store",
         "items_note": (
             "Latest price of each item at each store, per normalization unit. The lowest"
-            " price of a row is marked “lowest”. A sale price is marked “sale”."
+            " price of a row is marked “lowest”. A sale price is marked “sale”. A price"
+            " older than {days} days is grey, shows its date, and is never the lowest."
         ),
         "item": "Item",
         "reference": "Reference",
@@ -56,13 +64,39 @@ LABELS: Mapping[str, Mapping[str, str]] = {
         "substitute": "substitute",
         "no_price": "no price",
         "evolution_title": "Evolution",
-        "index_title": "Basket cost index per store",
+        "index_title": "Price index per store",
         "index_note": (
-            "100 is the first week of each store. From one week to the next, the index"
-            " moves by the geometric mean of the price changes of the items priced in"
-            " both weeks, as the elementary price indices of Statistics Canada do."
+            "100 is the base week of each store: its first complete week with enough of"
+            " the basket. Each week, the index moves by the geometric mean of the price"
+            " changes since the base week, over the items priced in both weeks. Each"
+            " item has the same weight, so the index shows how prices changed on"
+            " average, not how the cost of the basket changed. A week with fewer than"
+            " {items} such items has no point. The current week is not drawn until it"
+            " is complete."
         ),
-        "index_need_two": "The index needs two weeks of readings.",
+        "index_rebase": (
+            "The base of {store} moved to week {week}: fewer than half of the items of"
+            " its previous base week were still priced."
+        ),
+        "index_need_two": (
+            "The index needs two complete weeks in which a store prices at least"
+            " {coverage} % of the basket."
+        ),
+        "chart_data": "The values of the chart",
+        "week": "Week",
+        "index": "Index",
+        "items_compared": "Items compared",
+        "price": "Price",
+        "old_price": "{date}, too old to compare",
+        "product_changes": "Product changes, last 8 weeks",
+        "product_changes_note": (
+            "Weeks in which the price of an item at a store came from another product than"
+            " the week before. The prices compare per unit, so a change is expected, but a"
+            " large jump in a chart can come from it."
+        ),
+        "no_product_changes": "No product change.",
+        "before": "Before",
+        "after": "After",
         "per_item_title": "Price per unit by item",
         "per_item_note": (
             "Weekly price per unit at each store. The dashed line is the Statistics"
@@ -90,7 +124,7 @@ LABELS: Mapping[str, Mapping[str, str]] = {
         "unit_unit": "unit",
         "unit_dozen": "dozen",
         "months": "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec",
-        "chart_index": "Line chart of the basket cost index per store",
+        "chart_index": "Line chart of the price index per store",
         "chart_bars": "Bar chart of the comparable basket cost per store",
         "chart_item": "Line chart of the price per {unit} of {item} per store",
     },

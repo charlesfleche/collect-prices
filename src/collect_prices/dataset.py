@@ -23,11 +23,14 @@ the stores that price at least ``min_coverage`` of the active basket that week, 
 the items priced at all of them. The other stores are shown apart, with their
 partial cost and item count, never ranked against the others.
 
-The evolution over time is a chained index per store (``basket_index``): 100 in the
-first week of the store, then each week the geometric mean of the price relatives
-of the items priced in both weeks, as in the elementary indices of Statistics
-Canada. A StatCan month M compares with the mean of our weekly prices of the weeks
-whose Thursday falls in M (the ISO rule, ``iso_month``).
+The evolution over time is a fixed-base price index per store (``price_index``, a
+Jevons index): 100 in the base week, the first week in which the store prices at
+least ``min_coverage`` of the basket; each week, the geometric mean of the price
+relatives (price per unit this week / in the base week) of the items priced in
+both weeks. A week with fewer than ``min_index_items`` such items has no point.
+When fewer than half of the base items remain, the base moves to the current week,
+linked at the value of that week. A StatCan month M compares with the mean of our
+weekly prices of the weeks whose Thursday falls in M (the ISO rule, ``iso_month``).
 """
 
 import csv
@@ -40,7 +43,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from collect_prices import db
-from collect_prices.config import packaged_file
+from collect_prices.config import DEFAULT_MIN_COVERAGE, ReportConfig, packaged_file
 from collect_prices.http.clock import iso_week, local
 from collect_prices.money import from_cents
 from collect_prices.units import (
@@ -129,8 +132,18 @@ def _reference_amount(row: sqlite3.Row) -> Decimal:
     return convert(size, row["item_unit"])
 
 
-def readings(conn: sqlite3.Connection) -> list[Reading]:
-    """Every observation of a product matched to an active basket item."""
+PIECE_SIZE = "1 un. (sold by the piece)"
+
+
+def readings(
+    conn: sqlite3.Connection, sold_by_the_piece: frozenset[str] = frozenset()
+) -> list[Reading]:
+    """Every observation of a product matched to an active basket item.
+
+    An item priced per unit, read without a size, is 1 unit if it is in
+    ``sold_by_the_piece`` or if the store shows its unit price per unit: a lettuce
+    has no size on the page (review m6, the "Laitue romaine" gap).
+    """
     rows = conn.execute(
         """SELECT o.id, o.observed_at, o.shelf_price_cents, o.regular_price_cents, o.on_sale,
              o.multibuy_text, o.unit_price, o.unit_price_basis, o.size_text, o.size_amount,
@@ -158,6 +171,15 @@ def readings(conn: sqlite3.Connection) -> list[Reading]:
         if row["unit_price"] is not None:
             unit_price = f"{row['unit_price']} $/{row['unit_price_basis']}"
         regular = row["regular_price_cents"]
+        normalized = _normalized(row, shelf)
+        size_text = row["size_text"]
+        if (
+            normalized is None
+            and row["size_amount"] is None
+            and row["item_unit"] == "unit"
+            and (row["item_id"] in sold_by_the_piece or row["unit_price_basis"] == "1 unit")
+        ):
+            normalized, size_text = shelf, PIECE_SIZE
         found.append(
             Reading(
                 observation_id=row["id"],
@@ -179,9 +201,9 @@ def readings(conn: sqlite3.Connection) -> list[Reading]:
                 on_sale=bool(row["on_sale"]),
                 multibuy=row["multibuy_text"],
                 unit_price=unit_price,
-                size_text=row["size_text"],
+                size_text=size_text,
                 normalization_unit=row["item_unit"],
-                normalized_price=_normalized(row, shelf),
+                normalized_price=normalized,
                 reference_amount=_reference_amount(row),
                 not_modified=bool(row["not_modified"]),
             )
@@ -236,34 +258,79 @@ def latest_choices(all_readings: Iterable[Reading]) -> dict[tuple[str, str], Rea
     return {key: reading for key, reading in chosen.items() if reading is not None}
 
 
-def basket_index(all_readings: Iterable[Reading]) -> dict[str, list[tuple[str, Decimal]]]:
-    """A chained price index per store: 100 in its first week with prices.
+@dataclass(frozen=True, slots=True)
+class IndexSeries:
+    """The price index of one store: (week, value, items compared) and its bases."""
 
-    From one week of the store to its next week with prices, the index is multiplied
-    by the geometric mean of the price relatives (price per unit this week / last
-    week) of the items priced in both weeks. A missing item or a new item does not
-    move it. A week with no item in common with the previous one has no point.
+    points: list[tuple[str, Decimal, int]]
+    bases: list[str]  # the base weeks: the first one, then each rebase
+
+
+DEFAULT_MIN_INDEX_ITEMS = 10
+
+
+def price_index(
+    all_readings: Iterable[Reading],
+    basket_size: int,
+    min_coverage: Decimal = DEFAULT_MIN_COVERAGE,
+    min_items: int = DEFAULT_MIN_INDEX_ITEMS,
+) -> dict[str, IndexSeries]:
+    """A fixed-base Jevons price index per store (review m6 S1 and S2).
+
+    The base week is the first week in which the store prices ``min_coverage`` of
+    the basket; its value is 100. Each later week, the index is the base value times
+    the geometric mean of (price per unit this week / in the base week) over the
+    items priced in both weeks. An item missing for some weeks is compared again with
+    the base when it comes back, so a gap does not bias the index. A week with fewer
+    than ``min_items`` such items has no point. When fewer than half of the base
+    items remain in a week that has a point and enough coverage, that week becomes
+    the new base, at its own value.
+
+    The items have the same weight: the reference quantities of some items are our
+    guesses, so the index answers "how did the prices change on average", not "how
+    did the cost of the basket change".
     """
     prices: dict[str, dict[str, dict[str, Decimal]]] = defaultdict(lambda: defaultdict(dict))
     for (week, source, item), reading in weekly_choices(all_readings).items():
         if reading.normalized_price is not None and reading.normalized_price > 0:
             prices[source][week][item] = reading.normalized_price
-    index: dict[str, list[tuple[str, Decimal]]] = {}
+    enough = min_coverage * basket_size
+    index: dict[str, IndexSeries] = {}
     for source, weeks in sorted(prices.items()):
-        points: list[tuple[str, Decimal]] = []
-        previous: dict[str, Decimal] | None = None
+        series = IndexSeries([], [])
+        base: dict[str, Decimal] | None = None
+        level = Decimal(100)
         for week, items in sorted(weeks.items()):
-            if previous is None:
-                points.append((week, Decimal(100)))
-            else:
-                common = sorted(set(items) & set(previous))
-                if not common:
-                    continue  # nothing to compare: no point this week
-                logs = sum(((items[i] / previous[i]).ln() for i in common), Decimal(0))
-                points.append((week, points[-1][1] * (logs / len(common)).exp()))
-            previous = items
-        index[source] = points
+            if base is None:
+                if len(items) >= enough and len(items) >= min_items:
+                    base, level = items, Decimal(100)
+                    series.bases.append(week)
+                    series.points.append((week, level, len(items)))
+                continue
+            common = sorted(set(items) & set(base))
+            if len(common) < min_items:
+                continue  # too few items in common: no point this week
+            logs = sum(((items[i] / base[i]).ln() for i in common), Decimal(0))
+            value = level * (logs / len(common)).exp()
+            series.points.append((week, value, len(common)))
+            if 2 * len(common) < len(base) and len(items) >= enough:
+                base, level = items, value
+                series.bases.append(week)
+        index[source] = series
     return index
+
+
+def product_changes(all_readings: Iterable[Reading]) -> list[tuple[str, str, Reading, Reading]]:
+    """(week, source, previous, current): the weeks in which ``choose`` gave another
+    product for an item at a store than in the previous week of that item there."""
+    previous: dict[tuple[str, str], Reading] = {}
+    changes = []
+    for (week, source, item), reading in sorted(weekly_choices(all_readings).items()):
+        before = previous.get((source, item))
+        if before is not None and before.product_id != reading.product_id:
+            changes.append((week, source, before, reading))
+        previous[(source, item)] = reading
+    return changes
 
 
 def iso_month(week: str) -> str:
@@ -315,7 +382,6 @@ BASKET_COLUMNS = (
     "cost_of_priced_items", "compared", "stores_compared", "comparable_items",
     "comparable_cost",
 )  # fmt: skip
-DEFAULT_MIN_COVERAGE = Decimal("0.7")
 
 
 def weekly_basket(
@@ -438,12 +504,11 @@ def benchmark_comparison(all_readings: Sequence[Reading], bench: Table) -> Table
     return Table("benchmark_comparison", COMPARISON_COLUMNS, rows)
 
 
-def all_tables(
-    conn: sqlite3.Connection, min_coverage: Decimal = DEFAULT_MIN_COVERAGE
-) -> list[Table]:
+def all_tables(conn: sqlite3.Connection, settings: ReportConfig | None = None) -> list[Table]:
     """The tables of the exports, in their order, from one consistent state."""
+    settings = settings or ReportConfig()
     with db.snapshot(conn):
-        found = readings(conn)
+        found = readings(conn, settings.sold_by_the_piece)
         basket_size = conn.execute("SELECT count(*) FROM basket_items WHERE active = 1").fetchone()[
             0
         ]
@@ -451,7 +516,7 @@ def all_tables(
     return [
         latest_prices(found),
         history(found),
-        weekly_basket(found, basket_size, min_coverage),
+        weekly_basket(found, basket_size, settings.min_coverage),
         bench,
         benchmark_comparison(found, bench),
     ]
@@ -487,9 +552,15 @@ class ReportData:
     unmatched: dict[str, list[str]]  # store key -> active items without an active match
 
 
-def report_data(conn: sqlite3.Connection, *, runs: int = 10, incidents: int = 50) -> ReportData:
+def report_data(
+    conn: sqlite3.Connection,
+    *,
+    runs: int = 10,
+    incidents: int = 50,
+    sold_by_the_piece: frozenset[str] = frozenset(),
+) -> ReportData:
     with db.snapshot(conn):
-        found = readings(conn)
+        found = readings(conn, sold_by_the_piece)
         items = [
             Item(row[0], row[1], row[2], row[3], row[4], f"{row[5]} {row[6]}")
             for row in conn.execute(

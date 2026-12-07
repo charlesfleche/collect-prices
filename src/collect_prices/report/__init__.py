@@ -25,7 +25,7 @@ def write_report(
     """Write the pages in ``directory`` (created if missing); return their paths."""
     ctx = Context(
         data, now, labels(settings.language), Numbers(settings.number_format), demo,
-        settings.min_coverage,
+        settings,
     )  # fmt: skip
     directory.mkdir(parents=True, exist_ok=True)
     written = []

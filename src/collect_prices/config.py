@@ -143,20 +143,33 @@ class GsheetConfig:
 
 NUMBER_FORMATS = ("fr-CA", "en-CA")
 DEFAULT_MIN_COVERAGE = Decimal("0.7")
+# The basket items priced per unit that Montreal stores sell by the piece
+DEFAULT_SOLD_BY_THE_PIECE = frozenset({
+    "romaine_lettuce_fresh", "iceberg_lettuce_fresh", "cucumber_fresh", "celery_fresh",
+    "cantaloupe_fresh",
+})  # fmt: skip
 LANGUAGES = ("en",)
 
 
 @dataclass(frozen=True, slots=True)
 class ReportConfig:
-    """``[report]``: ``number_format`` "fr-CA" (2,99 $) or "en-CA" ($2.99), the
-    ``language`` of the page text (English only for now), and ``min_coverage``, the
-    share of the basket a store must price in a week to be compared (reports and
-    exports)."""
+    """``[report]``: how the reports and the exports compute and show prices.
+
+    ``number_format`` "fr-CA" (2,99 $) or "en-CA" ($2.99); ``language`` of the page
+    text (English only for now); ``min_coverage``, the share of the basket a store
+    must price in a week to be compared; ``min_index_items``, the fewest items for a
+    point of the price index; ``max_age_days``, the age after which a price never
+    competes for "lowest"; ``sold_by_the_piece``, the items priced per unit that a
+    store sells by the piece, so a product without a size is 1 unit.
+    """
 
     number_format: str = "fr-CA"
     language: str = "en"
     # A store is compared in a week if it prices this share of the basket.
     min_coverage: Decimal = DEFAULT_MIN_COVERAGE
+    min_index_items: int = 10
+    max_age_days: int = 21
+    sold_by_the_piece: frozenset[str] = DEFAULT_SOLD_BY_THE_PIECE
 
 
 @dataclass(frozen=True, slots=True)
@@ -282,7 +295,12 @@ def parse_config(
 
 
 def _parse_report(table: Mapping[str, Any]) -> ReportConfig:
-    _check_keys(table, {"number_format", "language", "min_coverage"}, "report.")
+    _check_keys(
+        table,
+        {"number_format", "language", "min_coverage", "min_index_items", "max_age_days",
+         "sold_by_the_piece"},
+        "report.",
+    )  # fmt: skip
     number_format = _string(table, "number_format", "report.", default="fr-CA")
     if number_format not in NUMBER_FORMATS:
         raise ConfigError(f"report.number_format must be one of {', '.join(NUMBER_FORMATS)}")
@@ -296,7 +314,19 @@ def _parse_report(table: Mapping[str, Any]) -> ReportConfig:
         or not (0 <= coverage <= 1)
     ):
         raise ConfigError("report.min_coverage must be a number from 0 to 1")
-    return ReportConfig(number_format, language, Decimal(str(coverage)))
+    counts = {}
+    for key, default in (("min_index_items", 10), ("max_age_days", 21)):
+        value = table.get(key, default)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ConfigError(f"report.{key} must be a whole number of at least 1")
+        counts[key] = value
+    pieces = table.get("sold_by_the_piece", sorted(DEFAULT_SOLD_BY_THE_PIECE))
+    if not isinstance(pieces, list) or not all(isinstance(p, str) for p in pieces):
+        raise ConfigError("report.sold_by_the_piece must be a list of basket item ids")
+    return ReportConfig(
+        number_format, language, Decimal(str(coverage)), counts["min_index_items"],
+        counts["max_age_days"], frozenset(pieces),
+    )  # fmt: skip
 
 
 def _parse_gsheet(table: Mapping[str, Any], base_dir: Path) -> GsheetConfig:

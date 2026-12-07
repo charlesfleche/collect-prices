@@ -4,7 +4,8 @@ The charts have no script. Colours come from CSS classes (``s0``, ``s1`` ...) wh
 values the page sets for light and dark mode, so a store has the same colour in every
 chart. Colour is never the only cue: each store also has its own marker shape, and the
 lines and bars carry text labels. Each point has an SVG ``<title>``, which browsers
-show on hover and screen readers read.
+show on hover. A screen reader reads a chart (``role="img"``) as one image with its
+label only, so each page puts a table with the same values under each chart.
 """
 
 import math
@@ -140,6 +141,9 @@ class LineChart:
     width: int = 600
     height: int = 240
     end_labels: bool = False
+    # Two points further apart than this (in days) are not joined: a missing week
+    # shows as a gap, not as a smooth change (review m6 N2).
+    max_gap: float | None = None
 
 
 def line_chart(chart: LineChart) -> str:
@@ -148,7 +152,7 @@ def line_chart(chart: LineChart) -> str:
     With ``end_labels``, each line ends with the name of its series, so the chart
     reads without the legend.
     """
-    left, right = 58, (130 if chart.end_labels else 16)
+    left, right = 58, (112 if chart.end_labels else 16)
     top, bottom = 10, 26
     plot_w = chart.width - left - right
     plot_h = chart.height - top - bottom
@@ -208,7 +212,12 @@ def line_chart(chart: LineChart) -> str:
             continue
         points = sorted(series.points, key=lambda p: p.x)
         path = "".join(
-            f"{'M' if i == 0 else 'L'}{fmt(sx(p.x))},{fmt(sy(p.y))}" for i, p in enumerate(points)
+            f"{
+                'L'
+                if i and (chart.max_gap is None or p.x - points[i - 1].x <= chart.max_gap)
+                else 'M'
+            }{fmt(sx(p.x))},{fmt(sy(p.y))}"
+            for i, p in enumerate(points)
         )
         parts.append(f'<g class="series s{series.color}"><path class="line" d="{path}"/>')
         parts.append('<g class="mark">')
