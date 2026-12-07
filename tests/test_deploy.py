@@ -137,3 +137,8 @@ def test_room_for_a_browser() -> None:
     browser = render("collect-prices-collect.service", collect_prices_browser_enabled=True)
     assert "TimeoutStartSec=4h" in browser and "MemoryMax=1536M" in browser
     assert browser.index("RestrictNamespaces=false") > browser.index("RestrictNamespaces=true")
+
+
+@pytest.mark.parametrize("path", sorted(ROLE.glob("*/*.yml")), ids=lambda p: p.parent.name)
+def test_role_files_are_yaml(path: Path) -> None:
+    assert yaml.safe_load(path.read_text(encoding="utf-8"))
