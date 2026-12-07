@@ -1,0 +1,20 @@
+# Optional: serve the collect-prices report with the owner's Caddy, as a vsite of
+# its own (/etc/caddy/sites.d/collect-prices.caddy), like the other roles of
+# ansible-automation. The export service copies the pages and the xlsx file to
+# collect_prices_report_dir (default /var/www/collect-prices) every day.
+#
+# Only for a host that runs both Caddy and collect-prices. Serve it over
+# Wireguard only, like grafana: the name resolves to the Wireguard address, and
+# the matcher below refuses any other client (192.168.211.0/24 is the
+# Wireguard network of the host_vars).
+#
+# prices.epicerieledetour.org, prices.localhost {
+#     @outside not remote_ip 192.168.211.0/24 127.0.0.1/8 ::1
+#     respond @outside 403
+#
+#     root * /var/www/collect-prices
+#     file_server
+#     encode zstd gzip
+#     # The pages change once a day
+#     header Cache-Control "max-age=3600"
+# }

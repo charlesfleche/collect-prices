@@ -1,0 +1,142 @@
+---
+- name: Collect prices
+  become: true
+  block:
+
+    - name: Check the contact of the collector
+      ansible.builtin.assert:
+        that:
+          - collect_prices_contact_url | length > 0
+          - collect_prices_contact_email | length > 0
+          - not (collect_prices_contact_url ~ ' ' ~ collect_prices_contact_email)
+            is search('example\.(com|org)|localhost')
+        fail_msg: >-
+          Set collect_prices_contact_url and collect_prices_contact_email: a page
+          that says what the collector does and how to ask to stop it, and the
+          e-mail of the person responsible (docs/politeness.md, 3.1).
+        quiet: true
+
+    - name: Find the wheel built by deploy/build.sh
+      ansible.builtin.set_fact:
+        collect_prices_wheels: "{{ query('ansible.builtin.fileglob', collect_prices_dist_dir ~ '/collect_prices-*.whl') }}"
+
+    - name: Check that there is one wheel and its requirements
+      ansible.builtin.assert:
+        that:
+          - collect_prices_wheels | length == 1
+          - (collect_prices_dist_dir ~ '/requirements.txt') is file
+        fail_msg: >-
+          Run deploy/build.sh in the collect-prices repository first. It writes one
+          wheel and requirements.txt in {{ collect_prices_dist_dir }}.
+        quiet: true
+
+    - name: Install python3 and venv
+      ansible.builtin.apt:
+        pkg:
+          - python3
+          - python3-venv
+
+    - name: Make /opt/collect-prices/dist directory
+      ansible.builtin.file:
+        path: "{{ collect_prices_venv | dirname }}/dist"
+        state: directory
+        mode: u=rwx,g=rx,o=rx
+
+    - name: Copy the requirements, pinned with hashes
+      ansible.builtin.copy:
+        src: "{{ collect_prices_dist_dir }}/requirements.txt"
+        dest: "{{ collect_prices_venv | dirname }}/dist/requirements.txt"
+        mode: u=rw,g=r,o=r
+      notify:
+        - collect-prices changed
+
+    - name: Copy the wheel
+      ansible.builtin.copy:
+        src: "{{ collect_prices_wheels | first }}"
+        dest: "{{ collect_prices_venv | dirname }}/dist/{{ collect_prices_wheels | first | basename }}"
+        mode: u=rw,g=r,o=r
+      register: collect_prices_wheel
+      notify:
+        - collect-prices changed
+
+    - name: Install the dependencies in the venv
+      ansible.builtin.pip:
+        requirements: "{{ collect_prices_venv | dirname }}/dist/requirements.txt"
+        virtualenv: "{{ collect_prices_venv }}"
+        virtualenv_command: python3 -m venv
+        # Only the pinned files of uv.lock: pip refuses a file with another hash
+        extra_args: --require-hashes --no-deps --no-cache-dir
+
+    - name: Install the application in the venv
+      ansible.builtin.pip:
+        name: "{{ collect_prices_wheel.dest }}"
+        virtualenv: "{{ collect_prices_venv }}"
+        # The version number may stay the same between two builds
+        extra_args: "--no-deps --no-cache-dir{{ ' --force-reinstall' if collect_prices_wheel.changed else '' }}"
+
+    - name: Link the command into /usr/local/bin
+      ansible.builtin.file:
+        src: "{{ collect_prices_venv }}/bin/collect-prices"
+        dest: /usr/local/bin/collect-prices
+        state: link
+
+    - name: Make /etc/collect-prices directory
+      ansible.builtin.file:
+        path: "{{ collect_prices_config_dir }}"
+        state: directory
+        mode: u=rwx,g=rx,o=rx
+
+    - name: Instanciate the configuration
+      ansible.builtin.template:
+        src: config.toml.j2
+        dest: "{{ collect_prices_config_dir }}/config.toml"
+        mode: u=rw,g=r,o=r
+      notify:
+        - collect-prices changed
+
+    - name: Instanciate the Google service account key
+      ansible.builtin.copy:
+        content: "{{ collect_prices_google_key }}"
+        dest: "{{ collect_prices_config_dir }}/google-service-account.json"
+        mode: u=r,g=,o=
+      no_log: true
+      when: collect_prices_gsheet_spreadsheet_id | length > 0 and not deployment_is_dev | default(false)
+
+    - name: Copy collect-prices-publish
+      ansible.builtin.copy:
+        src: collect-prices-publish
+        dest: /usr/local/libexec/collect-prices-publish
+        mode: u=rwx,g=rx,o=rx
+
+    - name: Make the parent of the report directory
+      ansible.builtin.file:
+        path: "{{ collect_prices_report_dir | dirname }}"
+        state: directory
+        mode: u=rwx,g=rx,o=rx
+
+    - name: Instanciate collect-prices systemd units
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "/etc/systemd/system/{{ item }}"
+        mode: u=rw,g=r,o=r
+      loop:
+        - collect-prices-setup.service
+        - collect-prices-collect.service
+        - collect-prices-collect.timer
+        - collect-prices-export.service
+        - collect-prices-export.timer
+      notify:
+        - systemd changed
+        - collect-prices changed
+
+    - name: Force handlers to run immediately
+      ansible.builtin.meta: flush_handlers
+
+    - name: Enable collect-prices systemd timers
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        enabled: true
+        state: started
+      loop:
+        - collect-prices-collect.timer
+        - collect-prices-export.timer

@@ -1,0 +1,10 @@
+[Unit]
+Description=Create or migrate the collect-prices database and load the basket
+Documentation=file://{{ collect_prices_config_dir }}/config.toml
+
+[Service]
+Type=oneshot
+# Started by Ansible after an install or a configuration change. No request.
+ExecStart={{ collect_prices_venv }}/bin/collect-prices init-db
+ExecStart={{ collect_prices_venv }}/bin/collect-prices load-basket
+{% include 'hardening.j2' %}

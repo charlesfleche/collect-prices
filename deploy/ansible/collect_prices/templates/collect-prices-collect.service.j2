@@ -1,0 +1,16 @@
+[Unit]
+Description=Collect grocery prices (this run's share of the week)
+Documentation=file://{{ collect_prices_config_dir }}/config.toml
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# docs/politeness.md 6.1: a stuck run never overlaps the next one forever. It
+# asks for RuntimeMaxSec=3h, but systemd ignores RuntimeMaxSec for a oneshot: a
+# oneshot runs in its start phase, which TimeoutStartSec limits.
+TimeoutStartSec=3h
+ExecStart={{ collect_prices_venv }}/bin/collect-prices collect
+# Also after a failed run: the metrics say it failed
+ExecStopPost=+/usr/local/libexec/collect-prices-publish metrics %S/collect-prices {{ collect_prices_textfile_dir }}
+{% include 'hardening.j2' %}

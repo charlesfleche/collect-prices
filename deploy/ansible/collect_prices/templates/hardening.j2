@@ -1,0 +1,28 @@
+# The same user name in every collect-prices unit: the services share the state
+# directory, and systemd gives one dynamic user one UID while it runs.
+User=collect-prices
+DynamicUser=yes
+StateDirectory=collect-prices
+Environment=COLLECT_PRICES_CONFIG={{ collect_prices_config_dir }}/config.toml
+# It talks to the network and writes its state directory only: a read-only view
+# of the system, no devices, no privileges
+UMask=0077
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

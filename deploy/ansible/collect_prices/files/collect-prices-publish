@@ -1,0 +1,41 @@
+#!/bin/sh
+# Runs as root, from the "+" lines of the collect-prices services: the services
+# themselves run as a throwaway user that can write only its state directory.
+#
+#   collect-prices-publish metrics STATE_DIR TEXTFILE_DIR
+#       Move the .prom files of STATE_DIR/metrics into node_exporter's textfile
+#       directory. Both are in /var/lib: mv is an atomic rename.
+#   collect-prices-publish report STATE_DIR TARGET_DIR
+#       Replace TARGET_DIR with a copy of STATE_DIR/report, readable by Caddy.
+set -eu
+
+action=$1
+state=$2
+target=$3
+
+case "$action" in
+metrics)
+    for file in "$state"/metrics/*.prom; do
+        [ -e "$file" ] || continue
+        chown root:root "$file"
+        chmod 0644 "$file"
+        mv "$file" "$target/$(basename "$file")"
+    done
+    ;;
+report)
+    [ -d "$state/report" ] || exit 0
+    rm -rf "$target.new" "$target.old"
+    cp -R "$state/report" "$target.new"
+    chown -R root:root "$target.new"
+    chmod -R u=rwX,go=rX "$target.new"
+    if [ -e "$target" ]; then
+        mv "$target" "$target.old"
+    fi
+    mv "$target.new" "$target"
+    rm -rf "$target.old"
+    ;;
+*)
+    echo "usage: $0 metrics|report STATE_DIR TARGET_DIR" >&2
+    exit 2
+    ;;
+esac

@@ -1,0 +1,122 @@
+"""The Ansible role of deploy/: its templates render to valid units and configuration.
+
+deploy/systemd/ holds the units rendered with the role defaults, for a reader
+without Ansible. Regenerate them with UPDATE_GOLDEN=1 after a template change.
+The rendering follows Ansible's template module: trim_blocks, trailing newline.
+"""
+
+import os
+import re
+import tomllib
+from pathlib import Path
+from typing import Any
+
+import jinja2
+import pytest
+import yaml
+
+from collect_prices.config import parse_config
+
+ROOT = Path(__file__).parents[1]
+ROLE = ROOT / "deploy" / "ansible" / "collect_prices"
+UNITS = ROOT / "deploy" / "systemd"
+NAMES = [
+    "collect-prices-setup.service",
+    "collect-prices-collect.service",
+    "collect-prices-collect.timer",
+    "collect-prices-export.service",
+    "collect-prices-export.timer",
+]
+CONTACT = {
+    "collect_prices_contact_url": "https://prices.le-detour.invalid/about",
+    "collect_prices_contact_email": "owner@le-detour.invalid",
+}
+
+
+def role_vars(**extra: Any) -> dict[str, Any]:
+    values = yaml.safe_load((ROLE / "defaults" / "main.yml").read_text(encoding="utf-8"))
+    return values | CONTACT | extra
+
+
+def render(name: str, **extra: Any) -> str:
+    environment = jinja2.Environment(
+        loader=jinja2.FileSystemLoader(ROLE / "templates"),
+        trim_blocks=True,
+        keep_trailing_newline=True,
+        undefined=jinja2.StrictUndefined,
+        autoescape=False,  # systemd units and TOML, not HTML
+    )
+    return environment.get_template(f"{name}.j2").render(role_vars(**extra))
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_rendered_units_are_current(name: str) -> None:
+    text = render(name)
+    path = UNITS / name
+    if os.environ.get("UPDATE_GOLDEN"):
+        path.write_text(text, encoding="utf-8")
+    assert path.read_text(encoding="utf-8") == text, f"{path} changed: see the docstring"
+
+
+def test_collect_timer_follows_politeness() -> None:
+    """docs/politeness.md 6.1: the timer of the deployment."""
+    politeness = (ROOT / "docs" / "politeness.md").read_text(encoding="utf-8")
+    expected = re.search(r"### 6.1.*?```ini\n(.*?)```", politeness, re.S)
+    assert expected is not None
+    wanted = {
+        line for line in expected[1].splitlines() if "=" in line and "Description" not in line
+    }
+    timer = set(render("collect-prices-collect.timer").splitlines())
+    assert wanted <= timer
+    service = render("collect-prices-collect.service")
+    # RuntimeMaxSec=3h of 6.1 has no effect on a oneshot: TimeoutStartSec does it.
+    assert "Type=oneshot" in service and "TimeoutStartSec=3h" in service
+
+
+def test_configuration_matches_the_timer(tmp_path: Path) -> None:
+    sources = {
+        "statcan": {"enabled": True, "banner": "Statistique Canada"},
+        "avril": {"enabled": True, "banner": "Avril", "store_name": 'Avril "Griffintown"'},
+        "adonis_verdun": {"enabled": True, "adapter": "manual", "banner": "Adonis"},
+    }
+    text = render("config.toml", collect_prices_sources=sources)
+    config = parse_config(tomllib.loads(text), base_dir=tmp_path, environ={})
+    assert config.network.contact_url == CONTACT["collect_prices_contact_url"]
+    assert all(config.sources[key].enabled for key in sources)
+    assert config.sources["avril"].store_name == 'Avril "Griffintown"'
+    timer = render("collect-prices-collect.timer")
+    starts = re.findall(r"OnCalendar=\*-\*-\* (\d\d:\d\d):00", timer)
+    assert list(config.timer_starts) == starts
+    assert config.gsheet.spreadsheet_id is None
+    assert config.metrics_textfile is not None
+    assert config.metrics_textfile.parent == Path("/var/lib/collect-prices/metrics")
+
+
+def test_development_sends_no_request(tmp_path: Path) -> None:
+    """Molecule: only the manual sources stay enabled, and no Google export."""
+    sources = {
+        "statcan": {"enabled": True},
+        "avril": {"enabled": True},
+        "adonis_verdun": {"enabled": True, "adapter": "manual"},
+    }
+    text = render(
+        "config.toml",
+        collect_prices_sources=sources,
+        collect_prices_gsheet_spreadsheet_id="1AbC_d-" + "x" * 30,
+        deployment_is_dev=True,
+    )
+    config = parse_config(tomllib.loads(text), base_dir=tmp_path, environ={})
+    enabled = sorted(key for key, source in config.sources.items() if source.enabled)
+    assert enabled == ["adonis_verdun"]
+    export = render(
+        "collect-prices-export.service",
+        collect_prices_gsheet_spreadsheet_id="1AbC_d-" + "x" * 30,
+        deployment_is_dev=True,
+    )
+    assert "gsheet" not in export
+    production = render(
+        "collect-prices-export.service", collect_prices_gsheet_spreadsheet_id="1AbC_d-" + "x" * 30
+    )
+    assert (
+        "export gsheet" in production and "LoadCredential=google-service-account.json" in production
+    )

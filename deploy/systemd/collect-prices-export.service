@@ -1,0 +1,43 @@
+[Unit]
+Description=Write the collect-prices report and exports
+Documentation=file:///etc/collect-prices/config.toml
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# Not RuntimeMaxSec: systemd ignores it for a oneshot
+TimeoutStartSec=30min
+ExecStart=/opt/collect-prices/venv/bin/collect-prices report %S/collect-prices/report
+ExecStart=/opt/collect-prices/venv/bin/collect-prices export xlsx %S/collect-prices/report/collect-prices.xlsx
+# Publish before the Google export, so a Google failure still updates the pages
+ExecStart=+/usr/local/libexec/collect-prices-publish report %S/collect-prices /var/www/collect-prices
+ExecStopPost=+/usr/local/libexec/collect-prices-publish metrics %S/collect-prices /var/lib/prometheus/node-exporter
+# The same user name in every collect-prices unit: the services share the state
+# directory, and systemd gives one dynamic user one UID while it runs.
+User=collect-prices
+DynamicUser=yes
+StateDirectory=collect-prices
+Environment=COLLECT_PRICES_CONFIG=/etc/collect-prices/config.toml
+# It talks to the network and writes its state directory only: a read-only view
+# of the system, no devices, no privileges
+UMask=0077
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

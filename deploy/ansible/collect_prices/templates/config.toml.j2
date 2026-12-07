@@ -1,0 +1,35 @@
+# Managed by Ansible (role collect_prices): change the role variables, not this
+# file. The keys are described in config.example.toml of the repository.
+
+[network]
+contact_url = {{ collect_prices_contact_url | tojson }}
+contact_email = {{ collect_prices_contact_email | tojson }}
+
+[schedule]
+# The OnCalendar times of collect-prices-collect.timer
+timer_starts = {{ collect_prices_timer_starts | tojson }}
+
+[metrics]
+# In the state directory; collect-prices-publish moves it to node_exporter
+textfile_path = "/var/lib/collect-prices/metrics/collect_prices.prom"
+{% for key, source in collect_prices_sources | dictsort %}
+
+[sources.{{ key }}]
+{% for name, value in source | dictsort %}
+{% if name == "enabled" %}
+{# In development, only a person's prices: no request to a store or StatCan #}
+enabled = {{ (value and (not (deployment_is_dev | default(false)) or source.adapter | default(key) == "manual")) | tojson }}
+{% else %}
+{{ name }} = {{ value | tojson }}
+{% endif %}
+{% endfor %}
+{% endfor %}
+{% if collect_prices_gsheet_spreadsheet_id %}
+
+[gsheet]
+spreadsheet_id = {{ collect_prices_gsheet_spreadsheet_id | tojson }}
+{% endif %}
+
+[report]
+number_format = {{ collect_prices_number_format | tojson }}
+min_coverage = {{ collect_prices_min_coverage | float }}

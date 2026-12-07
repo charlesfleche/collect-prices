@@ -1,0 +1,17 @@
+[Unit]
+Description=Collect grocery prices (spread over the week)
+
+[Timer]
+# docs/politeness.md 6.1. The same times are [schedule] timer_starts of the
+# configuration: the scheduler splits the week's work between them.
+OnCalendar=*-*-* 01:23:00 America/Montreal
+OnCalendar=*-*-* 06:47:00 America/Montreal
+OnCalendar=*-*-* 11:11:00 America/Montreal
+OnCalendar=*-*-* 14:37:00 America/Montreal
+RandomizedDelaySec=50min
+FixedRandomDelay=false
+AccuracySec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -75,8 +75,19 @@ The planned timer starts (`schedule.timer_starts`) and the `OnCalendar=` lines o
 
 ## Deployment
 
-The repository contains a draft Ansible role in `deploy/ansible/collect_prices/`. It follows the `slack_metrics` role of the owner's `ansible-automation` repository: a `DynamicUser` service, `StateDirectory=collect-prices` for the database and the reports, `LoadCredential` for the Google service account key, and a hardened unit. The owner copies the role into `ansible-automation` after a test with Molecule.
+The draft Ansible role is in `deploy/ansible/collect_prices/`. It follows the `slack_metrics` role of the owner's `ansible-automation` repository. The owner copies the role into that repository and tests it with Molecule. `deploy/systemd/` holds the units rendered with the role defaults, and a test keeps them equal to the templates.
 
+Packaging. The server builds nothing. Debian 13 has no uv package, and the server cannot read the private GitHub repository. So the owner runs `deploy/build.sh` on a machine with uv. It writes the wheel of the application and `requirements.txt`, which `uv export` writes from `uv.lock` with a hash for each file. The role copies both to `/opt/collect-prices/dist/`, makes a venv in `/opt/collect-prices/venv` with the `python3-venv` package of Debian, and installs the requirements with `pip --require-hashes`, then the wheel. So the server runs the exact versions of `uv.lock`. The wheel contains the reference data, the migrations and the matches files, so a change of matches needs a new build and a deployment.
+
+Units:
+
+- `collect-prices-collect.timer` and `.service`: the timer of `docs/politeness.md` section 6.1. The same role variable writes the `OnCalendar=` lines and `[schedule] timer_starts`. The service limits a run to 3 hours with `TimeoutStartSec=3h`. Section 6.1 asks for `RuntimeMaxSec=3h`, but systemd ignores `RuntimeMaxSec` for a `Type=oneshot` service (`systemd-analyze verify` says so), because a oneshot runs in its start phase.
+- `collect-prices-export.timer` and `.service`: once a day at 03:41. It writes the HTML report and the xlsx file, publishes them for Caddy, then exports to the Google Sheet if one is configured. It is separate from the collection, so a Google failure never stops a collect run.
+- `collect-prices-setup.service`: `init-db` and `load-basket`. Ansible starts it after each install or change. It sends no request.
+
+All the services run as the same `DynamicUser` (`User=collect-prices`), with `StateDirectory=collect-prices` (`/var/lib/collect-prices`) and a read-only view of the system. The Google key comes through `LoadCredential`. The services cannot write the textfile directory of node_exporter or `/var/www`. So the program writes its metrics in the state directory, and the root script `collect-prices-publish` moves them, from an `ExecStopPost=+` line that also runs after a failure. The same script copies the report for Caddy.
+
+In development (`deployment_is_dev`), the configuration keeps only the manual sources enabled, and the export service has no Google step. So Molecule sends no request to a store, to StatCan or to Google.
 ## Quality rules
 
 - uv for the environment and the lock file. ruff for lint and format. ty for type checking. pytest for tests.

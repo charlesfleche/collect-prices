@@ -1,0 +1,43 @@
+[Unit]
+Description=Collect grocery prices (this run's share of the week)
+Documentation=file:///etc/collect-prices/config.toml
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# docs/politeness.md 6.1: a stuck run never overlaps the next one forever. It
+# asks for RuntimeMaxSec=3h, but systemd ignores RuntimeMaxSec for a oneshot: a
+# oneshot runs in its start phase, which TimeoutStartSec limits.
+TimeoutStartSec=3h
+ExecStart=/opt/collect-prices/venv/bin/collect-prices collect
+# Also after a failed run: the metrics say it failed
+ExecStopPost=+/usr/local/libexec/collect-prices-publish metrics %S/collect-prices /var/lib/prometheus/node-exporter
+# The same user name in every collect-prices unit: the services share the state
+# directory, and systemd gives one dynamic user one UID while it runs.
+User=collect-prices
+DynamicUser=yes
+StateDirectory=collect-prices
+Environment=COLLECT_PRICES_CONFIG=/etc/collect-prices/config.toml
+# It talks to the network and writes its state directory only: a read-only view
+# of the system, no devices, no privileges
+UMask=0077
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
