@@ -59,6 +59,34 @@
 # raw_retention_days = 30         # at most 90
 # raw_max_bytes = 209715200       # 200 MiB; at most 1 GiB
 
+# The browser backend (docs/politeness.md 2.3 and 14). A navigation is one page that
+# the browser opens on purpose. The values below are the defaults.
+[browser]
+# min_delay_seconds = 60          # between two navigations in one site group; at least 30
+# jitter_seconds = 60
+# dwell_min_seconds = 8           # reading time after a page loads, inside the delay
+# dwell_max_seconds = 25          # at least 5
+# navigations_per_run = 12        # per site group; at most 30
+# navigations_per_day = 30        # at most 60
+# navigations_per_week = 200      # at most 400
+# navigation_timeout_seconds = 45 # at most 90
+# challenge_wait_seconds = 15     # wait for a challenge to clear on its own; at most 30
+# session_minutes = 45            # one browser session per group per run; at most 60
+
+# Site groups: the hosts of one company share the budgets, delays and breaker
+# (docs/politeness.md 2.1): loblaw (Maxi, Provigo, PC Express API), metro (Metro,
+# Super C), sobeys (IGA), avril, statcan. A group without a table uses httpx and
+# runs on any machine.
+#   backend       "httpx" (default), "curl_cffi" (a fixed Chrome profile, 3.4) or
+#                 "browser" (Playwright Chromium, 14)
+#   impersonate   curl_cffi only: the fixed Chrome profile, for example "chrome131"
+#   run_on        the host name of the only machine that reads the group (section 5).
+#                 A collect on another machine skips the group.
+#   block_images  browser only: block images, media and fonts (default true)
+# [groups.metro]
+# backend = "browser"
+# run_on = "pi1"
+
 [schedule]
 # The OnCalendar times of the systemd timer, America/Montreal. The scheduler counts
 # the starts left in the ISO week to split the work. At most 8.

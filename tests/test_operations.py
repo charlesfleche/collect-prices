@@ -1,5 +1,6 @@
 import random
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -7,7 +8,7 @@ import pytest
 from fakes import FakeClock, FakeWeb, html, robots
 
 from collect_prices import cli, db, operations, probe, runs, scheduler, sources
-from collect_prices.config import Config, NetworkConfig, SourceConfig
+from collect_prices.config import Config, GroupConfig, NetworkConfig, SourceConfig
 from collect_prices.http import SourceSpec
 
 NETWORK = NetworkConfig()
@@ -401,3 +402,24 @@ def test_source_reset_waits_for_a_running_collect(
 def test_probe_challenge_column(signature: str, challenge: bool) -> None:
     """Politeness N1: "challenge: yes" means a vendor or CAPTCHA signature only."""
     assert probe.is_challenge(signature) is challenge
+
+
+def test_collect_skips_a_group_of_another_machine(
+    config: Config,
+    env: operations.Environment,
+    web: FakeWeb,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Politeness 5: one machine per site group (run_on)."""
+    pages = [f"https://avril.ca/fr/p{n}.html" for n in range(3)]
+    web.routes["https://avril.ca/robots.txt"] = robots()
+    web.routes.update({page: html() for page in pages})
+    monkeypatch.setitem(sources.ADAPTERS, "avril", FakeAdapter(pages))
+    caplog.set_level("INFO")
+    groups = {"avril": GroupConfig("avril", run_on="pi1")}
+    other = replace(env, hostname="srv1")
+    assert operations.collect(replace(config, groups=groups), other) == 0
+    assert web.requests == []
+    assert "reason=run_on group=avril machine=pi1" in caplog.text
+    assert operations.collect(replace(config, groups=groups), replace(env, hostname="pi1")) > 0

@@ -5,6 +5,7 @@ fake clock and a fake transport.
 """
 
 import logging
+import platform
 import random
 import sqlite3
 from collections.abc import Callable, Sequence
@@ -14,7 +15,7 @@ from datetime import timedelta
 from collect_prices import db, matches, metrics, probe, runs, scheduler, sources
 from collect_prices.config import Config, SourceConfig
 from collect_prices.errors import UsageError
-from collect_prices.http import Clock, PoliteClient, SystemClock, Transport, raw
+from collect_prices.http import Clock, PoliteClient, SystemClock, Transport, raw, site_group
 from collect_prices.sources import records
 
 log = logging.getLogger(__name__)
@@ -27,6 +28,8 @@ class Environment:
     clock: Clock = field(default_factory=SystemClock)
     rng: random.Random = field(default_factory=random.Random)
     transport: Transport | None = None
+    # The machine; a site group with another run_on is skipped (politeness 5).
+    hostname: str = field(default_factory=platform.node)
 
 
 NO_RUN = 0
@@ -127,6 +130,17 @@ def _prepare_source(
     return adapter.job(context)
 
 
+def _other_machine(
+    config: Config, job: scheduler.SourceJob, hostname: str
+) -> tuple[str, str] | None:
+    """(group, machine) if a site group of the job runs on another machine."""
+    for group in sorted({site_group(host) for host in job.spec.hosts}):
+        run_on = config.group(group).run_on
+        if run_on and run_on != hostname:
+            return group, run_on
+    return None
+
+
 def _enabled(config: Config, only: str | None = None) -> list[SourceConfig]:
     return [
         source
@@ -183,6 +197,13 @@ def _collect(
                     errors += 1
                     continue
                 if job is None:
+                    continue
+                if (other := _other_machine(config, job, env.hostname)) is not None:
+                    log.info(
+                        "skip source=%s reason=run_on group=%s machine=%s",
+                        source.key,
+                        *other,
+                    )
                     continue
                 result = scheduler.run_source(
                     conn,

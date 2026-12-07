@@ -178,3 +178,36 @@ def test_an_old_contact_is_ignored(tmp_path: Path, caplog: pytest.LogCaptureFixt
     config = parse_config(data, base_dir=tmp_path, environ={})
     assert not hasattr(config.network, "contact_url")
     assert "network.contact_url is ignored" in caplog.text
+
+
+def test_groups_and_browser(tmp_path: Path) -> None:
+    data = {
+        "browser": {"navigations_per_run": 10},
+        "groups": {
+            "metro": {"backend": "browser", "run_on": "pi1"},
+            "sobeys": {"backend": "curl_cffi", "impersonate": "chrome131", "run_on": "srv1"},
+        },
+    }
+    config = parse_config(data, base_dir=tmp_path, environ={})
+    assert config.browser.navigations_per_run == 10
+    assert config.group("metro").backend == "browser"
+    assert config.group("sobeys").impersonate == "chrome131"
+    assert config.group("avril").backend == "httpx"  # no table: the defaults
+
+
+@pytest.mark.parametrize(
+    ("data", "message"),
+    [
+        ({"browser": {"navigations_per_run": 31}}, "outside the hard limit"),
+        ({"browser": {"min_delay_seconds": 20}}, "outside the hard limit"),
+        ({"browser": {"dwell_min_seconds": 20, "dwell_max_seconds": 10}}, "dwell_max"),
+        ({"groups": {"metro": {"backend": "selenium"}}}, "backend must be one of"),
+        ({"groups": {"metro": {"backend": "curl_cffi"}}}, "impersonate must name"),
+        ({"groups": {"metro": {"backend": "curl_cffi", "impersonate": "safari17"}}}, "Chrome"),
+        ({"groups": {"metro": {"impersonate": "chrome131"}}}, "only for the curl_cffi"),
+        ({"groups": {"metro": {"proxy": "x"}}}, "unknown configuration key"),
+    ],
+)
+def test_bad_groups_and_browser(tmp_path: Path, data: dict, message: str) -> None:
+    with pytest.raises(ConfigError, match=message):
+        parse_config(data, base_dir=tmp_path, environ={})

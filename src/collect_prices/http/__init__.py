@@ -16,6 +16,7 @@ from collect_prices.http.errors import (
     NetworkError,
     RequestFailed,
 )
+from collect_prices.http.groups import site_group
 
 __all__ = [
     "HTML_ACCEPT",
@@ -31,4 +32,5 @@ __all__ = [
     "SourceSpec",
     "SystemClock",
     "Transport",
+    "site_group",
 ]

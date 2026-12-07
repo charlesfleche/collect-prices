@@ -131,6 +131,50 @@ class NetworkConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class BrowserConfig:
+    """The ``[browser]`` section: the limits of the browser backend per site group.
+    Defaults and hard limits: docs/politeness.md 2.3. A navigation is one page that
+    the browser opens on purpose; it counts in the request budgets of the group."""
+
+    min_delay_seconds: float = _limit(60, 30)
+    jitter_seconds: float = _limit(60, 0, 600)
+    dwell_min_seconds: float = _limit(8, 5, 120)
+    dwell_max_seconds: float = _limit(25, 5, 120)
+    navigations_per_run: int = _limit(12, 1, 30)
+    navigations_per_day: int = _limit(30, 1, 60)
+    navigations_per_week: int = _limit(200, 1, 400)
+    navigation_timeout_seconds: float = _limit(45, 5, 90)
+    challenge_wait_seconds: float = _limit(15, 1, 30)
+    session_minutes: float = _limit(45, 1, 60)
+    max_retries: int = _limit(1, 0, 1)
+
+    def __post_init__(self) -> None:
+        if self.dwell_max_seconds < self.dwell_min_seconds:
+            raise ConfigError("browser.dwell_max_seconds is less than dwell_min_seconds")
+
+
+BACKENDS = ("httpx", "curl_cffi", "browser")
+
+
+@dataclass(frozen=True, slots=True)
+class GroupConfig:
+    """``[groups.<site group>]``: how and where a company is read (politeness 2.1, 5).
+
+    ``backend``: "httpx" (default), "curl_cffi" (3.4) or "browser" (14).
+    ``impersonate``: the fixed Chrome profile of curl_cffi, for example "chrome131".
+    ``run_on``: the host name of the only machine that reads the group; a collect
+    on another machine skips it. Empty: any machine (development only).
+    ``block_images``: the browser blocks images, media and fonts (14.4).
+    """
+
+    name: str
+    backend: str = "httpx"
+    impersonate: str = ""
+    run_on: str = ""
+    block_images: bool = True
+
+
+@dataclass(frozen=True, slots=True)
 class GsheetConfig:
     """``[gsheet]``: the Google Sheet that ``export gsheet`` updates.
 
@@ -180,6 +224,8 @@ class Config:
     database: Path
     basket_csv: Path
     network: NetworkConfig = field(default_factory=NetworkConfig)
+    browser: BrowserConfig = field(default_factory=BrowserConfig)
+    groups: Mapping[str, GroupConfig] = field(default_factory=lambda: MappingProxyType({}))
     # Planned timer starts, "HH:MM" in America/Montreal, sorted. The scheduler counts
     # the starts left in the week to split the work (docs/politeness.md section 6.2).
     timer_starts: tuple[str, ...] = DEFAULT_TIMER_STARTS
@@ -197,6 +243,10 @@ class Config:
     @property
     def raw_dir(self) -> Path:
         return self.state_dir / "raw"
+
+    def group(self, name: str) -> GroupConfig:
+        """The configuration of a site group; the defaults (httpx) if it has none."""
+        return self.groups.get(name) or GroupConfig(name)
 
 
 def require_file(config: Config, command: str) -> None:
@@ -260,7 +310,10 @@ def parse_config(
     configuration file, except ``database``, which is relative to the state directory.
     """
     environ = os.environ if environ is None else environ
-    sections = {"paths", "network", "schedule", "metrics", "sources", "gsheet", "report"}
+    sections = {
+        "paths", "network", "browser", "groups", "schedule", "metrics", "sources", "gsheet",
+        "report",
+    }  # fmt: skip
     _check_keys(data, sections, "")
     paths = _table(data, "paths")
     _check_keys(
@@ -298,6 +351,8 @@ def parse_config(
         extra_basket_csv=extra_basket_csv,
         matches_dir=matches_dir,
         network=_parse_network(_table(data, "network")),
+        browser=_parse_limits(BrowserConfig, _table(data, "browser"), "browser."),
+        groups=_parse_groups(_table(data, "groups")),
         timer_starts=_parse_schedule(_table(data, "schedule")),
         metrics_textfile=base_dir / textfile if textfile else None,
         sources=_parse_sources(_table(data, "sources")),
@@ -357,15 +412,44 @@ IGNORED_NETWORK_KEYS = frozenset({"contact_url", "contact_email"})
 
 
 def _parse_network(table: Mapping[str, Any]) -> NetworkConfig:
-    known = {f.name: f for f in fields(NetworkConfig)}
-    _check_keys(table, set(known) | IGNORED_NETWORK_KEYS, "network.")
+    for key in sorted(IGNORED_NETWORK_KEYS & set(table)):
+        log.warning("network.%s is ignored: the requests carry no contact", key)
+    table = {key: value for key, value in table.items() if key not in IGNORED_NETWORK_KEYS}
+    return _parse_limits(NetworkConfig, table, "network.")
+
+
+def _parse_groups(table: Mapping[str, Any]) -> Mapping[str, GroupConfig]:
+    groups: dict[str, GroupConfig] = {}
+    for name, value in table.items():
+        prefix = f"groups.{name}."
+        if not isinstance(value, dict):
+            raise ConfigError(f"groups.{name} must be a table")
+        _check_keys(value, {"backend", "impersonate", "run_on", "block_images"}, prefix)
+        backend = _string(value, "backend", prefix, default="httpx")
+        if backend not in BACKENDS:
+            raise ConfigError(f"{prefix}backend must be one of {', '.join(BACKENDS)}")
+        impersonate = _string(value, "impersonate", prefix, default="")
+        if backend == "curl_cffi" and not re.fullmatch(r"chrome[0-9]+", impersonate):
+            # One fixed real Chrome profile per group (docs/politeness.md 3.4).
+            raise ConfigError(f"{prefix}impersonate must name a Chrome profile, like chrome131")
+        if backend != "curl_cffi" and impersonate:
+            raise ConfigError(f"{prefix}impersonate is only for the curl_cffi backend")
+        block_images = value.get("block_images", True)
+        if not isinstance(block_images, bool):
+            raise ConfigError(f"{prefix}block_images must be true or false")
+        run_on = _string(value, "run_on", prefix, default="")
+        groups[name] = GroupConfig(name, backend, impersonate, run_on, block_images)
+    return MappingProxyType(groups)
+
+
+def _parse_limits[T](cls: type[T], table: Mapping[str, Any], prefix: str) -> T:
+    """A section of settings with defaults and hard limits (``_limit``)."""
+    known = {f.name: f for f in fields(cls)}  # ty: ignore[invalid-argument-type]
+    _check_keys(table, set(known), prefix)
     values: dict[str, Any] = {}
     for key, value in table.items():
-        if key in IGNORED_NETWORK_KEYS:
-            log.warning("network.%s is ignored: the requests carry no contact", key)
-            continue
         kind = known[key].type
-        name = f"network.{key}"
+        name = f"{prefix}{key}"
         if kind is bool:
             if not isinstance(value, bool):
                 raise ConfigError(f"{name} must be true or false")
@@ -381,7 +465,7 @@ def _parse_network(table: Mapping[str, Any]) -> NetworkConfig:
                 bounds = f"at least {low}" if high is None else f"between {low} and {high}"
                 raise ConfigError(f"{name} = {value} is outside the hard limit: {bounds}")
         values[key] = value
-    return NetworkConfig(**values)
+    return cls(**values)
 
 
 def _parse_schedule(table: Mapping[str, Any]) -> tuple[str, ...]:
