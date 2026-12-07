@@ -1,128 +1,139 @@
 # Politeness specification
 
-Owner of this file: the good-citizen agent. The developer implements it in the `http` and `scheduler` modules. The good-citizen agent uses the checklist in section 14 to review each commit that touches the network.
+Owner of this file: the good-citizen agent. The developer implements it in the `http`, `browser` and `scheduler` modules. The good-citizen agent uses the checklist in section 15 to review each commit that touches the network.
 
 The words "must" and "must not" mark a rule. A rule is not optional. If a rule blocks a feature, the developer asks the good-citizen agent. The developer does not work around the rule.
 
+## 0. Owner decision of 2026-12-06
+
+On 2026-12-06 the owner changed the policy of the project:
+
+1. Anonymous. The requests carry no contact URL and no email address.
+2. robots.txt and the terms of use of the sites no longer bind the collector. robots.txt stays a hint of what a site watches (section 4).
+3. The owner wants Maxi and Provigo (the PC Express API is allowed), Metro, Super C and IGA. Where plain HTTP is blocked, the collector uses a real browser (Playwright with Chromium) with a normal browser User-Agent.
+
+The orchestrator added these limits on the same day. They are not open to change by an agent:
+
+- No proxy, no VPN, no rotation of IP addresses.
+- No CAPTCHA solving, paid or by a person.
+- No aggressive rates.
+
+The owner accepts the risk of collecting against the terms of these sites. The research (`docs/research/stores-and-sources.md` section 8) noted that Canadian courts look badly on scraping that gets around a technical protection. The rule of section 9.4 keeps the collector on the safe side of that line: a challenge that the browser does not pass on its own means stop, never "try harder".
+
+The mission of this file is unchanged, and it matters more now. The two machines (srv1 on EBOX, pi1 on Vidéotron) have residential IP addresses. A ban of one of them can also block the people of that household on the banner's site. A ban is hard to undo. A slow collector costs nothing.
+
 ## 1. Goals
 
-1. The server's IP address never gets banned by a store website.
-2. The collector obeys each site's robots.txt and the owner's decisions about each site's terms.
+1. The IP address of srv1 and pi1 never gets banned by a store website.
+2. The collector looks like one quiet visitor: one page at a time, slow, at varied times, with a stable browser identity.
 3. The collector sends the smallest number of requests that gives one price per product per week.
-4. A person can see, after the fact, what the collector sent, what it got back, and why it stopped.
-
-Why: the server is the owner's only server, with one static IP address. A ban hurts the owner's other uses of that address, and a ban is hard to undo. A slow collector costs nothing. The brief allows the work to take the whole week.
+4. At the first sign that a site suspects it, the collector stops: for the run, or for the week.
+5. A person can see, after the fact, what the collector sent, what it got back, and why it stopped.
 
 ## 2. Default values
 
-All values come from the `[network]` section of the configuration. The code has the defaults below. The code also has hard limits. The code must refuse a configuration value outside a hard limit, and stop with a clear error. The hard limits protect the owner from a typing mistake.
+All values come from the configuration. The code has the defaults below, and hard limits. The code must refuse a value outside a hard limit, and stop with a clear error.
+
+### 2.1 Site groups
+
+Budgets, delays and breakers apply per site group, not per host. A site group is the set of hosts of one company. The bot protection of one company often shares its data between its banners, so the collector must count them together.
+
+| Group | Hosts |
+|---|---|
+| `loblaw` | `www.maxi.ca`, `www.provigo.ca`, `api.pcexpress.ca` |
+| `metro` | `www.metro.ca`, `www.superc.ca` |
+| `sobeys` | `www.iga.net` |
+| `avril` | `avril.ca` |
+| `statcan` | `www150.statcan.gc.ca` |
+
+A host that is not in the table is its own group. A new banner of a known company joins that company's group.
+
+### 2.2 HTTP backend (Avril, StatCan, PC Express API)
 
 | Setting | Default | Hard limit | Reason |
 |---|---|---|---|
-| Connections per host at the same time | 1 | 1 | One visitor at a time looks like one person. It never adds load in parallel. |
-| Connections in total at the same time | 1 | 1 | The collector is sequential. This makes the delays easy to reason about and to test. |
-| Minimum delay between two requests to one host | 45 s | at least 10 s | Research recommends 30 s to 60 s. Avril asks 10 s to 30 s of its named bots. |
-| Random jitter added to the delay | uniform 0 s to 30 s | at least 0 s | A fixed interval looks like a machine and can match a rate-limit window by chance. |
-| Requests per host per run | 15 | at most 60 | About 6 products are due per run (section 6). 15 leaves room to catch up. |
-| Requests per host per day | 40 | at most 200 | Catches up after one missed day, but never turns into a burst. |
-| Requests per host per ISO week | 250 | at most 1000 | Avril needs about 150 a week. A higher count means a bug. |
-| Connect timeout | 10 s | at most 30 s | A host that does not accept a connection in 10 s is in trouble. Do not add load. |
-| Read timeout | 30 s | at most 60 s | Product pages are small. |
+| Connections per group at the same time | 1 | 1 | One visitor at a time. |
+| Connections in total at the same time | 1 | 1 | The collector is sequential. |
+| Minimum delay between two requests to one group | 45 s | at least 10 s | Research recommends 30 s to 60 s. |
+| Random jitter added to the delay | uniform 0 s to 30 s | at least 0 s | A fixed interval looks like a machine. |
+| Requests per group per run | 15 | at most 60 | About 3 to 6 products are due per run (section 6). |
+| Requests per group per day | 40 | at most 200 | Catches up after a missed day, never a burst. |
+| Requests per group per ISO week | 250 | at most 1000 | A higher count means a bug. |
+| Connect timeout | 10 s | at most 30 s | A host that does not accept a connection in 10 s is in trouble. |
+| Read timeout | 30 s | at most 60 s | Product pages and API answers are small. |
 | Total time for one request | 60 s, measured from the start of the request and checked between body chunks. A stalled chunk can add one read timeout, so the worst case is about 90 s. | at most 120 s | Protects the run from a slow drip of bytes. |
-| Maximum response body | 5 MiB. A source can set its own limit for its requests, within the hard limit (StatCan: 10 MiB). | at most 20 MiB | A product page is under 1 MiB. The StatCan zip is about 1.7 MB. |
-| Redirects followed | 5 | at most 5 | RFC 9309 and common practice. |
+| Maximum response body | 5 MiB. A source can set its own limit, within the hard limit (StatCan: 10 MiB). | at most 20 MiB | A product page is under 1 MiB. |
+| Redirects followed | 5 | at most 5 | Common practice. |
 | Retries after a transient error | 2 | at most 3 | Section 8. |
-| robots.txt cache life | 24 h | at most 24 h | RFC 9309 section 2.4. |
-| Raw response retention | 30 days, 200 MiB in total | at most 90 days, 1 GiB | Enough to debug a bad week. Bounded so the disk never fills. |
+| Raw response retention | 30 days, 200 MiB in total | at most 90 days, 1 GiB | Enough to debug a bad week. |
 | Timer starts per day | 4 | at most 8 | Section 6. |
 
-Every HTTP request counts against the budgets: robots.txt fetches, each redirect hop, each retry, and each 304 answer.
+### 2.3 Browser backend (Maxi, Provigo, Metro, Super C, IGA)
 
-The delay starts at the end of the previous response from that host. It ends at the start of the next request. The delay also applies across runs. At the start of a run, the `http` module reads the time of the last request to each host from the database. Then it waits for the rest of the delay.
+A "navigation" is one page that the browser opens on purpose (the home page, a store page, a product page). The scripts, styles and API calls that the page itself makes are not navigations. They are part of the page.
 
-robots.txt can set a `Crawl-delay`. If this value is larger than the configured minimum delay, the `http` module must use it as the minimum delay for that host. Jitter is added on top. If `Crawl-delay` is smaller, the configured minimum delay stays in force.
+| Setting | Default | Hard limit | Reason |
+|---|---|---|---|
+| Browsers at the same time | 1 | 1 | One visitor, on one machine. |
+| Tabs at the same time | 1 | 1 | A person reads one product at a time. |
+| Minimum delay between two navigations in one group | 60 s | at least 30 s | A browser page load is many requests. It costs the site more than one HTTP request. |
+| Random jitter added to the delay | uniform 0 s to 60 s | at least 0 s | Varied pacing. |
+| Dwell time on a page after it loads | uniform 8 s to 25 s, inside the delay | at least 5 s | A person reads the page. It also lets the page's own scripts finish. |
+| Navigations per group per run | 12 | at most 30 | About 5 products per run for Maxi plus Provigo. |
+| Navigations per group per day | 30 | at most 60 | Catches up slowly after a missed day. |
+| Navigations per group per ISO week | 200 | at most 400 | Two stores of 61 products, plus home and store pages. |
+| Time for one navigation to load | 45 s | at most 90 s | A slow site is in trouble. Do not add load. |
+| Wait for a challenge to clear on its own | 15 s | at most 30 s | Section 9.4. |
+| Browser session per group per run | 45 min | at most 60 min | Section 14.6. |
 
-## 3. Identification
+Every request counts against the budgets: each navigation, each redirect hop, each retry, each 304 answer, and each API call of the PC Express backend.
 
-### 3.1 User-Agent
+The delay starts at the end of the previous request or navigation in the group. It also applies across runs: at the start of a run, the collector reads the time of the last request to each group from the database.
 
-The `http` module must send this User-Agent on every request:
+If a stored robots.txt (section 4) gives a `Crawl-delay` larger than the minimum delay, the collector uses the `Crawl-delay` as the minimum delay. It is a cheap way to stay under a limit that the site has written down.
 
-```
-collect-prices/<version> (+<contact_url>; <contact_email>)
-```
+## 3. Client identity
 
-Example: `collect-prices/0.1.0 (+https://github.com/example/collect-prices; prices@example.org)`.
+### 3.1 No contact
 
-Rules:
+Requests must not carry a contact URL, an email address, a `From` header, or any other detail about the owner.
 
-- The product token is `collect-prices`. It is the name that robots.txt rules match (section 4). It must not change between versions.
-- `contact_url` and `contact_email` come from the configuration. The URL must point to a page that says what the collector does and how to ask the owner to stop it.
-- The User-Agent must not start with `Mozilla/`. It must not contain the name of a browser or of a search engine bot. It must not contain the name of a library (`python-httpx`, `python-requests`, `Python-urllib`, `curl`, `Wget`). Avril's robots.txt blocks `curl`, `Wget`, `python-requests` and `Python-urllib` by name. An honest, named client is the expected way to be different from those tools. It is not a way to hide.
-- If `contact_url` or `contact_email` is empty, or uses `example.com`, `example.org` or `localhost`, the `http` module must refuse to send any request. The error message must name the missing configuration key.
+### 3.2 HTTP backend
 
-Why: a site operator can see unusual traffic. The operator must be able to find who sends it. Then the operator can contact the owner, instead of a ban of the IP address.
+- Avril and StatCan: `User-Agent: collect-prices/<version>`. It names the software, not the person. Both sites accept it. It must not contain the name of a library (`python-httpx`, `python-requests`, `Python-urllib`, `curl`, `Wget`). Avril's robots.txt blocks those names, and many bot filters do too.
+- PC Express API over HTTP: the same User-Agent, plus the headers that the API needs (section 13.7).
+- The HTTP backend must never send a browser User-Agent. A Chrome User-Agent over a Python TLS connection is a lie that the bot filters see first. When a site needs a browser, use the browser backend (section 14).
+- Headers: `User-Agent`, `Accept`, `Accept-Encoding`, `Accept-Language` (`fr-CA,fr;q=0.9` by default), and `If-None-Match` and `If-Modified-Since` from the cache. `Accept-Encoding` is `gzip, deflate`, plus `br` when the Brotli decoder is installed. The PC Express source adds the API headers of section 13.7. No other header.
 
-### 3.2 Other headers
+### 3.3 Browser backend
 
-The `http` module must send these headers, and only these, unless the good-citizen agent approves a change:
+The browser has one identity per machine, and it must stay the same from run to run (section 14.3).
 
-| Header | Value | Reason |
-|---|---|---|
-| `User-Agent` | as above | Identification. |
-| `From` | `contact_email` | RFC 9110 section 10.1.2: the email of the person responsible for the client. |
-| `Accept` | For pages, `text/html,application/xhtml+xml;q=0.9,*/*;q=0.5`. For other files, the exact type. | Honest about what the client reads. |
-| `Accept-Encoding` | `gzip, deflate`. If the Brotli decoder is installed, also `br`. | Smaller transfers (section 10). |
-| `Accept-Language` | `fr-CA,fr;q=0.9` by default. Each source can change it. | Selects the page language. It must match the URLs, so the collector reads one language only. |
-| `If-None-Match`, `If-Modified-Since` | from the cache (section 10) | Conditional requests. |
+## 4. robots.txt as a hint
 
-The `http` module must not send `Referer`, `Origin`, `sec-ch-ua*`, `sec-fetch-*`, `X-Requested-With` or any header that a browser sends to describe itself.
+robots.txt no longer blocks a request. It still tells us what the site watches, and a site that watches a path often counts the visits to it.
 
-## 4. robots.txt
+- The weekly `collect` run does not fetch robots.txt. A real browser never fetches it, so a fetch from the browser's IP address is a bot signal.
+- `probe` and `match suggest` can fetch robots.txt, at most once per 30 days per host, through the HTTP backend. The collector stores the copy in the database.
+- From the stored copy, the collector takes two things:
+  - `Crawl-delay` for the `*` group, as a floor for the delay (section 2).
+  - The disallowed paths. If a task URL matches a disallowed path, the collector logs it at `INFO` (once per URL per week), and still sends the request.
+- When there is a choice, prefer the paths that robots.txt allows. In particular, the weekly run never uses site search (section 10.1). Search pages are disallowed on most of these sites, and they are the most watched.
+- The sitemaps that robots.txt lists stay the first source of product URLs for discovery (section 10.1).
 
-The `http` module must follow RFC 9309 (Robots Exclusion Protocol).
+## 5. Rate limits, one database, one machine
 
-### 4.1 Fetch and cache
-
-- The `http` module must have a robots.txt for a host before the first request to that host in a run. The copy must be less than 24 hours old. If the copy is older or missing, the module fetches `https://<host>/robots.txt` first.
-- The cache lives in the database, per host: body, status, fetch time, ETag and Last-Modified. The next fetch is a conditional request.
-- The fetch obeys the same delays and budgets as any other request.
-- The `http` module must follow up to 5 redirects for robots.txt, also to another host. The rules then apply to the original host (RFC 9309 section 2.3.1.2).
-- The `http` module must parse at least the first 500 KiB of the file (RFC 9309 section 2.5). Above that size, it ignores the rest.
-
-### 4.2 Matching
-
-- The collector matches the product token `collect-prices`, without case. If a group names `collect-prices`, the collector obeys that group only. Otherwise it obeys the `*` group. This is the RFC rule.
-- The most specific (longest) match wins. When an `Allow` and a `Disallow` rule have the same length, `Allow` wins.
-- The parser must support the `*` and `$` wildcards. Python's `urllib.robotparser` does not support them, so it must not be used. Use an RFC 9309 parser such as `protego` (the parser of Scrapy), or write one with tests based on the RFC examples.
-- The parser must read `Crawl-delay` for the matched group (section 2).
-- The `http` module checks every URL, including each redirect target, before it sends the request. A disallowed URL raises an error. It is never sent.
-
-### 4.3 When robots.txt is not available
-
-| robots.txt answer | RFC 9309 says | The collector must |
-|---|---|---|
-| 2xx | Obey the rules. | Obey the rules. |
-| 404 or 410 | "Unavailable": the crawler can access any resource. | Treat it as "allow all", but still apply every delay and budget. |
-| 401, 403, 418, 429, or any 4xx with a challenge page (section 9) | "Unavailable" | Stricter than the RFC: treat it as "disallow all" and trip the circuit breaker (section 9). A site that refuses its own robots.txt to us refuses us. |
-| Other 4xx | "Unavailable" | Treat as "allow all" and log a warning. |
-| 5xx, timeout, DNS or TLS error | "Unreachable": assume complete disallow. | Disallow all for this host for this run. Try again in the next run. |
-| Unreachable for more than 30 days | The crawler can use the cached copy or treat the file as unavailable. | Keep "disallow all" and record an incident. A person decides. |
-| More than 5 redirects | The crawler can treat the file as unavailable. | Disallow all for this run, and record an incident. |
-
-Sometimes the cached copy is older than 24 hours and the new fetch gets an "unreachable" result. In that case, the `http` module can use the cached copy for up to 7 more days (RFC 9309 section 2.4 allows it). After 7 days, disallow all.
-
-## 5. Rate limits
-
-- One database. All commands that send requests (`collect`, `probe`) must use the same database as the service. The delays, budgets, breakers and incidents live in it. A second database means a second, blind collector on the same IP address. So these commands must refuse to run without an explicit configuration file: the built-in defaults are for development and tests only. On the server, the configuration is `/etc/collect-prices/config.toml`. A person runs a manual command in the service's environment, for example `sudo systemd-run --pty --wait -p DynamicUser=yes -p StateDirectory=collect-prices collect-prices probe`.
-- One process at a time. The collector must take an exclusive lock (`flock` on a file in the state directory) at start. If the lock is taken, the new run logs a message and exits with success. systemd never starts a second copy of a running service. But a person can start a manual run from the shell. Every command that writes network state (`collect`, `probe`, `source reset`) takes the lock.
-- One connection at a time per host and in total (section 2). No thread pool, no `asyncio.gather` over requests.
-- Before each request, the `http` module waits until `last_request_end + delay` where `delay = max(min_delay, crawl_delay) + uniform(0, jitter)`. The random value is new for each request.
-- Inside one run, the `http` module measures the delay with the monotonic clock, from the end of the last request to the host. A change of the wall clock (an NTP step) must not shorten a delay. The stored wall time is used only for the first request to a host in a run.
-- Clock skew. Sometimes the stored `last_request_end` of a host is more than 1 day after the current time. Or its `not_before` is more than 31 days after it: the 30-day `Retry-After` clamp of 8.3, plus 1 day. Then the clock was wrong in an earlier run, or it is wrong now. The `http` module must not sleep until that time. It logs an `ERROR` "clock skew", stops the host for this run, and records an incident.
-- Before each request, the `http` module checks the run, day and week budgets for the host. If a budget is used up, the `http` module raises a "budget exhausted" error. The scheduler stops work for that host in this run. It does not wait for the next day inside the run.
+- One database. All commands that send requests (`collect`, `probe`, `match suggest`) must use the database of the service on that machine. The delays, budgets, breakers and incidents live in it. A second database means a second, blind collector on the same IP address. So these commands must refuse to run without an explicit configuration file. On a server, a person runs a manual command with the wrapper `sudo collect-prices-run <command>` (in `deploy/systemd/`). It runs the command as the service user, with the service's state directory and configuration.
+- One machine per site group. A site group runs from exactly one machine: srv1 or pi1, never both. Two machines that visit the same site look like one visitor that changes its IP address. They also double the load, and each database would be blind to the other. The configuration names the machine of each enabled source (`run_on`). A machine skips the sources that are not its own.
+- The household connection. The owner must say which machine shares the household's internet connection. The site groups where the household shops online must run from the other machine. Then a ban never stops the household from shopping.
+- One process at a time. The collector must take an exclusive lock (`flock` on a file in the state directory) at start. If the lock is taken, the new run logs a message and exits with success. Every command that writes network state (`collect`, `probe`, `match suggest`, `source reset`) takes the lock.
+- One connection, one browser, one tab at a time (section 2). No thread pool, no `asyncio.gather` over requests, no second page.
+- Before each request or navigation, the collector waits until `last_end + delay`, where `delay = max(min_delay, crawl_delay) + uniform(0, jitter)`. The random value is new each time.
+- Inside one run, the collector measures the delay with the monotonic clock. A change of the wall clock must not shorten a delay. The stored wall time is used only for the first request to a group in a run.
+- Clock skew. Sometimes the stored `last_end` of a group is more than 1 day after the current time. Or its `not_before` is more than 31 days after it: the 30-day `Retry-After` clamp of 8.3, plus 1 day. Then the collector must not sleep until that time. It logs an `ERROR` "clock skew", stops the group for this run, and records an incident.
+- Before each request, the collector checks the run, day and week budgets of the group. If a budget is used up, it stops work for that group in this run. It does not wait for the next day inside the run.
 - Day and week limits use the `America/Montreal` time zone and ISO weeks (Monday to Sunday).
-- The request log in the database (section 11) is the source of truth for budgets. A counter in memory is not enough, because a run can stop at any moment.
+- The request log in the database (section 11) is the source of truth for budgets.
 
 ## 6. Weekly spread
 
@@ -150,158 +161,174 @@ WantedBy=timers.target
 
 Why:
 
-- Four starts per day at odd minutes. Many cron jobs and bots start at a round hour or at `:00`, `:15`, `:30`. We avoid those minutes.
-- `RandomizedDelaySec=50min` with `FixedRandomDelay=false` picks a new random delay for each start. The real start times move every day.
-- The latest possible start is 15:27. With a run of about 20 minutes, the collector stays out of the evening peak of online grocery shopping (17:00 to 22:00). The night start (01:23 to 02:13) uses the quietest hours.
-- `Persistent=true` starts one catch-up run after the server was off at a planned time. The scheduler (section 6.2) makes sure that this catch-up run does not do more than its share.
+- Four starts per day at odd minutes. Many bots start at a round hour or at `:00`, `:15`, `:30`.
+- `RandomizedDelaySec=50min` with `FixedRandomDelay=false` picks a new random delay for each start.
+- The latest possible start is 15:27. The collector stays out of the evening peak of online grocery shopping (17:00 to 22:00).
+- The night start (01:23 to 02:13) is quiet for the site. But a "person" who shops at 2 a.m. every night is unusual. For the browser groups, the scheduler gives the night start at most a quarter of the day's quota.
+- `Persistent=true` starts one catch-up run after the machine was off at a planned time. The scheduler makes sure that this run does not do more than its share.
 
-The service unit must be `Type=oneshot` and must have `RuntimeMaxSec=3h`, so a stuck run cannot overlap the next one forever.
+The service unit must be `Type=oneshot` and must have `TimeoutStartSec=3h`, so a stuck run cannot overlap the next one forever. systemd ignores `RuntimeMaxSec` for a oneshot service, because a oneshot runs in its start phase (`docs/architecture.md` records this).
 
 ### 6.2 How the scheduler splits the work
 
-The scheduler keeps a task list per source and per ISO week in the database. A task is one unit of work, usually one product URL. Each task has a state: `pending`, `running`, `done`, `not_modified`, `gone` (404 or 410), `failed`, or `skipped` (breaker open).
+The scheduler keeps a task list per source and per ISO week in the database. A task is one product, usually one URL or one API product code. Each task has a state: `pending`, `running`, `done`, `not_modified`, `gone`, `failed`, or `skipped`.
 
-At each run, for each enabled source:
+At each run, for each enabled source of this machine:
 
-1. If the current ISO week has no task list yet, create it from the accepted product matches. All tasks start as `pending`.
-2. Reset each task that is still `running` from an earlier run to `pending`. A task becomes `running` just before its request. It becomes `done` only in the same database transaction that saves the observation. So a run that stops in the middle loses at most the one task in progress, and the next run does it again.
-3. Compute `runs_left`. It is the number of planned timer starts from now to the end of the ISO week, with this run included. The planned starts come from the `OnCalendar` times in the configuration. The minimum value is 1.
-4. Compute the quota: `quota = ceil(pending / runs_left)`. Then `quota = min(quota, run budget left, day budget left, week budget left)` for the host.
-5. Pick `quota` tasks at random from the pending tasks. Random order means the site never sees the same sequence of pages.
-6. Run them one by one through the `http` module. Stop early on a budget error or on a breaker trip.
+1. If the current ISO week has no task list yet, create it from the accepted product matches.
+2. Reset each task that is still `running` from an earlier run to `pending`. A task becomes `done` only in the database transaction that saves the observation.
+3. Compute `runs_left`: the planned timer starts from now to the end of the ISO week, this run included (minimum 1).
+4. Compute the quota: `quota = ceil(pending / runs_left)`. Then `quota = min(quota, run budget left, day budget left, week budget left)` for the group. For a browser source, keep room for the home page (section 14.4).
+5. Pick `quota` tasks at random. Random order means the site never sees the same sequence of pages.
+6. Run them one by one. Stop early on a budget error, a stop of the group, or a breaker trip.
+
+Site groups run one after the other in a run, in a random order, never in parallel. Each group's session ends (browser closed) before the next group starts.
 
 Effects:
 
-- The work spreads evenly over the week, whatever the size of the list.
-- After a missed day, the quota grows a little in each of the next runs. The day budget caps it, so a long outage never ends in a burst.
-- A run that finds no work for a source sends no request to that source, not even robots.txt.
-- At the end of the ISO week, tasks that are still `pending` become `skipped` with the reason "week ended". They do not move to the next week. A new week starts a new list.
-- If the task count for a source is larger than the week budget, the scheduler must log a warning at the start of the week. It must not raise the budget. The owner shortens the list or raises the budget in the configuration, within the hard limit.
+- The work spreads evenly over the week.
+- After a missed day, the quota grows a little in each of the next runs. The day budget caps it.
+- A run that finds no work for a source sends nothing to that source.
+- At the end of the ISO week, tasks still `pending` become `skipped` ("week ended"). They do not move to the next week.
+- The scheduler compares the tasks of a group (plus 7 home pages for a browser group) with the week budget. Above 80 %, it logs a warning. It must not raise the budget.
 
-A task in state `failed` (after the retries of section 8) goes back to `pending` once, for a later run in the same week. After a second failure it stays `failed` for the week.
+A `failed` task goes back to `pending` once, for a later run in the same week.
 
 ### 6.3 Manual runs
 
-A manual run uses `collect-prices collect`, the same command as the timer. It must use the same database (section 5), scheduler, quota and budgets. There must be no "collect everything now" option. A `--dry-run` option must print the plan (tasks, quotas, earliest request times) and send no request.
+A manual run uses `collect-prices collect`, the same command as the timer, through `collect-prices-run`. It uses the same database, scheduler, quota and budgets. There must be no "collect everything now" option. `--dry-run` prints the plan and sends nothing.
 
-## 7. No evasion
+## 7. What the collector never does
 
-These rules have no exception. A change to them needs a decision of the owner, written in `docs/owner-questions.md`, and the good-citizen agent's review.
+These rules have no exception. A change needs a decision of the owner and of the orchestrator, written in `docs/owner-questions.md`, and the good-citizen agent's review.
 
-- The collector must use the server's own public IP address only. No proxy, no proxy pool, no VPN, no Tor, no rotation between IPv4 and IPv6 or between several source addresses. The HTTP client must be created with `trust_env=False`, so a proxy variable in the environment cannot change the route.
-- No headless or real browser (Playwright, Selenium, Puppeteer, undetected-chromedriver) to pass a challenge or to run a site's JavaScript.
-- No CAPTCHA solving, by a service or by a person in the loop.
-- No fake User-Agent, no rotation of User-Agents, no browser-like headers (section 3.2).
-- No TLS or HTTP/2 fingerprint impersonation (`curl_cffi`, `tls-client` and similar libraries).
-- No cookies copied from a browser. No cookie forged by hand. By default the HTTP client keeps no cookies. Some sources set a store-selection cookie through a normal response. After review, such a source can use an in-memory cookie jar for one run only. Cookies are never saved to disk.
-- No private or undocumented API that robots.txt or the terms forbid. A public key does not change this rule.
-- No change of request pattern to avoid detection after a block. A block means stop (section 9).
-- TLS certificate checks must stay on.
+- One IP address per machine. No proxy, no proxy pool, no VPN, no Tor, no rotation between IPv4 and IPv6 or between source addresses. The HTTP client is created with `trust_env=False`, and the browser is started with no proxy setting.
+- No CAPTCHA solving: no service, no person in the loop, no script that clicks a checkbox or holds a button.
+- No stealth tools. No `playwright-stealth`, `puppeteer-extra-plugin-stealth`, `undetected-chromedriver`, Camoufox, patched browsers, or scripts that hide `navigator.webdriver` or fake the browser's properties. The only identity change is the User-Agent of section 14.3.
+- No random fingerprints. No rotation of User-Agents, viewports, time zones, languages or fonts between runs.
+- No TLS or HTTP/2 fingerprint impersonation libraries (`curl_cffi`, `tls-client` and similar). A site that needs a browser gets the browser.
+- No cookies copied from another browser. No cookie forged by hand.
+- No reset of a browser profile to look like a new visitor after a block (section 14.2).
+- No change of backend, machine, pacing or identity in reply to a block. A block means stop (section 9). Only a person changes the setup, after the breaker period, and with the good-citizen agent's review.
+- No faster rates than section 2. No parallel requests.
+- No login with a customer account, unless the owner decides it for one banner.
+- TLS certificate checks stay on. The Chromium sandbox stays on (section 14.6).
 
 ## 8. Errors, retries and timeouts
 
 ### 8.1 What to retry
 
+The status is the status of the HTTP answer, or of the main document of a navigation.
+
 | Event | Retry? | Action |
 |---|---|---|
-| Connect timeout, read timeout, connection reset, DNS failure | Yes, up to 2 retries | Exponential backoff (8.2). |
-| 502, 503, 504 without a challenge signature | Yes, up to 2 retries | Honor `Retry-After` (8.3), else backoff. |
+| Connect timeout, read timeout, connection reset, DNS failure, navigation timeout | Yes, up to 2 retries (browser: 1) | Exponential backoff (8.2). |
+| 502, 503, 504 without a challenge signature | Yes, up to 2 retries (browser: 1) | Honor `Retry-After` (8.3), else backoff. |
 | 408 | Yes, 1 retry | Backoff. |
-| 500 and other 5xx | No | Task `failed`. It goes back to `pending` once (section 6.2). Counts in the failure streak below. |
+| 500 and other 5xx | No | Task `failed`. Counts in the failure streak. |
 | 304 | No | Success (section 10). |
-| 404, 410 | No | Task `gone`. After two weeks in a row, record an incident so a person fixes the match. After 5 product pages `gone` in a row for one source in one run, stop the source for the run (section 8.4). |
+| 404, 410 | No | Task `gone`. After two weeks in a row, record an incident. See 8.4. |
 | 401, 403, 407, 418, 429, 451 | Never | Trip the breaker (section 9). |
-| Any response with a challenge or CAPTCHA signature | Never | Trip the breaker. |
-| Disallowed by robots.txt | Never | Error before sending. Record an incident. |
-| Body larger than the maximum | No | Stop reading, close the connection, task `failed`. |
-| Other 4xx (400, 405, 406 and others) | No | Task `failed`. Counts in the failure streak below. |
+| Any challenge or CAPTCHA signature | Never | Section 9. |
+| Body larger than the maximum | No | Stop reading, task `failed`. |
+| Other 4xx | No | Task `failed`. Counts in the failure streak. |
 
-Failure streak. The `http` module counts the failed requests in a row on each host. A failed request is a request without a usable answer. Examples: a network error, a timeout, any 5xx, a body too large, a body that does not decode. A 4xx that does not trip the breaker is also a failure, except 404 and 410. Each retry counts. After 3 failed requests in a row, the `http` module stops that host for the rest of the run. Any 2xx, 304, 404 or 410 answer resets the count to 0. This is not a breaker trip. The next run tries again.
-
-Why: a host that answers 500 to every page is broken. More requests only add load to it. Without this rule, the collector sends its whole run budget to that host.
+Failure streak. The collector counts the failed requests in a row in each group. A failed request is a request without a usable answer. Examples: a network error, a timeout, any 5xx, a body too large or that does not decode. A 4xx that does not trip the breaker is also a failure, except 404 and 410. Each retry counts. After 3 in a row, the group stops for the rest of the run. Any 2xx, 304, 404 or 410 answer resets the count.
 
 ### 8.2 Backoff
 
-Wait `uniform(0, min(900, 60 * 2 ** attempt))` seconds before retry number `attempt` (1, 2). This is "full jitter" with a 60 s base and a 15 min cap. The minimum delay of section 2 still applies, so the real wait is the larger of the two.
+Wait `uniform(0, min(900, 60 * 2 ** attempt))` seconds before retry number `attempt`. The minimum delay of section 2 still applies, so the real wait is the larger of the two.
 
 ### 8.3 Retry-After
 
-- The `http` module must read `Retry-After` in both forms (seconds and HTTP date). It must clamp the value to at most 30 days. A value that it cannot read, or a negative value, counts as "more than 15 minutes". A bad header must never cause an error that stops the other rules.
+- Read `Retry-After` in both forms (seconds and HTTP date). Clamp it to at most 30 days. A value that cannot be read, or a negative value, counts as "more than 15 minutes". A bad header must never stop the other rules.
 - If the value is 15 minutes or less, wait that long (plus jitter), then retry if retries are left.
-- If the value is more than 15 minutes, stop the host for this run and store `not_before` for the host in the database. No run sends a request to that host before `not_before`.
-- A `Retry-After` on a 429 or a 403 still trips the breaker. The `not_before` value is kept as well. The trip comes first: the `http` module records the trip before it reads `Retry-After`.
+- If the value is more than 15 minutes, stop the group for this run and store `not_before` for the group. No run sends anything to the group before `not_before`.
+- A `Retry-After` on a 429 or a 403 still trips the breaker. The trip comes first.
 
 ### 8.4 Many pages gone
 
-A product page can disappear (404, 410), or move to another product. One such page is normal. Many in a row usually mean that the site changed its URL scheme, and the next requests will fail too.
-
-- The adapter counts the product pages `gone` or moved in a row, per source, in one run. A page that the adapter reads normally resets the count to 0.
-- After 5 in a row, the source stops for the rest of the run. The current task is finished as usual. The next tasks go back to `pending`.
-- The collector records one incident of kind `many_gone`, so a person checks the matches.
+- The adapter counts the products `gone` or moved in a row, per source, in one run. A product read normally resets the count.
+- After 5 in a row, the source stops for the rest of the run, and the collector records one incident of kind `many_gone`.
 - This is not a breaker trip. The next run tries again.
 
 ## 9. Circuit breaker
 
 ### 9.1 What trips it
 
-The breaker works per source and per host. A trip opens the breaker of the source. It also blocks the host that answered, for all sources, because the site blocks the IP address, not our source name. The host block lasts as long as the source breaker (9.3). `source reset` clears the source breaker and the blocks of the hosts of that source.
+The breaker works per site group. A trip stops every source and every host of the group, because the company blocks the IP address, not our source name. `source reset` clears it.
 
 It trips on the first of these events:
 
-- Status 401, 403, 407, 418, 429 or 451, on any URL of the source, robots.txt included.
-- A challenge page, with any status (also 200 and 503). See 9.2.
-- A redirect to a challenge path, to a login page, or to a host that is not in the source's list of hosts.
-- 3 responses in a row from the same source that the adapter cannot parse (for example a product page without a price). This often means a soft block that the signatures do not know yet.
+- Status 401, 403, 407, 418, 429 or 451 on any request of the group.
+- A challenge page that does not clear on its own (9.4).
+- Any interactive challenge: a checkbox, a "press and hold", a puzzle, an image CAPTCHA.
+- A second challenge in one run. This applies also when both challenges cleared on their own (9.4).
+- A redirect to a challenge path, to a login page, or to a host outside the group.
+- 3 answers in a row that the adapter cannot parse. This often means a soft block that the signatures do not know yet.
 
 ### 9.2 Challenge signatures
 
-The `http` module must check the status, the headers and the first 64 KiB of each HTML body. The list lives in one module with one test fixture per entry. Matching is without case.
+The collector checks the status, the headers and the first 64 KiB of each HTML body. The browser backend also checks the page after it loads (section 14.5). The list lives in one module with one test fixture per entry. Matching is without case.
 
-| Vendor | Headers | Body or URL |
+| Vendor | Headers | Body, page or URL |
 |---|---|---|
-| Cloudflare | `cf-mitigated: challenge`, or `server: cloudflare` together with status 403 or 503 | `Just a moment...`, `/cdn-cgi/challenge-platform/`, `cf-chl-`, `challenges.cloudflare.com`, `Attention Required! \| Cloudflare`, `error code: 1005`, `error code: 1006`, `error code: 1020` |
+| Cloudflare | `cf-mitigated: challenge`, or `server: cloudflare` together with status 403 or 503 | `Just a moment...`, `/cdn-cgi/challenge-platform/`, `cf-chl-`, `Attention Required! \| Cloudflare`, `error code: 1005`, `error code: 1006`, `error code: 1020` |
 | Akamai | `server: AkamaiGHost` together with status 403 or 418 | `Access Denied` with `Reference #`, `errors.edgesuite.net`, `sec-if-cpt-container`, `bm-verify`, `/_sec/cp_challenge/` |
-| DataDome | `x-datadome`, `x-dd-b`, or `set-cookie: datadome=` together with status 403 | `captcha-delivery.com`, `geo.captcha-delivery.com` |
+| DataDome | `x-datadome`, `x-dd-b`, or `set-cookie: datadome=` together with status 403 | `captcha-delivery.com` |
 | PerimeterX / HUMAN | `set-cookie: _px` together with status 403 | `px-captcha`, `Press & Hold` |
 | Imperva / Incapsula | `x-iinfo` together with status 403 | `_Incapsula_Resource`, `Incapsula incident ID` |
-| Generic CAPTCHA | | Non-2xx only: `g-recaptcha`, `hcaptcha.com`, `cf-turnstile`. Any status: a `<title>` that contains `captcha`, `are you a robot`, `access blocked` or `you have been blocked` |
+| Generic CAPTCHA | | Non-2xx only: `g-recaptcha`, `hcaptcha.com`, `cf-turnstile`, `challenges.cloudflare.com`. Any status: a `<title>` that contains `captcha`, `are you a robot`, `access blocked` or `you have been blocked` |
 
-Do not trip on `server: cloudflare` or a `__cf_bm` cookie alone. Avril uses Cloudflare and answers normal pages through it.
+Do not trip on `server: cloudflare`, an Akamai server header or a vendor cookie alone. Many normal pages come through these services.
 
-Widgets. A normal page can contain a CAPTCHA widget in a form (newsletter, contact): Google reCAPTCHA, hCaptcha, or Cloudflare Turnstile from `challenges.cloudflare.com`. So on a 2xx answer, the widget needles (`g-recaptcha`, `hcaptcha.com`, `cf-turnstile`, `challenges.cloudflare.com`) must not trip the breaker. On a 2xx answer, only the challenge page needles count: `Just a moment...`, `/cdn-cgi/challenge-platform/`, `cf-chl-`, `cf-mitigated`, the Akamai, DataDome, PerimeterX and Imperva needles. If a widget really replaces the content of a 2xx page, the "3 unparsable pages" rule catches it. A bare word such as `robot` or `blocked` in a title must not trip the breaker: it can be a product name.
+Widgets. A normal page can contain a CAPTCHA widget in a form (newsletter, contact). On a 2xx answer, the widget needles must not trip the breaker. If a widget really replaces the content, the "3 unparsable answers" rule catches it.
 
-The test fixtures must include a real page of each enabled source, not only a hand-written one.
+The test fixtures must include a real page of each enabled source.
 
 ### 9.3 What happens when it trips
 
-1. The `http` module raises a `Blocked` error at once. The current run sends no more request to any host of that source, and no request from any source to the host that answered. This includes robots.txt.
-2. The breaker stays open until the end of the current ISO week. All pending tasks of the source become `skipped`.
-3. The collector records an incident in the database: time, source, host, URL, status, the matched signature, the response headers, and the path of the saved raw body (section 10.3).
+1. The collector stops the group at once. The current run sends nothing more to any host of the group. A browser session closes its page and its browser.
+2. The breaker stays open until the end of the current ISO week. All pending tasks of the group become `skipped`.
+3. The collector records an incident: time, source, group, URL, status, the matched signature, the response headers (without cookie values), and the path of the saved page (section 10.3). The browser backend also saves a screenshot.
 4. The collector logs the trip at level `ERROR` and sets the metric of section 11.3.
-5. At the start of the next ISO week, the breaker closes by itself for one try. If the breaker also trips in that week (two weeks in a row), the source stays disabled until a person runs `collect-prices source reset <source>`. The reset command must show the open incidents. Then it asks the person for a "yes" before it closes the breaker.
+5. At the start of the next ISO week, the breaker closes by itself for one try. If it also trips in that week (two weeks in a row), the group stays disabled until a person runs `collect-prices source reset <source>`. The reset command shows the open incidents and asks for a "yes".
 
-Why: a 403 or a challenge means the site does not want this traffic, or suspects it. More requests make a permanent ban more likely. One week of missing data costs little. A ban costs the source forever.
+Why: a 403 or a challenge means the site does not want this traffic, or suspects it. More requests make a permanent ban more likely. One week of missing data costs little. A ban costs the source, and maybe the household's access, for a long time.
 
-## 10. Caching and minimal load
+### 9.4 Challenges in the browser
+
+Bot filters sometimes show an interstitial page ("Just a moment...", "Checking your browser") that a real browser passes by itself, with no click.
+
+- Sometimes a page shows a challenge signature after a navigation. Then the collector waits up to 15 s, with no input of any kind.
+- If the challenge clears on its own and the product page appears, the collector records a `challenge_passed` event, and continues.
+- If the challenge does not clear in 15 s, or asks for any action, the breaker trips (9.3).
+- A second challenge in the same run, even one that clears, trips the breaker. Two challenges in one run mean that the site's suspicion is rising.
+- Three runs with a `challenge_passed` event in one ISO week stop the group for the rest of the week, like a trip.
+- Never reload, never open the page again, never change anything to "try harder".
+
+## 10. Minimal load
 
 ### 10.1 Fewer requests
 
-- One request per product per week. No search pages to find a product again. The adapter uses the product URL saved in the accepted match.
-- New product URLs come from a manual discovery step (the matching workflow), not from the weekly run. Discovery reads sitemaps or a page that robots.txt allows. If robots.txt disallows site search, discovery must not use it.
-- Sitemaps. Discovery reads only a sitemap that robots.txt lists, on a host of the source. It goes through the `http` module like any request: robots.txt check, delays, budgets, breaker, `max_body_bytes` for the transfer. After decompression, a sitemap must not be larger than 50 MiB. Discovery does not follow a sitemap index automatically. Each sitemap file is one fetch. A sitemap request can use a body limit of up to 20 MiB (the hard limit), without a change of the global `max_body_bytes`.
-- The 30-day rule. A sitemap fetch must not happen more than once per 30 days per source. Each attempt counts, also an attempt that fails (error, block, body too large, invalid XML). So the discovery step records the attempt before it sends the request. A failed attempt must never lead to a new attempt on the next command.
-- The collector must not fetch images, CSS, JavaScript, fonts or any page resource. It reads the HTML or the data file only.
-- `GET` only. No `HEAD` before a `GET`: it doubles the requests.
+- One request (HTTP) or one navigation (browser) per product per week. The adapter uses the product URL or the product code saved in the accepted match.
+- The weekly run never uses site search, category pages, or "load more" lists to find a product.
+- New product URLs come from a manual discovery step (`match suggest`), not from the weekly run. Discovery reads a sitemap first. Site search is allowed for discovery only, by hand, at most 20 searches per group per day, with the delays of section 2.
+- Sitemaps. Discovery reads a sitemap that robots.txt lists, on a host of the group. It goes through the HTTP backend: delays, budgets, breaker, body limit (up to 20 MiB for a sitemap request). After decompression, a sitemap must not be larger than 50 MiB. Discovery does not follow a sitemap index automatically.
+- The 30-day rule. A sitemap fetch must not happen more than once per 30 days per source. Each attempt counts, also a failed one. The discovery step records the attempt before it sends the request.
+- HTTP backend: no images, CSS, JavaScript or fonts. `GET` only (except the API calls that the PC Express API defines). No `HEAD` before a `GET`.
+- Browser backend: see section 14.4.
 
 ### 10.2 Conditional requests and compression
 
-- The `http` module stores `ETag` and `Last-Modified` per URL. The next request for the URL sends `If-None-Match` and `If-Modified-Since`. Validators are kept only for a response that the adapter can read. A 304 for a page that did not parse gives nothing to copy, and costs a second request.
-- On 304, the adapter records an observation with the last known price and a `not_modified` flag. The task is done.
-- The client must ask for compressed responses (section 3.2) and must decode them.
+- The HTTP backend stores `ETag` and `Last-Modified` per URL and sends `If-None-Match` and `If-Modified-Since`. Validators are kept only for a response that the adapter can read.
+- On 304, the adapter records an observation with the last known price and a `not_modified` flag.
+- The HTTP backend asks for compressed responses and decodes them.
+- The browser keeps its own HTTP cache in its profile (section 14.2). So the site's scripts and styles come from the cache on most visits, as for a regular visitor.
 
 ### 10.3 Raw responses
 
-- The collector saves the raw body (gzip) of each response that trips the breaker or fails to parse. When `network.keep_raw = true`, it also saves successful bodies, for adapter work and test fixtures. The default is false.
+- The collector saves the raw body (gzip) of each answer that trips the breaker or fails to parse. The browser backend saves the page HTML and, for a breaker trip, a screenshot. With `network.keep_raw = true`, it also saves successful bodies (default false).
 - Files go to `<StateDirectory>/raw/<source>/<iso-week>/`. At the end of each run, the collector deletes files older than 30 days, then the oldest files until the total is under 200 MiB.
 - Raw files are for debugging. Reports and exports must never read them.
 
@@ -309,155 +336,227 @@ Why: a 403 or a challenge means the site does not want this traffic, or suspects
 
 ### 11.1 journald
 
-The collector writes to standard error. systemd sends it to journald under the identifier `collect-prices`. One line per event, `key=value` style, so `journalctl -u collect-prices` is easy to grep.
+The collector writes to standard error. systemd sends it to journald under the identifier `collect-prices`. One line per event, `key=value` style.
 
-- `INFO`, one line per request. The line gives the method, host, path, status and bytes received. It also gives the time in ms, the attempt number, the time slept before the request and the cache result (`hit-304` or `miss`). The path must not show a query value that looks like a secret.
+- `INFO`, one line per request or navigation: backend, group, host, path, status, bytes, time in ms, attempt, time slept before, cache result. For a navigation, also the dwell time and the number of requests that the page made to the group's hosts.
 - `INFO`, at the start of a run: for each source, pending tasks, `runs_left`, quota, budgets left.
-- `WARNING`: each retry, robots.txt unreachable, a budget used up, a week list larger than the week budget, a `gone` product.
-- `ERROR`: each breaker trip, each robots.txt disallow hit, each incident.
-- `INFO`, at the end: one summary line per run (same data as 11.2).
+- `WARNING`: each retry, a budget used up, a week list near the week budget, a `gone` product, a `challenge_passed` event, a robots.txt hint hit.
+- `ERROR`: each breaker trip, each incident, a browser that runs out of time or memory.
+- `INFO`, at the end: one summary line per group.
 
-The logs must never contain a credential, a cookie value or a full response body.
+The logs must never contain a credential, a cookie value, the PC Express API key, or a full response body.
 
 ### 11.2 Database
 
-- `runs`: start, end, exit status, and the summary.
-- `http_requests`: one row per request: run, time, host, URL, status or error kind, bytes, duration, attempt, sleep before. The budgets read this table. The `http` module writes the row, and the host's last request time, before the request goes out, and completes them after the answer. So a crash or a power loss can over-count by one request, never under-count. The command line installs a `SIGTERM` handler, so that a stop by systemd runs the normal end-of-run steps. The collector can delete rows older than 1 year.
-- `host_state`: per host: robots.txt cache, last request end time, `not_before`, `Crawl-delay` in use.
-- `source_state`: per source: breaker state (closed, open, disabled), reason, opened at, weeks in a row with a trip.
-- `incidents`: time, source, host, URL, status, signature, raw file path, acknowledged (yes or no).
-- Per run and per host, the summary holds: requests, counts by status class (2xx, 304, 3xx, 4xx, 5xx, network error), bytes, total time slept, tasks done, tasks left in the week.
+- `runs`: start, end, exit status, machine, and the summary.
+- `http_requests`: one row per request or navigation: run, time, backend, group, host, URL, status or error kind, bytes, duration, attempt, sleep before. The budgets read this table. The collector writes the row, and the group's last request time, before the request goes out, and completes them after the answer. A crash can over-count by one, never under-count. The command line installs a `SIGTERM` handler, so a stop by systemd runs the normal end-of-run steps.
+- `host_state`: per host: stored robots.txt copy and its `Crawl-delay`, last request end time, `not_before`.
+- `source_state` and group state: breaker state (closed, open, disabled), reason, opened at, weeks in a row with a trip, `challenge_passed` runs this week.
+- `incidents`: time, source, group, URL, status, signature, raw file path, acknowledged.
 
 ### 11.3 Prometheus metrics (node_exporter textfile collector)
 
-At the end of each run, the collector writes a file for the node_exporter textfile collector. The path comes from the configuration (`metrics.textfile_path`, empty by default, which means off). The collector writes a temporary file in the same directory, then renames it, so node_exporter never reads half a file.
+At the end of each run, the collector writes the metrics file atomically (temporary file, then rename). The path comes from `metrics.textfile_path`.
 
 | Metric | Labels | Meaning |
 |---|---|---|
 | `collect_prices_last_run_timestamp_seconds` | | End time of the last run. |
 | `collect_prices_last_run_success` | | 1 if the last run ended without an unexpected error. |
 | `collect_prices_last_run_duration_seconds` | | Length of the last run. |
-| `collect_prices_week_requests` | `host`, `class` | Requests this ISO week, by status class. |
+| `collect_prices_week_requests` | `group`, `class` | Requests and navigations this ISO week, by status class. |
 | `collect_prices_week_tasks` | `source`, `state` | Tasks this ISO week, by state. |
 | `collect_prices_week_progress_ratio` | `source` | Done tasks divided by all tasks. |
-| `collect_prices_breaker_open` | `source` | 1 if the breaker is open or the source is disabled. |
-| `collect_prices_robots_age_seconds` | `host` | Age of the cached robots.txt. |
+| `collect_prices_breaker_open` | `group` | 1 if the breaker is open or the group is disabled. |
+| `collect_prices_week_challenges` | `group`, `result` | Challenges this week: `passed` or `stopped`. |
+| `collect_prices_browser_session_seconds` | `group` | Length of the last browser session. |
+| `collect_prices_browser_peak_memory_bytes` | | Peak memory of the service in the last run (from the cgroup). |
 | `collect_prices_incidents_open` | | Incidents not acknowledged. |
 
 Suggested alerts:
 
 - `collect_prices_breaker_open == 1`
+- `collect_prices_week_challenges{result="passed"} > 0` (a warning: the site is watching)
 - `time() - collect_prices_last_run_timestamp_seconds > 36 * 3600`
 - `collect_prices_incidents_open > 0`
 
 ## 12. Testability
 
-The developer must be able to test every rule in this file without a network.
+The developer must be able to test every rule in this file without a network and without a real browser.
 
-- The `http` module takes these objects in its constructor, with real defaults:
-  - a clock (wall time in `America/Montreal` and monotonic time),
-  - a sleep function,
-  - a random number generator (`random.Random`),
-  - an HTTP transport (`httpx.BaseTransport`, so tests use `httpx.MockTransport`).
-- No code outside `http` creates an HTTP client, calls `time.sleep`, or reads the clock for network decisions. A test (for example an import check or a ruff rule) must enforce this.
-- The fake sleep moves the fake clock forward. So a test of a full week runs in milliseconds, and the test can assert the exact time of each request.
-- The scheduler takes the same clock and random generator, and the list of planned timer starts.
+- The `http` and `browser` modules take these objects in their constructors, with real defaults: a clock (wall time and monotonic time), a sleep function, a random number generator, and a transport. For HTTP, the transport is an `httpx.BaseTransport` (tests use `httpx.MockTransport`). For the browser, it is a small driver interface (open page, read status, read DOM, close). Tests use a fake driver.
+- No code outside `http` and `browser` sends a request, starts a browser, calls `time.sleep`, or reads the clock for network decisions. A test and a ruff rule enforce this.
+- The fake sleep moves the fake clock forward, so a test of a full week runs in milliseconds.
+- Integration tests of the browser module can start Chromium, but only against a local test server on `127.0.0.1`. They are marked, and they never reach a real site.
 - Required tests, at least:
-  - Identification. User-Agent and `From` on every request. With a missing or placeholder contact, no request goes out.
-  - robots.txt. Allow, disallow, wildcards and `$`. Longest match, and `Allow` wins on a tie. `Crawl-delay`. The RFC 9309 examples. Each row of the table in 4.3. The 24 h cache, the conditional fetch, and the check of each redirect target.
-  - Delays. No two requests to one host closer than `min_delay`. Jitter in range. Delay kept across two runs.
-  - Budgets. Per run, per day and per week, counted from the database. robots.txt fetches, redirects and retries count.
-  - Retries. Each row of the table in 8.1. Backoff range. `Retry-After` in seconds and as a date. A long `Retry-After` sets `not_before`.
-  - Breaker. Each status that trips it. One fixture per signature in 9.2. No trip on a normal Cloudflare page from Avril. Three unparsable pages. A trip in two weeks in a row disables the source. The reset command.
-  - Scheduler. A simulated week with 150 tasks and 28 starts spreads the work evenly. A missed day does not go over the day budget. An interrupted run loses at most one task. The week end marks tasks `skipped`.
-  - Raw file retention by age and by total size.
-  - Metrics file written atomically.
+  - Identity. No contact and no `From` header. HTTP: the neutral User-Agent, never a browser User-Agent. Browser: the fixed User-Agent matches the Chromium major version, and `navigator.userAgent` agrees with the client hints (local test page).
+  - robots.txt hint. The weekly run never fetches robots.txt. A disallowed path is logged and still sent. `Crawl-delay` is a floor.
+  - Delays and budgets per group, across hosts of the group and across runs. Dwell inside the delay. No second tab.
+  - Retries, backoff, `Retry-After`, failure streak.
+  - Breaker: each status, each signature, the 15 s wait for a challenge, the second challenge in a run, three `challenge_passed` runs in a week, a trip that stops all hosts of the group, two weeks in a row, the reset command.
+  - Scheduler: a week spread evenly, a missed day, an interrupted run, groups in sequence, the night quota of browser groups, `run_on`.
+  - Resource blocking (section 14.4) and the session time limit (14.6).
+  - Raw file retention, metrics file written atomically.
 
 ## 13. Sources
 
-### 13.1 Avril (enabled)
+### 13.1 Avril (HTTP)
 
-- Host: `avril.ca`. Behind Cloudflare, no challenge seen during research.
-- robots.txt (read on 2026-12-06): no group names `collect-prices`, so the `*` group applies. It disallows, among others: `/catalogsearch/*` (site search), `/catalog/`, `/checkout/`, `/customer/`, `/index.php/`, `/*.php$`, `/*SID=`, `/*.pdf`, `/pro/`, `/review/`, `/sendfriend/`, `/wp-content/`. It blocks `curl`, `Wget`, `python-requests` and `Python-urllib` completely. The `*` group has no `Crawl-delay`. The named search and AI bots get 10 s to 30 s, which our 45 s minimum respects.
-- Allowed: product pages `https://avril.ca/fr/<slug>-<sku>.html` and the sitemaps `https://avril.ca/sitemaps/sitemap_ca_fr.xml` (and `_en`).
-- Rules: read the French pages only (not both languages). Product URLs come from the sitemap during discovery, at most once per 30 days. Never use `/catalogsearch/`. Do not use `/graphql` without a new review. Expected load: about 150 requests a week, about 6 per run, under the defaults.
+- Group `avril`, host `avril.ca`. Behind Cloudflare, no challenge seen during research.
+- Product pages `https://avril.ca/fr/<slug>-<sku>.html`, French only. Product URLs come from the sitemap `https://avril.ca/sitemaps/sitemap_ca_fr.xml`, at most once per 30 days.
+- Never `/catalogsearch/`, even for discovery: the sitemap is enough.
+- The robots.txt copy of 2026-12-06 gives no `Crawl-delay` for `*`. It gives 10 s to 30 s to named bots. The 45 s minimum is above that.
+- Expected load: about 61 requests a week.
 
-### 13.2 Statistics Canada (enabled)
+### 13.2 Statistics Canada (HTTP)
 
-- Host: `www150.statcan.gc.ca`. Open licence.
-- Download the full table zip `https://www150.statcan.gc.ca/n1/tbl/csv/18100245-eng.zip` (about 1.7 MB). Never one request per product or per vector.
-- One task per ISO week, as a conditional request. With robots.txt and the one retry of a failed task (section 6.2), that makes at most 4 requests a week. StatCan publishes new data about once a month. So a full download (200) happens about once a month. A 304 costs almost nothing.
-- The zip has an `ETag` and a `Last-Modified` header (checked on 2026-12-06), so the conditional request works.
-- Weekly is the right cadence. A check of the release date (Web Data Service `getCubeMetadata`) also costs one request, so it saves nothing. A monthly check can miss a release by up to a month.
-- The Web Data Service API (`/t1/wds/rest/...`) is for manual checks only, not for the weekly run.
-- Body limit: 10 MiB for this source (section 2).
-- Same rules as any host: robots.txt, User-Agent, budgets. The `*` group of `www150.statcan.gc.ca/robots.txt` (read on 2026-12-06) has `Crawl-delay: 2` and does not disallow `/n1/tbl/csv/`.
+- Group `statcan`. Download the full table zip `https://www150.statcan.gc.ca/n1/tbl/csv/18100245-eng.zip` (about 1.7 MB), never one request per product or per vector.
+- One task per ISO week, as a conditional request. The zip has an `ETag` and a `Last-Modified` (checked on 2026-12-06). So a full download happens about once a month, and a 304 the other weeks.
+- Weekly is the right cadence: a release-date check costs the same request.
+- Body limit: 10 MiB. robots.txt (2026-12-06) has `Crawl-delay: 2` for `*`.
 
 ### 13.3 Manual source (no network)
 
 The manual CSV source sends no request.
 
-### 13.4 Disabled until the owner decides
+### 13.4 Banners
 
-These sources must not have an enabled adapter. The configuration loader must refuse to enable them until the owner's decision is written in `docs/owner-questions.md` and the good-citizen agent updates this section.
+Each banner source is enabled only after `probe` from its machine, with the results in `docs/research/server-probe.md`. The probe result chooses the backend.
 
-| Source | Reason |
-|---|---|
-| Loblaw PC Express (Maxi, Provigo) | `api.pcexpress.ca/robots.txt` disallows all agents except Googlebot. `maxi.ca` and `provigo.ca` pages answered Akamai 403 during research. robots.txt of these two sites allows product pages. So a 200 from the server probe is the only result that can open the question again. |
-| Metro | Cloudflare error 1005 (network ban) on every page, robots.txt included. Terms not read. |
-| Super C | Cloudflare JavaScript challenge, robots.txt included. Passing it needs a browser, which section 7 forbids. |
-| IGA (Sobeys) | Akamai 403 on every page, robots.txt included. Terms not read. |
-| Walmart | Akamai 418 on the home page. robots.txt disallows search. Walmart is known for strong bot protection. |
-| Flipp | robots.txt allows `/flipp/`, but the terms of use (section 2.2) forbid scraping and putting the content in a database. |
+| Banner | Group | Backend | Notes |
+|---|---|---|---|
+| Maxi | `loblaw` | PC Express API (13.7). The browser when the API refuses the server. | One store. |
+| Provigo | `loblaw` | same as Maxi | One store. Shares the `loblaw` budget with Maxi. |
+| Metro | `metro` | browser | Research saw Cloudflare 1005 (network ban) from a data-centre network. The residential probe decides. |
+| Super C | `metro` | browser | Research saw a Cloudflare JavaScript challenge. Shares the `metro` budget with Metro. |
+| IGA | `sobeys` | browser | Research saw Akamai 403 on every page. |
 
-Costco and Adonis are not disabled for a rule reason, but they have no useful online shelf prices. They are not planned.
+The store of each banner is chosen once, in the browser profile (a store-selection cookie) or as the API `storeId`. The collector must not change the store between runs.
+
+Not planned: Walmart and Flipp (the owner did not ask for them, and Walmart has strong bot protection). Costco and Adonis have no useful online shelf prices. Adding one of them needs an owner decision and an update of this section.
 
 ### 13.5 The probe command
 
-The `probe` command sends a test request to a candidate site from the server. It is the only way to test a disabled source.
+`probe` checks, once, how a candidate site answers the machine.
 
-- A person runs it by hand, at a terminal. It must never run from the timer. The check is "standard input is a terminal", not the absence of systemd variables, so that `systemd-run --pty` works (section 5).
-- It uses the service database (section 5). It obeys the breakers, the host blocks, the delays and the budgets in it.
-- Without a site argument, it probes only the candidate sites that are not enabled sources. A person can still name an enabled source on purpose.
-- It fetches robots.txt first. If robots.txt allows it, it then fetches at most one page per host. No retry.
-- At least 10 s between two hosts, with the same User-Agent.
-- It stops at the first block signature for a host and records it.
-- At most once per 30 days per host (the command refuses earlier runs unless the person adds `--force`).
+- A person runs it by hand, at a terminal, with `sudo collect-prices-run probe`. It never runs from the timer.
+- It uses the service database and obeys its breakers, delays and budgets.
+- Without a site argument, it probes only the candidate sites that are not enabled sources.
+- For each site: robots.txt (HTTP, stored as a hint), then one page. With `--browser`, the page is one browser navigation with the profile of the group. No retry.
+- At least 60 s between two sites of the same group, and 10 s between groups.
+- It stops at the first block signature for a group and records it. A challenge that does not clear on its own trips the breaker, as in the weekly run.
+- At most once per 30 days per host (`--force` asks for a "yes").
 
 ### 13.6 Google Sheets API (export)
 
-The export to Google Sheets writes to the owner's own spreadsheet, with the owner's service account. It is an authenticated API with published quotas, not a site that the collector reads. So robots.txt, the per-host delay, the breaker and the challenge signatures do not apply. These rules apply:
+The export writes to the owner's own spreadsheet, with the owner's service account. It is an authenticated API with published quotas, so the site rules (delays, breaker, signatures) do not apply. These rules apply:
 
-- The code lives in the `http` package, like all network code. TLS checks stay on. Timeouts: 10 s to connect, 60 s to read.
-- Few requests. One export is at most 4 requests (read the tab titles, add tabs, clear, write). An export runs by hand, or from its own timer at most once per day. It never runs once per `collect` run.
-- Quotas. The Sheets API allows 60 requests per minute per user and 300 per minute per project. One export stays far below.
-- Retries. Retry only 429, 500, 502, 503 and 504, and network errors. Use at most 3 retries with exponential backoff and jitter: `uniform(0, min(64, 2 ** attempt))` seconds, as Google recommends. If `Retry-After` is present, wait at least that long. If the wait is more than 64 s, stop the export.
-- Never retry 400, 401, 403 or 404. These mean a wrong configuration, a wrong key or a missing share. A person must fix them.
-- Secrets. The key file comes from `LoadCredential` or the configuration. The logs and error messages must never contain the key, the access token or an `Authorization` header.
-- Observability. Log one line per call (method, API path, status, time in ms) and one summary line. Write `collect_prices_last_export_timestamp_seconds` and `collect_prices_last_export_success` to the metrics file.
+- The code lives in the `http` package. TLS checks stay on. Timeouts: 10 s to connect, 60 s to read.
+- One export is at most 4 requests. It runs by hand, or from its own timer at most once per day.
+- Quotas: 60 requests per minute per user, 300 per project. One export stays far below.
+- Retry only 429, 500, 502, 503, 504 and network errors, at most 3 times, with `uniform(0, min(64, 2 ** attempt))` s of backoff, or at least `Retry-After`. When the wait is more than 64 s, stop the export. Never retry 400, 401, 403 or 404.
+- The logs and errors never contain the key, the access token or an `Authorization` header.
+- Log one line per call and one summary line. Write `collect_prices_last_export_timestamp_seconds` and `collect_prices_last_export_success`.
 
-## 14. Review checklist
+### 13.7 PC Express API (Maxi, Provigo)
 
-The good-citizen agent applies this list to each commit that changes one of these: the network code, the scheduler, the `[network]` configuration, a source adapter, the deployment units.
+The Maxi and Provigo websites read their prices from `api.pcexpress.ca`. The owner allows the collector to use this API. It is lighter for Loblaw than a browser: one small JSON answer instead of a full page.
 
-- [ ] Only the `http` module creates an HTTP client. No `time.sleep`, `httpx.Client`, `requests`, `urllib.request` or `socket` use elsewhere.
-- [ ] The client uses `trust_env=False`, TLS checks on, at most 5 redirects, and the timeouts of section 2.
-- [ ] Every request carries the honest User-Agent and `From`. No browser-like header. The contact check is in place.
-- [ ] robots.txt is checked for every URL and every redirect target, with an RFC 9309 parser that supports wildcards. The 4xx and 5xx behavior follows section 4.3.
-- [ ] One connection at a time. The minimum delay, jitter and `Crawl-delay` apply, also across runs. Delays inside a run use the monotonic clock. Clock skew stops the host instead of a long sleep.
-- [ ] Network commands refuse to run without an explicit configuration file, and use the service database.
-- [ ] Run, day and week budgets are read from the database and count robots.txt, redirects and retries.
+- Base URL `https://api.pcexpress.ca/pcx-bff/api/v1`. Group `loblaw`.
+- The API key (`x-apikey`) is the public key that the website's JavaScript sends. It goes in the configuration, not in the code, so a change of key is a configuration change. The logs never show it.
+- Headers: the ones the website sends to the API (`x-apikey`, `Site-Banner`, `x-application-type: Web`, `x-loblaw-tenant-id`, `Business-User-Agent: PCXWEB`, `Accept-Language: fr`), plus the HTTP headers of section 3.2. Take the exact list from the website once, and keep it fixed.
+- No `Authorization` header and no customer login. If the API asks for a login, the source uses the browser backend instead (after a person decides).
+- One request per product per week: the product detail endpoint (`GET /products/{code}?lang=fr&storeId=<id>&banner=<banner>`). The research can find an endpoint that returns several product codes in one request. Then use it, with at most 20 products per request and the same delays. Each request counts as one in the budget.
+- Never use the search endpoint in the weekly run. Search is for discovery only (10.1).
+- Backend choice. First, the HTTP backend with the neutral User-Agent. If the API refuses the server (403, a challenge), the breaker trips for the week. The following week, a person can switch the source to "API through the browser": the same API call made by `fetch()` inside a page of the banner's site, in the group's browser profile, as the website does itself. The HTTP backend must never send a browser User-Agent to the API (section 3.2).
+- Expected load: about 61 products per store, so about 122 requests a week for Maxi and Provigo together, inside the `loblaw` budget.
+
+## 14. Browser backend
+
+The browser backend drives Chromium through Playwright. It reads the pages of the banners that block a plain HTTP client. It must look like one person on one computer: the same browser every week, one page at a time, slowly.
+
+### 14.1 Browser and mode
+
+- Chromium from the Playwright version pinned in `uv.lock`. The same version on srv1 and pi1.
+- Headless mode: the "new" headless mode of Chromium (the full browser, `channel="chromium"`), not the old headless shell. The mode is fixed per group in the configuration. Only a person changes it, never the code in reply to a block (section 7).
+- Update Playwright (and so Chromium) at least every 3 months. A Chrome version more than about 6 months old is itself a bot signal. Each update is a commit that the good-citizen agent reviews.
+
+### 14.2 One persistent profile per group
+
+- Each site group has its own persistent browser profile: `<StateDirectory>/browser/<group>/`, mode `0700`, owned by the service user. Use `launch_persistent_context`.
+- The profile keeps cookies, local storage and the HTTP cache from run to run, like a regular visitor's browser. The store choice and the cookie-consent answer live there.
+- Two groups never share a profile. A profile never moves between machines.
+- The collector must not delete or reset a profile, and must not delete its cookies. A new, empty profile looks like a new visitor. After a block that is evasion (section 7). Only a person resets a profile, with `collect-prices browser reset <group>`, after the breaker period. The command asks for a "yes" and records an incident.
+- The HTTP cache of a profile is limited to 200 MiB (`--disk-cache-size`). If a profile grows over 500 MiB, the collector logs a warning. A person can then clear the cache, never the cookies.
+
+### 14.3 A stable, realistic identity
+
+- One User-Agent per machine, fixed: the reduced Chrome User-Agent of the installed Chromium version, `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/<major>.0.0.0 Safari/537.36`. Chrome sends `X11; Linux x86_64` on all Linux machines, so this string is right on pi1 too. The only change from the default is that it says `Chrome`, not `HeadlessChrome`.
+- The User-Agent and the client hints (`sec-ch-ua`, `navigator.userAgentData`) must agree, and must name the same major version as the running browser. A test checks it at startup against a local page. If they do not agree, the browser backend refuses to run.
+- Fixed values, the same every run: viewport 1366 x 768, locale `fr-CA`, time zone `America/Montreal` (it matches the IP address), `Accept-Language: fr-CA,fr;q=0.9`.
+- Nothing else changes: no random fonts, canvas, WebGL, screen sizes or plugins. A browser that changes every week looks stranger than one that never changes.
+
+### 14.4 Human-like pacing and load
+
+- One tab. The collector opens one page, waits for it, reads it, then waits before the next one. It never opens a second page or a popup on purpose. If the site opens one, the collector closes it.
+- A session starts with the home page of the banner, once per run. A person does not jump straight to a product page from nowhere every time. The home page counts in the budget.
+- Then each product page by its URL, like a bookmark. No clicks through categories and no search.
+- After each page loads, the collector waits for the price element (at most the navigation time). Then it dwells 8 s to 25 s. Then it waits for the rest of the delay (section 2.3). When the price only loads on scroll, the collector can scroll once. There are no fake mouse movements or key presses.
+- A cookie-consent or store-choice dialog can be answered once, by a click, like a person. The answer stays in the profile.
+- Resource blocking. To reduce the load on the site, the browser blocks images, media (audio, video) and web fonts with `page.route`. It never blocks the site's HTML, scripts, styles or API calls. The bot filters run in those scripts, and blocking them is evasion. If the probe of a group shows that image blocking causes challenges, the group's configuration turns image blocking off.
+- No prefetch of other pages, no service worker tricks, no downloads.
+
+### 14.5 Reading the answer
+
+- The status of the main document follows section 8.1.
+- After the load, the collector checks the page against section 9.2: title, URL, and the vendor elements. Examples: `#challenge-form`, `#sec-if-cpt-container`, an iframe from `captcha-delivery.com` or `challenges.cloudflare.com` without product content.
+- A challenge follows section 9.4.
+- A page without the expected price element counts as "unparsable" (section 9.1).
+
+### 14.6 Resource and time limits
+
+The machines are small (pi1 is a Raspberry Pi). The browser must never make them slow for their other work.
+
+- The collect service has these limits (set by the Ansible role, per machine):
+
+| Limit | pi1 | srv1 |
+|---|---|---|
+| `MemoryHigh` / `MemoryMax` | 1.2 GiB / 1.5 GiB | 2 GiB / 2.5 GiB |
+| `CPUQuota` | 100 % (one core) | 100 % |
+| `TasksMax` | 1024 | 1024 |
+| `Nice` | 10 | 10 |
+| `IOSchedulingClass` | idle | idle |
+
+- One browser session per group per run, at most 45 min. At the limit, the collector closes the browser, leaves the remaining tasks `pending`, and logs an `ERROR`.
+- The browser always closes at the end of a group's session, also after an error (a `finally` block). systemd stops the whole control group at the end of the run (`KillMode=control-group`), so no Chromium process survives.
+- The Chromium sandbox stays on. Never `--no-sandbox`. The service unit must allow the user namespaces that the sandbox needs.
+- Disk: the profiles (section 14.2) and the raw files (section 10.3) are the only browser files. Both are bounded.
+
+## 15. Review checklist
+
+The good-citizen agent applies this list to each commit that changes the network code, the browser code, the scheduler, the network configuration, a source adapter, or the deployment units.
+
+- [ ] Only the `http` and `browser` modules send requests or start a browser. No `time.sleep` or clock reads for network decisions elsewhere.
+- [ ] HTTP client: `trust_env=False`, TLS checks on, at most 5 redirects, the timeouts of section 2.
+- [ ] No contact, no `From`. HTTP: the neutral User-Agent only. Browser: the fixed Chrome User-Agent of the installed version, in agreement with the client hints.
+- [ ] The weekly run never fetches robots.txt. robots.txt hints are logged, `Crawl-delay` is a floor.
+- [ ] Budgets, delays and breakers are per site group, read from the database, across runs. Retries, redirects and the home page count.
+- [ ] One request, one browser, one tab at a time. Groups run one after the other. Dwell time inside the delay.
+- [ ] Each group runs on one machine (`run_on`). Network commands use the service database through `collect-prices-run`.
 - [ ] Hard limits refuse unsafe configuration values.
-- [ ] Retries only on the transient cases of 8.1. Backoff and `Retry-After` as in 8.2 and 8.3, with the 30-day clamp. No retry on 403 or 429. 3 failed requests in a row stop the host.
-- [ ] A crash or `SIGTERM` never loses a sent request: the request row exists before the request goes out, and a `SIGTERM` handler lets the `finally` blocks run.
-- [ ] The breaker trips on the statuses and signatures of section 9. It stops the source and blocks the host for the week, and records an incident. It does not trip on a normal Cloudflare page or on a CAPTCHA widget in a 2xx page.
-- [ ] The scheduler uses the quota formula of 6.2, random task order, and safe recovery of `running` tasks. No "collect all now" path.
-- [ ] Conditional requests, compression, one request per product, no page resources, no search where robots.txt forbids it.
-- [ ] Raw files are bounded by age and size.
-- [ ] Logs and metrics as in section 11. No secret or cookie in logs.
-- [ ] Nothing from section 7 (proxy, browser, CAPTCHA, spoofing, fingerprinting, forbidden API).
-- [ ] Google Sheets calls follow section 13.6: few requests, retries only on 429 and 5xx, no secret in logs.
-- [ ] No disabled source of 13.4 becomes reachable.
-- [ ] New behavior has tests with the fake clock, sleep, random generator and transport. No test uses the network.
-- [ ] The timer and service units match section 6.1.
+- [ ] Retries only on the transient cases of 8.1. Backoff and `Retry-After` as in 8.2 and 8.3. No retry on 403 or 429. 3 failures in a row stop the group.
+- [ ] A crash or `SIGTERM` never loses a request, and never leaves a browser running.
+- [ ] The breaker trips as in section 9, stops the whole group for the week, and records an incident. Challenges follow 9.4: a 15 s wait without input, then stop. A second challenge in a run stops.
+- [ ] Nothing from section 7: no proxy, no CAPTCHA solving, no stealth plugin, no random fingerprint, no TLS impersonation, no profile reset after a block, no change of setup in reply to a block.
+- [ ] One persistent profile per group, `0700`, never reset by the code.
+- [ ] The browser blocks images, media and fonts only. Scripts and API calls of the site are never blocked.
+- [ ] The scheduler uses the quota formula of 6.2, random task order, safe recovery, the night limit for browser groups. No "collect all now" path.
+- [ ] One request or navigation per product per week. No search in the weekly run. Conditional requests on the HTTP backend.
+- [ ] PC Express: API key from the configuration and never in logs, no login, one request per product (or a batch of at most 20), no search in the weekly run.
+- [ ] Browser resource limits and the 45 min session limit are in the units and the code. The Chromium sandbox is on.
+- [ ] Raw files and profiles are bounded.
+- [ ] Logs and metrics as in section 11. No secret, cookie or API key in logs.
+- [ ] Google Sheets calls follow section 13.6.
+- [ ] A banner is enabled only after its probe, with the backend that the probe chose.
+- [ ] New behavior has tests with the fake clock, sleep, random generator, transport and browser driver. No test reaches a real site.
+- [ ] The timer and service units match sections 6.1 and 14.6 (`TimeoutStartSec=3h`).
 - [ ] If the commit changes a rule, it updates this file in the same commit.
