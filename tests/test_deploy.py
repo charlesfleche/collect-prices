@@ -83,6 +83,7 @@ def test_configuration_matches_the_timer(tmp_path: Path) -> None:
     text = render("config.toml", collect_prices_sources=sources)
     config = parse_config(tomllib.loads(text), base_dir=tmp_path, environ={})
     assert config.network.contact_url == CONTACT["collect_prices_contact_url"]
+    assert config.network.keep_raw is False
     assert all(config.sources[key].enabled for key in sources)
     assert config.sources["avril"].store_name == 'Avril "Griffintown"'
     timer = render("collect-prices-collect.timer")

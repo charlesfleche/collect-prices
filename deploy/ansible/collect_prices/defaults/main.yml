@@ -10,6 +10,10 @@ collect_prices_contact_email: ""
 # deploy/build.sh of the collect-prices repository (a sibling checkout by default)
 collect_prices_dist_dir: "{{ playbook_dir }}/../collect-prices/dist"
 
+# Also save the bodies of the pages that parse, in /var/lib/collect-prices/raw,
+# to check the parser against real pages (docs/runbook.md). Kept 30 days.
+collect_prices_keep_raw: false
+
 # Where the application lives on the server
 collect_prices_venv: /opt/collect-prices/venv
 collect_prices_config_dir: /etc/collect-prices
