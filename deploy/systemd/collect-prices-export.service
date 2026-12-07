@@ -8,6 +8,9 @@ After=network-online.target
 Type=oneshot
 # Not RuntimeMaxSec: systemd ignores it for a oneshot
 TimeoutStartSec=30min
+# A consistent copy of the database for the backups, written as the service user:
+# %S/collect-prices/backup/collect-prices.sqlite (docs/runbook.md, "Backups")
+ExecStart=/opt/collect-prices/venv/bin/collect-prices backup
 ExecStart=/opt/collect-prices/venv/bin/collect-prices report %S/collect-prices/report
 ExecStart=/opt/collect-prices/venv/bin/collect-prices export xlsx %S/collect-prices/report/collect-prices.xlsx
 # Publish before the Google export, so a Google failure still updates the pages
@@ -18,6 +21,9 @@ ExecStopPost=+/usr/local/libexec/collect-prices-publish metrics %S/collect-price
 User=collect-prices
 DynamicUser=yes
 StateDirectory=collect-prices
+# A dynamic user has no home: the browser profiles go to
+# $HOME/browser/<company>/ in the state directory
+Environment=HOME=%S/collect-prices
 Environment=COLLECT_PRICES_CONFIG=/etc/collect-prices/config.toml
 # It talks to the network and writes its state directory only: a read-only view
 # of the system, no devices, no privileges

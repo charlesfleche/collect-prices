@@ -5,6 +5,9 @@
 #   sudo collect-prices-run manual-template --source adonis_verdun > visit.csv
 # A file to read must be in the state directory, for example
 # /var/lib/collect-prices/inbox/visit.csv: the service user cannot read your home.
+# To read the database, never run sqlite3 as root: root would own the WAL files,
+# and every later write of the service would fail. Use the query command:
+#   sudo collect-prices-run query "SELECT * FROM incidents"
 set -eu
 
 # A terminal for questions ("Type yes"); a pipe when the output goes to a file
@@ -19,4 +22,5 @@ exec systemd-run --quiet --wait --collect "$mode" \
     -p Environment=COLLECT_PRICES_CONFIG=/etc/collect-prices/config.toml \
     -p ProtectSystem=strict -p ProtectHome=true -p PrivateTmp=true \
     -p NoNewPrivileges=true \
+    -p Environment=HOME=/var/lib/collect-prices \
     "$@"

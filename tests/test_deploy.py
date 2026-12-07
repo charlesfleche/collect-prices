@@ -184,3 +184,13 @@ def test_publish_never_follows_a_link(tmp_path: Path) -> None:
     assert sorted(p.name for p in www.iterdir()) == ["index.html"]
     assert (www / "index.html").stat().st_mode & 0o777 == 0o644
     assert not list((state / "metrics").iterdir())
+
+
+def test_export_backs_up_and_browser_has_a_home() -> None:
+    """Review m7 S2 and Q2."""
+    export = render("collect-prices-export.service").splitlines()
+    backup = next(i for i, line in enumerate(export) if line.endswith("collect-prices backup"))
+    report = next(i for i, line in enumerate(export) if " report %S" in line)
+    assert backup < report
+    collect = render("collect-prices-collect.service")
+    assert "Environment=HOME=%S/collect-prices" in collect.splitlines()

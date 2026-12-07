@@ -12,6 +12,9 @@ ExecStart=/opt/collect-prices/venv/bin/collect-prices load-basket
 User=collect-prices
 DynamicUser=yes
 StateDirectory=collect-prices
+# A dynamic user has no home: the browser profiles go to
+# $HOME/browser/<company>/ in the state directory
+Environment=HOME=%S/collect-prices
 Environment=COLLECT_PRICES_CONFIG=/etc/collect-prices/config.toml
 # It talks to the network and writes its state directory only: a read-only view
 # of the system, no devices, no privileges

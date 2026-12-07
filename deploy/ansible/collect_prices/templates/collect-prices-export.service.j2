@@ -8,6 +8,9 @@ After=network-online.target
 Type=oneshot
 # Not RuntimeMaxSec: systemd ignores it for a oneshot
 TimeoutStartSec=30min
+# A consistent copy of the database for the backups, written as the service user:
+# %S/collect-prices/backup/collect-prices.sqlite (docs/runbook.md, "Backups")
+ExecStart={{ collect_prices_venv }}/bin/collect-prices backup
 ExecStart={{ collect_prices_venv }}/bin/collect-prices report %S/collect-prices/report
 ExecStart={{ collect_prices_venv }}/bin/collect-prices export xlsx %S/collect-prices/report/collect-prices.xlsx
 # Publish before the Google export, so a Google failure still updates the pages
