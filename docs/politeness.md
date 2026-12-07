@@ -22,11 +22,11 @@ On 2026-12-07 the orchestrator allowed a third backend under this policy: `curl_
 
 The owner accepts the risk of collecting against the terms of these sites. The research (`docs/research/stores-and-sources.md` section 8) noted that Canadian courts look badly on scraping that gets around a technical protection. The rule of section 9.4 keeps the collector on the safe side of that line: a challenge that the browser does not pass on its own means stop, never "try harder".
 
-The mission of this file is unchanged, and it matters more now. The two machines (srv1 on EBOX, pi1 on Vidéotron) have residential IP addresses. A ban of one of them can also block the people of that household on the banner's site. A ban is hard to undo. A slow collector costs nothing.
+The mission of this file is unchanged, and it matters more now. Production runs on the host `pi` (section 5), which shares the household's Vidéotron line. A ban of its IP address can also block the people of the household on the banner's site. A ban is hard to undo. A slow collector costs nothing.
 
 ## 1. Goals
 
-1. The IP address of srv1 and pi1 never gets banned by a store website.
+1. The IP address of the production host never gets banned by a store website.
 2. The collector looks like one quiet visitor: one page at a time, slow, at varied times, with a stable browser identity.
 3. The collector sends the smallest number of requests that gives one price per product per week.
 4. At the first sign that a site suspects it, the collector stops: for the run, or for the week.
@@ -44,7 +44,7 @@ Budgets, delays and breakers apply per site group, not per host. A site group is
 |---|---|
 | `loblaw` | `www.maxi.ca`, `www.provigo.ca`, `api.pcexpress.ca` |
 | `metro` | `www.metro.ca`, `www.superc.ca` |
-| `sobeys` | `www.iga.net` |
+| `sobeys` | `www.iga.net`, `www.iga.ca`, `l0apusih50-dsn.algolia.net` (the Algolia search service of iga.ca) |
 | `avril` | `avril.ca` |
 | `statcan` | `www150.statcan.gc.ca` |
 
@@ -105,7 +105,7 @@ Requests must not carry a contact URL, an email address, a `From` header, or any
 - Avril and StatCan: `User-Agent: collect-prices/<version>`. It names the software, not the person. Both sites accept it. It must not contain the name of a library (`python-httpx`, `python-requests`, `Python-urllib`, `curl`, `Wget`). Avril's robots.txt blocks those names, and many bot filters do too.
 - PC Express API over HTTP: the same User-Agent, plus the headers that the API needs (section 13.7).
 - The httpx backend must never send a browser User-Agent. A Chrome User-Agent over a Python TLS connection is a lie that the bot filters see first. When a site needs a browser identity, use the curl_cffi backend (section 3.4) or the browser backend (section 14).
-- Headers: `User-Agent`, `Accept`, `Accept-Encoding`, `Accept-Language` (`fr-CA,fr;q=0.9` by default), and `If-None-Match` and `If-Modified-Since` from the cache. `Accept-Encoding` is `gzip, deflate`, plus `br` when the Brotli decoder is installed. The PC Express source adds the API headers of section 13.7. No other header.
+- Headers: `User-Agent`, `Accept`, `Accept-Encoding`, `Accept-Language` (`fr-CA,fr;q=0.9` by default), and `If-None-Match` and `If-Modified-Since` from the cache. `Accept-Encoding` is `gzip, deflate`, plus `br` when the Brotli decoder is installed. The PC Express and IGA sources add the API headers of sections 13.7 and 13.8. No other header.
 
 ### 3.3 Browser backend
 
@@ -117,7 +117,7 @@ Decision of the orchestrator, 2026-12-07 (`docs/owner-questions.md`). `curl_cffi
 
 - One fixed impersonation profile per site group, for example `chrome131`. No rotation between profiles, runs or requests. The profile is in the configuration of the group, and only a person changes it (section 7).
 - The identity must agree everywhere. The `User-Agent`, the client hints and the other default headers are exactly the ones that this Chrome version sends. The client hints are `sec-ch-ua`, `sec-ch-ua-mobile` and `sec-ch-ua-platform`. Their version is the version of the TLS profile. Use the headers that `curl_cffi` sets for the profile. Do not write a User-Agent by hand. A test checks that the major version in `User-Agent` and `sec-ch-ua` equals the profile's version.
-- Platform: the Linux values (`X11; Linux x86_64`, `sec-ch-ua-platform: "Linux"`), the same on srv1 and pi1. Locale `fr-CA`, as in the browser.
+- Platform: the Linux values (`X11; Linux x86_64`, `sec-ch-ua-platform: "Linux"`), the same on every host. Locale `fr-CA`, as in the browser.
 - Cookies: one persistent cookie jar per group in `<StateDirectory>/cookies/<group>.txt`, mode `0600`. The code never deletes it, as for a browser profile (section 14.2).
 - The profile must not be older than about 6 months of Chrome releases. Update it with the `curl_cffi` version, in a reviewed commit.
 - All other rules apply as for the httpx backend: the budgets and delays of section 2.2, the breaker, the retries, the 304 handling. A JavaScript challenge cannot pass without JavaScript, so a challenge on this backend trips the breaker for the week (section 9). The collector must not then switch to the browser in the same week (section 7).
@@ -137,8 +137,10 @@ robots.txt no longer blocks a request. It still tells us what the site watches, 
 ## 5. Rate limits, one database, one machine
 
 - One database. All commands that send requests (`collect`, `probe`, `match suggest`) must use the database of the service on that machine. The delays, budgets, breakers and incidents live in it. A second database means a second, blind collector on the same IP address. So these commands must refuse to run without an explicit configuration file. On a server, a person runs a manual command with the wrapper `sudo collect-prices-run <command>` (in `deploy/systemd/`). It runs the command as the service user, with the service's state directory and configuration.
-- One machine per site group. A site group runs from exactly one machine: srv1 or pi1, never both. Two machines that visit the same site look like one visitor that changes its IP address. They also double the load, and each database would be blind to the other. The configuration names the machine of each enabled source (`run_on`). A machine skips the sources that are not its own.
-- Two connections. The owner confirmed on 2026-12-06 that srv1 (EBOX) and pi1 (Vidéotron) use two different internet connections, so they have two unrelated IP addresses. Each site group runs from one machine, and the groups are spread across the two machines. Then a ban of one IP address stops only the groups of that machine. The other machine keeps its groups. Put the banner groups (`loblaw`, `metro`, `sobeys`) on different machines where the probe allows it, with the group that is most at risk (the strongest bot protection in the probe) alone if possible. The final assignment comes from `docs/research/server-probe.md`. The configuration records it in `run_on`, and a change of machine for a group needs the good-citizen agent's review. A group never moves to the other machine in reply to a block (section 7).
+- One machine per site group. A site group runs from exactly one machine, never two. Two machines that visit the same site look like one visitor that changes its IP address. They also double the load, and each database would be blind to the other. The configuration names the machine of each enabled source (`run_on`). A machine skips the sources that are not its own.
+- Production host (owner decision, 2026-12-07). Production is deployed from the owner's home infrastructure repository on the host `pi`. `pi` shares the household's Vidéotron line with pi1. For now, all site groups run on `pi` (`run_on = "pi"`). srv1 (EBOX, another internet connection) belongs to another organization's infrastructure. It stays a documented fallback, and only the owner decides to use it.
+- When a second host is available. srv1 and the household line are two different internet connections (owner, 2026-12-06), so their IP addresses are unrelated. When the owner adds a second production host on another connection, spread the site groups across the two hosts. Then a ban of one IP address stops only the groups of that host. Put the group most at risk (the strongest bot protection: today `metro`, which needs curl_cffi) on a host of its own if possible. The configuration records the assignment in `run_on`, and a change needs the good-citizen agent's review. A group never moves to another host in reply to a block (section 7).
+- Until then, every group shares the household line. This is a reason to keep the defaults of section 2 and never raise a budget to catch up.
 - One process at a time. The collector must take an exclusive lock (`flock` on a file in the state directory) at start. If the lock is taken, the new run logs a message and exits with success. Every command that writes network state (`collect`, `probe`, `match suggest`, `source reset`) takes the lock.
 - One connection, one browser, one tab at a time (section 2). No thread pool, no `asyncio.gather` over requests, no second page.
 - Before each request or navigation, the collector waits until `last_end + delay`, where `delay = max(min_delay, crawl_delay) + uniform(0, jitter)`. The random value is new each time.
@@ -210,6 +212,20 @@ A `failed` task goes back to `pending` once, for a later run in the same week.
 ### 6.3 Manual runs
 
 A manual run uses `collect-prices collect`, the same command as the timer, through `collect-prices-run`. It uses the same database, scheduler, quota and budgets. There must be no "collect everything now" option. `--dry-run` prints the plan and sends nothing.
+
+### 6.4 Weekly load per group
+
+The basket has 83 items. With one product per item and store, the weekly price run needs:
+
+| Group | Work | Requests per week | Per run (28 starts) | Per day | Week budget used |
+|---|---|---|---|---|---|
+| `loblaw` | Maxi and Provigo, 83 products each, in batches of 20 (13.7) | 10 (166 without batches) | 1 (6) | 2 (24) | 4 % (66 %) |
+| `sobeys` | IGA, 2 stores, 83 products, batches of 20 (13.8) | 10 | 1 | 2 | 4 % |
+| `metro` | Metro and Super C, 83 product pages each (13.9) | about 170 (166 pages, a few store settings) | 6 | 24 | 68 % |
+| `avril` | 83 product pages | about 83 | 3 | 12 | 33 % |
+| `statcan` | one zip | 1 to 2 | | | 1 % |
+
+All groups fit the defaults of section 2.2 (15 per run, 40 per day, 250 per week). `metro` is the tightest. It stays under the 80 % warning of 6.2, with room for the one retry of a few failed tasks. If the basket grows past about 95 products per store, `metro` passes 80 %: then shorten the basket, or raise the `metro` week budget within the hard limit, after review. Never lower the delays to make room.
 
 ## 7. What the collector never does
 
@@ -326,7 +342,7 @@ Bot filters sometimes show an interstitial page ("Just a moment...", "Checking y
 
 - One request (HTTP) or one navigation (browser) per product per week. The adapter uses the product URL or the product code saved in the accepted match.
 - The weekly run never uses site search, category pages, or "load more" lists to find a product.
-- New product URLs come from a manual discovery step (`match suggest`), not from the weekly run. Discovery reads a sitemap first. Site search is allowed for discovery only, by hand, at most 20 searches per group per day, with the delays of section 2.
+- New product URLs or codes come from a discovery step (`match suggest`), not from the weekly price run. Discovery reads a sitemap first, when the site has one. Site search (or a search API) is allowed for discovery only, under the discovery budget of section 10.4.
 - Sitemaps. Discovery reads a sitemap that robots.txt lists, on a host of the group. It goes through the HTTP backend: delays, budgets, breaker, body limit (up to 20 MiB for a sitemap request). After decompression, a sitemap must not be larger than 50 MiB. Discovery does not follow a sitemap index automatically.
 - The 30-day rule. A sitemap fetch must not happen more than once per 30 days per source. Each attempt counts, also a failed one. The discovery step records the attempt before it sends the request.
 - HTTP backend: no images, CSS, JavaScript or fonts. `GET` only (except the API calls that the PC Express API defines). No `HEAD` before a `GET`.
@@ -344,6 +360,18 @@ Bot filters sometimes show an interstitial page ("Just a moment...", "Checking y
 - The collector saves the raw body (gzip) of each answer that trips the breaker or fails to parse. The browser backend saves the page HTML and, for a breaker trip, a screenshot. With `network.keep_raw = true`, it also saves successful bodies (default false).
 - Files go to `<StateDirectory>/raw/<source>/<iso-week>/`. At the end of each run, the collector deletes files older than 30 days, then the oldest files until the total is under 200 MiB.
 - Raw files are for debugging. Reports and exports must never read them.
+
+### 10.4 Discovery budget
+
+`match suggest` finds the product of each basket item once, with one keyword search per item. This one-time phase needs its own budget. Without one, it uses the weekly budget of the price run, and someone can be tempted to raise that budget.
+
+- Searches per phase: one search per item and per banner, not per store (product codes are the same for all stores of a banner). With 83 items: about 166 for `loblaw` (Maxi and Provigo), 83 for `sobeys` (IGA), 166 for `metro` (Metro and Super C). Avril uses its sitemap, not search.
+- Discovery is a list of tasks in the database, like the price run. Each search is done once, and its result is stored. A search is not repeated in later weeks, unless a person asks for one item again.
+- Discovery budget per group: 10 searches per run, 20 per day, 100 per ISO week. Hard limits: 20, 40, 200. Read only the first page of results. Use the largest page size that the site's own search uses: 24 for PC Express, 20 for Algolia, one page for Metro.
+- The discovery requests and the price requests share the delays of section 2, and one cap: at most 50 requests per group per day in total. If the cap is reached, discovery waits for the next day. The price run comes first.
+- Discovery runs from the timer runs (spread like the price run), or by hand through `collect-prices-run`. Both use the same budget and the same database.
+- At 20 searches a day, the `loblaw` and `metro` phases each take about 9 days, and `sobeys` about 5. Spread over two weeks, the searches are a small part of normal traffic.
+- A block during discovery trips the group's breaker, as for the price run.
 
 ## 11. Logging and observability
 
@@ -398,6 +426,7 @@ The developer must be able to test every rule in this file without a network and
 
 - The `http` and `browser` modules take these objects in their constructors, with real defaults: a clock (wall time and monotonic time), a sleep function, a random number generator, and a transport. For HTTP, the transport is an `httpx.BaseTransport` (tests use `httpx.MockTransport`). For the browser, it is a small driver interface (open page, read status, read DOM, close). Tests use a fake driver.
 - No code outside `http` and `browser` sends a request, starts a browser, calls `time.sleep`, or reads the clock for network decisions. A test and a ruff rule enforce this.
+- The test suite cannot reach the network. An autouse fixture in `tests/conftest.py` refuses every socket connection and every DNS lookup to an address that is not loopback, for the whole suite. A test that forgets its fake transport then fails at once, and sends nothing. (On 2026-12-07 a test without a fake transport sent real requests to `www.metro.ca`.)
 - The fake sleep moves the fake clock forward, so a test of a full week runs in milliseconds.
 - Integration tests of the browser module can start Chromium, but only against a local test server on `127.0.0.1`. They are marked, and they never reach a real site.
 - Required tests, at least:
@@ -433,17 +462,19 @@ The manual CSV source sends no request.
 
 ### 13.4 Banners
 
-Each banner source is enabled only after `probe` from its machine, with the results in `docs/research/server-probe.md`. The probe result chooses the backend: the lightest one that works, in this order: httpx, curl_cffi (3.4), browser (14). On pi1 (1.8 GB of memory), prefer the groups that work without a browser.
+Each banner source is enabled only after `probe` from its machine, with the results in `docs/research/server-probe.md`. The probe result chooses the backend: the lightest one that works, in this order: httpx, curl_cffi (3.4), browser (14). The probe of 2026-12-07 found that no banner needs a browser.
 
 | Banner | Group | Backend | Notes |
 |---|---|---|---|
-| Maxi | `loblaw` | PC Express API (13.7), on httpx or curl_cffi. The browser when the API refuses both. | One store. |
-| Provigo | `loblaw` | same as Maxi | One store. Shares the `loblaw` budget with Maxi. |
-| Metro | `metro` | curl_cffi or browser | Research saw Cloudflare 1005 (network ban) from a data-centre network. The residential probe decides. |
-| Super C | `metro` | curl_cffi or browser | Research saw a Cloudflare JavaScript challenge. Shares the `metro` budget with Metro. |
-| IGA | `sobeys` | curl_cffi or browser | Research saw Akamai 403 on every page. |
+| Maxi | `loblaw` | httpx, PC Express API (13.7) | Store 8662. |
+| Provigo | `loblaw` | httpx, PC Express API (13.7) | Store 8807. Shares the `loblaw` budget with Maxi. |
+| IGA | `sobeys` | httpx, Algolia API of iga.ca (13.8) | Two stores (from 8639, 8253, 8366). |
+| Metro | `metro` | curl_cffi, HTML product pages (13.9) | Store 51. httpx gets a Cloudflare challenge. |
+| Super C | `metro` | curl_cffi, HTML product pages (13.9) | Store 572. Shares the `metro` budget with Metro. |
 
-The store of each banner is chosen once, in the browser profile (a store-selection cookie) or as the API `storeId`. The collector must not change the store between runs.
+The store of each banner is chosen in the configuration: the API `storeId`, the Algolia `storeId` filter, or the Metro store cookie (13.9). The collector must not change the store between runs.
+
+The PC Express and Algolia keys are public keys from the sites' JavaScript, and they can change. A 401 or 403 trips the breaker (section 9). A person then reads the new key from the site and resets the breaker.
 
 Not planned: Walmart and Flipp (the owner did not ask for them, and Walmart has strong bot protection). Costco and Adonis have no useful online shelf prices. Adding one of them needs an owner decision and an update of this section.
 
@@ -478,10 +509,25 @@ The Maxi and Provigo websites read their prices from `api.pcexpress.ca`. The own
 - The API key (`x-apikey`) is the public key that the website's JavaScript sends. It goes in the configuration, not in the code, so a change of key is a configuration change. The logs never show it.
 - Headers: the ones the website sends to the API (`x-apikey`, `Site-Banner`, `x-application-type: Web`, `x-loblaw-tenant-id`, `Business-User-Agent: PCXWEB`, `Accept-Language: fr`), plus the HTTP headers of section 3.2. Take the exact list from the website once, and keep it fixed.
 - No `Authorization` header and no customer login. If the API asks for a login, the source uses the browser backend instead (after a person decides).
-- One request per product per week: the product detail endpoint (`GET /products/{code}?lang=fr&storeId=<id>&banner=<banner>`). The research can find an endpoint that returns several product codes in one request. Then use it, with at most 20 products per request and the same delays. Each request counts as one in the budget.
+- One request per product per week: the product detail endpoint (`GET /products/{code}?lang=fr&date=<DDMMYYYY>&pickupType=STORE&storeId=<id>&banner=<banner>`). If an endpoint returns several product codes in one request, use it, with at most 20 products per request and the same delays. Each request counts as one in the budget.
 - Never use the search endpoint in the weekly run. Search is for discovery only (10.1).
 - Backend choice. The probe tries httpx with the neutral User-Agent, then curl_cffi (3.4). If the API refuses the server in the weekly run (403, a challenge), the breaker trips for the week. After that week, a person can switch the source to a heavier backend: curl_cffi, or "API through the browser" (the same API call made by `fetch()` inside a page of the banner's site, in the group's browser profile). The httpx backend must never send a browser User-Agent to the API (section 3.2).
-- Expected load: about 61 products per store, so about 122 requests a week for Maxi and Provigo together, inside the `loblaw` budget.
+- Expected load: see section 6.4.
+
+### 13.8 IGA: the Algolia API of iga.ca
+
+- `POST https://l0apusih50-dsn.algolia.net/1/indexes/*/queries`, group `sobeys`, httpx. The headers are the ones the page sends: `x-algolia-api-key`, `x-algolia-application-id`, `Origin: https://www.iga.ca`, `Referer: https://www.iga.ca/`, plus the headers of section 3.2. The key goes in the configuration.
+- Weekly prices: one request per store per batch of at most 20 products, with a filter on the product numbers (`storeId:<n> AND (articleNumber:<a> OR ...)`) and `hitsPerPage` equal to the batch size. One request can hold several queries. It still counts as one request.
+- The www.iga.ca pages and `/api/...` routes are behind Akamai. The weekly run never calls them. Listing the store ids was a one-time research step.
+- Product numbers (`articleNumber`) are the same for all IGA stores. So discovery searches once per banner, not once per store.
+
+### 13.9 Metro and Super C (curl_cffi)
+
+- Group `metro`, hosts `www.metro.ca` and `www.superc.ca`, backend curl_cffi with one fixed profile for the group (3.4), and one persistent cookie jar per host.
+- One `GET` of the product page per product per week. The price is in the initial HTML. No search page in the weekly run.
+- Store. The store lives in the session cookies. Each product page shows `var userStoreId`. If it is the configured store, go on. If not, the collector sets the store once: one page `GET` for the CSRF values, then `POST /stores/my-store/<id>` (form `userConfirmation=true&lang=fr`, with `X-Requested-With`, `Origin`, `Referer` and the CSRF header, as the site's own script sends them). Then it reads the product page again. If the store is still wrong, stop the source for the run and record an incident. Do not set the store at every run: the cookie jar keeps it.
+- The curl_cffi backend sends `Origin`, `Referer` and `X-Requested-With` only on this store `POST`.
+- httpx gets a Cloudflare challenge on these sites. A challenge on curl_cffi trips the breaker for the week (3.4, 9.4).
 
 ## 14. Browser backend
 
@@ -489,7 +535,7 @@ The browser backend drives Chromium through Playwright. It reads the pages of th
 
 ### 14.1 Browser and mode
 
-- Chromium from the Playwright version pinned in `uv.lock`. The same version on srv1 and pi1.
+- Chromium from the Playwright version pinned in `uv.lock`. The same version on every host.
 - Headless mode: the "new" headless mode of Chromium (the full browser, `channel="chromium"`), not the old headless shell. The mode is fixed per group in the configuration. Only a person changes it, never the code in reply to a block (section 7).
 - Update Playwright (and so Chromium) at least every 3 months. A Chrome version more than about 6 months old is itself a bot signal. Each update is a commit that the good-citizen agent reviews.
 
@@ -527,11 +573,11 @@ The browser backend drives Chromium through Playwright. It reads the pages of th
 
 ### 14.6 Resource and time limits
 
-The machines are small (pi1 is a Raspberry Pi). The browser must never make them slow for their other work.
+The machines are small (`pi` and pi1 are Raspberry Pi 4 computers, 1.8 GB of memory). Today no banner uses the browser (13.4). If one ever does, the browser must never make the host slow for its other work.
 
 - The collect service has these limits (set by the Ansible role, per machine):
 
-| Limit | pi1 | srv1 |
+| Limit | `pi` and pi1 | srv1 |
 |---|---|---|
 | `MemoryHigh` / `MemoryMax` | 1.2 GiB / 1.5 GiB | 2 GiB / 2.5 GiB |
 | `CPUQuota` | 100 % (one core) | 100 % |
@@ -563,13 +609,13 @@ The good-citizen agent applies this list to each commit that changes the network
 - [ ] One persistent profile per group, `0700`, never reset by the code.
 - [ ] The browser blocks images, media and fonts only. Scripts and API calls of the site are never blocked.
 - [ ] The scheduler uses the quota formula of 6.2, random task order, safe recovery, the night limit for browser groups. No "collect all now" path.
-- [ ] One request or navigation per product per week. No search in the weekly run. Conditional requests on the HTTP backend.
+- [ ] One request or navigation per product per week (or one per batch of 20 for the APIs). No search in the weekly run. Discovery searches stay inside the discovery budget of 10.4 and the daily cap per group. Conditional requests on the HTTP backend.
 - [ ] PC Express: API key from the configuration and never in logs, no login, one request per product (or a batch of at most 20), no search in the weekly run.
 - [ ] Browser resource limits and the 45 min session limit are in the units and the code. The Chromium sandbox is on.
 - [ ] Raw files and profiles are bounded.
 - [ ] Logs and metrics as in section 11. No secret, cookie or API key in logs.
 - [ ] Google Sheets calls follow section 13.6.
 - [ ] A banner is enabled only after its probe, with the backend that the probe chose.
-- [ ] New behavior has tests with the fake clock, sleep, random generator, transport and browser driver. No test reaches a real site.
+- [ ] New behavior has tests with the fake clock, sleep, random generator, transport and browser driver. No test reaches a real site, and the conftest guard of section 12 is in place.
 - [ ] The timer and service units match sections 6.1 and 14.6 (`TimeoutStartSec=3h`).
 - [ ] If the commit changes a rule, it updates this file in the same commit.
