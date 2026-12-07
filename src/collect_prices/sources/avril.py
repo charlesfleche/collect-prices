@@ -97,6 +97,23 @@ def _in_stock(value: Any) -> bool | None:
     return None
 
 
+# The size next to the name in the title of a real product page (2026-12-07):
+# <h1 ...>Biscuits ... <span class="product-item-weight"> | 164 g</span></h1>. The
+# "related products" spans have the class "hidden!" too, and are not read.
+_TITLE_SIZE = re.compile(rb'<span class="product-item-weight">\s*\|?\s*([^<|]+?)\s*</span>')
+
+
+def _page_size(body: bytes) -> tuple[str, Any] | None:
+    match = _TITLE_SIZE.search(body)
+    if match is None:
+        return None
+    text = match[1].decode("utf-8", errors="replace")
+    try:
+        return text, parse_size(text)
+    except UnitParseError:
+        return None
+
+
 class AvrilAdapter(WebAdapter):
     name = "avril"
     hosts: ClassVar[frozenset[str]] = frozenset({"avril.ca"})
@@ -131,6 +148,8 @@ class AvrilAdapter(WebAdapter):
                 size = parse_size(size_text)
             except UnitParseError:
                 size_text = None
+        if size is None and (found := _page_size(body)) is not None:
+            size_text, size = found
         if size is None and (found := find_size(name)) is not None:
             size_text, size = found
         sku_match = _SKU_IN_URL.search(url)

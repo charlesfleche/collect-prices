@@ -158,3 +158,16 @@ def test_compact_type_name() -> None:
     body = body.replace(b'"@type": "Product"', b'"@type": "schema:Product"')
     info, _reading = AvrilAdapter().parse(URL, body)
     assert info.name == "Lait 2 % 4 L"
+
+
+def test_real_page_of_2026_12_07() -> None:
+    """A real product page saved by the server probe (tests/fixtures/real/avril/)."""
+    body = (Path(__file__).parent / "fixtures/real/avril/product-115022-1.html").read_bytes()
+    info, reading = AvrilAdapter().parse("https://avril.ca/fr/biscuits-115022-1.html", body)
+    assert info.source_product_id == "115022-1"
+    assert info.name == "Biscuits pacanes et érable surgelés"
+    assert info.brand == "SUSIE SANS GLUTEN"
+    assert info.size_text == "164 g"
+    assert info.size is not None
+    assert reading.shelf_price == Decimal("11.99")
+    assert not reading.on_sale and reading.in_stock
