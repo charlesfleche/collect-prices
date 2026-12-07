@@ -18,6 +18,8 @@ The orchestrator added these limits on the same day. They are not open to change
 - No CAPTCHA solving, paid or by a person.
 - No aggressive rates.
 
+On 2026-12-07 the orchestrator allowed a third backend under this policy: `curl_cffi` with a fixed Chrome impersonation profile (section 3.4). The reason: the owner wants the lightest method that works, and pi1 is a Raspberry Pi 4 with 1.8 GB of memory.
+
 The owner accepts the risk of collecting against the terms of these sites. The research (`docs/research/stores-and-sources.md` section 8) noted that Canadian courts look badly on scraping that gets around a technical protection. The rule of section 9.4 keeps the collector on the safe side of that line: a challenge that the browser does not pass on its own means stop, never "try harder".
 
 The mission of this file is unchanged, and it matters more now. The two machines (srv1 on EBOX, pi1 on Vidéotron) have residential IP addresses. A ban of one of them can also block the people of that household on the banner's site. A ban is hard to undo. A slow collector costs nothing.
@@ -48,7 +50,7 @@ Budgets, delays and breakers apply per site group, not per host. A site group is
 
 A host that is not in the table is its own group. A new banner of a known company joins that company's group.
 
-### 2.2 HTTP backend (Avril, StatCan, PC Express API)
+### 2.2 HTTP backends: httpx and curl_cffi (Avril, StatCan, PC Express API, and banners on curl_cffi)
 
 | Setting | Default | Hard limit | Reason |
 |---|---|---|---|
@@ -98,16 +100,27 @@ If a stored robots.txt (section 4) gives a `Crawl-delay` larger than the minimum
 
 Requests must not carry a contact URL, an email address, a `From` header, or any other detail about the owner.
 
-### 3.2 HTTP backend
+### 3.2 Plain HTTP backend (httpx)
 
 - Avril and StatCan: `User-Agent: collect-prices/<version>`. It names the software, not the person. Both sites accept it. It must not contain the name of a library (`python-httpx`, `python-requests`, `Python-urllib`, `curl`, `Wget`). Avril's robots.txt blocks those names, and many bot filters do too.
 - PC Express API over HTTP: the same User-Agent, plus the headers that the API needs (section 13.7).
-- The HTTP backend must never send a browser User-Agent. A Chrome User-Agent over a Python TLS connection is a lie that the bot filters see first. When a site needs a browser, use the browser backend (section 14).
+- The httpx backend must never send a browser User-Agent. A Chrome User-Agent over a Python TLS connection is a lie that the bot filters see first. When a site needs a browser identity, use the curl_cffi backend (section 3.4) or the browser backend (section 14).
 - Headers: `User-Agent`, `Accept`, `Accept-Encoding`, `Accept-Language` (`fr-CA,fr;q=0.9` by default), and `If-None-Match` and `If-Modified-Since` from the cache. `Accept-Encoding` is `gzip, deflate`, plus `br` when the Brotli decoder is installed. The PC Express source adds the API headers of section 13.7. No other header.
 
 ### 3.3 Browser backend
 
 The browser has one identity per machine, and it must stay the same from run to run (section 14.3).
+
+### 3.4 Impersonating HTTP backend (curl_cffi)
+
+Decision of the orchestrator, 2026-12-07 (`docs/owner-questions.md`). `curl_cffi` sends HTTP requests with the TLS and HTTP/2 fingerprint of a real Chrome version. It does not run JavaScript. It uses far less memory and CPU than a browser, so it is the backend between httpx and Playwright.
+
+- One fixed impersonation profile per site group, for example `chrome131`. No rotation between profiles, runs or requests. The profile is in the configuration of the group, and only a person changes it (section 7).
+- The identity must agree everywhere. The `User-Agent`, the client hints and the other default headers are exactly the ones that this Chrome version sends. The client hints are `sec-ch-ua`, `sec-ch-ua-mobile` and `sec-ch-ua-platform`. Their version is the version of the TLS profile. Use the headers that `curl_cffi` sets for the profile. Do not write a User-Agent by hand. A test checks that the major version in `User-Agent` and `sec-ch-ua` equals the profile's version.
+- Platform: the Linux values (`X11; Linux x86_64`, `sec-ch-ua-platform: "Linux"`), the same on srv1 and pi1. Locale `fr-CA`, as in the browser.
+- Cookies: one persistent cookie jar per group in `<StateDirectory>/cookies/<group>.txt`, mode `0600`. The code never deletes it, as for a browser profile (section 14.2).
+- The profile must not be older than about 6 months of Chrome releases. Update it with the `curl_cffi` version, in a reviewed commit.
+- All other rules apply as for the httpx backend: the budgets and delays of section 2.2, the breaker, the retries, the 304 handling. A JavaScript challenge cannot pass without JavaScript, so a challenge on this backend trips the breaker for the week (section 9). The collector must not then switch to the browser in the same week (section 7).
 
 ## 4. robots.txt as a hint
 
@@ -206,7 +219,7 @@ These rules have no exception. A change needs a decision of the owner and of the
 - No CAPTCHA solving: no service, no person in the loop, no script that clicks a checkbox or holds a button.
 - No stealth tools. No `playwright-stealth`, `puppeteer-extra-plugin-stealth`, `undetected-chromedriver`, Camoufox, patched browsers, or scripts that hide `navigator.webdriver` or fake the browser's properties. The only identity change is the User-Agent of section 14.3.
 - No random fingerprints. No rotation of User-Agents, viewports, time zones, languages or fonts between runs.
-- No TLS or HTTP/2 fingerprint impersonation libraries (`curl_cffi`, `tls-client` and similar). A site that needs a browser gets the browser.
+- No TLS or HTTP/2 fingerprint impersonation, except `curl_cffi` under the conditions of section 3.4: one fixed real Chrome profile per group, with matching User-Agent and client hints. No other impersonation library (`tls-client` and similar), no custom or mixed fingerprints, no rotation.
 - No cookies copied from another browser. No cookie forged by hand.
 - No reset of a browser profile to look like a new visitor after a block (section 14.2).
 - No change of backend, machine, pacing or identity in reply to a block. A block means stop (section 9). Only a person changes the setup, after the breaker period, and with the good-citizen agent's review.
@@ -388,7 +401,7 @@ The developer must be able to test every rule in this file without a network and
 - The fake sleep moves the fake clock forward, so a test of a full week runs in milliseconds.
 - Integration tests of the browser module can start Chromium, but only against a local test server on `127.0.0.1`. They are marked, and they never reach a real site.
 - Required tests, at least:
-  - Identity. No contact and no `From` header. HTTP: the neutral User-Agent, never a browser User-Agent. Browser: the fixed User-Agent matches the Chromium major version, and `navigator.userAgent` agrees with the client hints (local test page).
+  - Identity. No contact and no `From` header. httpx: the neutral User-Agent, never a browser User-Agent. curl_cffi: one fixed profile per group, and the User-Agent and client hints match its version. Browser: the fixed User-Agent matches the Chromium major version, and `navigator.userAgent` agrees with the client hints (local test page).
   - robots.txt hint. The weekly run never fetches robots.txt. A disallowed path is logged and still sent. `Crawl-delay` is a floor.
   - Delays and budgets per group, across hosts of the group and across runs. Dwell inside the delay. No second tab.
   - Retries, backoff, `Retry-After`, failure streak.
@@ -420,15 +433,15 @@ The manual CSV source sends no request.
 
 ### 13.4 Banners
 
-Each banner source is enabled only after `probe` from its machine, with the results in `docs/research/server-probe.md`. The probe result chooses the backend.
+Each banner source is enabled only after `probe` from its machine, with the results in `docs/research/server-probe.md`. The probe result chooses the backend: the lightest one that works, in this order: httpx, curl_cffi (3.4), browser (14). On pi1 (1.8 GB of memory), prefer the groups that work without a browser.
 
 | Banner | Group | Backend | Notes |
 |---|---|---|---|
-| Maxi | `loblaw` | PC Express API (13.7). The browser when the API refuses the server. | One store. |
+| Maxi | `loblaw` | PC Express API (13.7), on httpx or curl_cffi. The browser when the API refuses both. | One store. |
 | Provigo | `loblaw` | same as Maxi | One store. Shares the `loblaw` budget with Maxi. |
-| Metro | `metro` | browser | Research saw Cloudflare 1005 (network ban) from a data-centre network. The residential probe decides. |
-| Super C | `metro` | browser | Research saw a Cloudflare JavaScript challenge. Shares the `metro` budget with Metro. |
-| IGA | `sobeys` | browser | Research saw Akamai 403 on every page. |
+| Metro | `metro` | curl_cffi or browser | Research saw Cloudflare 1005 (network ban) from a data-centre network. The residential probe decides. |
+| Super C | `metro` | curl_cffi or browser | Research saw a Cloudflare JavaScript challenge. Shares the `metro` budget with Metro. |
+| IGA | `sobeys` | curl_cffi or browser | Research saw Akamai 403 on every page. |
 
 The store of each banner is chosen once, in the browser profile (a store-selection cookie) or as the API `storeId`. The collector must not change the store between runs.
 
@@ -467,7 +480,7 @@ The Maxi and Provigo websites read their prices from `api.pcexpress.ca`. The own
 - No `Authorization` header and no customer login. If the API asks for a login, the source uses the browser backend instead (after a person decides).
 - One request per product per week: the product detail endpoint (`GET /products/{code}?lang=fr&storeId=<id>&banner=<banner>`). The research can find an endpoint that returns several product codes in one request. Then use it, with at most 20 products per request and the same delays. Each request counts as one in the budget.
 - Never use the search endpoint in the weekly run. Search is for discovery only (10.1).
-- Backend choice. First, the HTTP backend with the neutral User-Agent. If the API refuses the server (403, a challenge), the breaker trips for the week. The following week, a person can switch the source to "API through the browser": the same API call made by `fetch()` inside a page of the banner's site, in the group's browser profile, as the website does itself. The HTTP backend must never send a browser User-Agent to the API (section 3.2).
+- Backend choice. The probe tries httpx with the neutral User-Agent, then curl_cffi (3.4). If the API refuses the server in the weekly run (403, a challenge), the breaker trips for the week. After that week, a person can switch the source to a heavier backend: curl_cffi, or "API through the browser" (the same API call made by `fetch()` inside a page of the banner's site, in the group's browser profile). The httpx backend must never send a browser User-Agent to the API (section 3.2).
 - Expected load: about 61 products per store, so about 122 requests a week for Maxi and Provigo together, inside the `loblaw` budget.
 
 ## 14. Browser backend
@@ -537,7 +550,7 @@ The good-citizen agent applies this list to each commit that changes the network
 
 - [ ] Only the `http` and `browser` modules send requests or start a browser. No `time.sleep` or clock reads for network decisions elsewhere.
 - [ ] HTTP client: `trust_env=False`, TLS checks on, at most 5 redirects, the timeouts of section 2.
-- [ ] No contact, no `From`. HTTP: the neutral User-Agent only. Browser: the fixed Chrome User-Agent of the installed version, in agreement with the client hints.
+- [ ] No contact, no `From`. httpx: the neutral User-Agent only. curl_cffi: one fixed Chrome profile per group, its own headers, User-Agent and client hints of the same version, a persistent cookie jar. Browser: the fixed Chrome User-Agent of the installed version, in agreement with the client hints.
 - [ ] The weekly run never fetches robots.txt. robots.txt hints are logged, `Crawl-delay` is a floor.
 - [ ] Budgets, delays and breakers are per site group, read from the database, across runs. Retries, redirects and the home page count.
 - [ ] One request, one browser, one tab at a time. Groups run one after the other. Dwell time inside the delay.
