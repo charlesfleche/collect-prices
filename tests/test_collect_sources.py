@@ -351,4 +351,4 @@ def test_two_stores_of_one_banner_share_the_run_budget(
     first = [u for u in web.urls() if "/fr/a-" in u]
     second = [u for u in web.urls() if "/fr/b-" in u]
     assert len(first) == 8  # half of the 15 requests of the run, rounded up
-    assert len(second) == 6  # the rest, after one robots.txt
+    assert len(second) == 7  # the rest (the weekly run never reads robots.txt)

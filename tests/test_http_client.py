@@ -19,7 +19,6 @@ from collect_prices.config import Config, NetworkConfig
 from collect_prices.http import (
     Blocked,
     BudgetExhausted,
-    Disallowed,
     HostStopped,
     PoliteClient,
     RequestFailed,
@@ -57,6 +56,9 @@ class Env:
         self.network = NETWORK
 
     def client(self, **kwargs) -> PoliteClient:
+        # Most tests here are about one host whose robots.txt the client reads, as
+        # probe does; test_weekly_run_never_fetches_robots covers the collect run.
+        kwargs.setdefault("fetch_robots", True)
         run_id = self.conn.execute(
             "INSERT INTO runs (command, started_at) VALUES ('test', ?) RETURNING id",
             (db.format_timestamp(self.clock.now()),),
@@ -131,19 +133,34 @@ def test_url_outside_source_is_refused(env: Env) -> None:
 # ------------------------------------------------------------------ robots.txt
 
 
-def test_disallowed_url_is_never_sent(env: Env) -> None:
+def test_disallowed_url_is_logged_and_still_sent(
+    env: Env, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Politeness 4: robots.txt is a hint since 2026-12-06."""
     search = "https://avril.ca/catalogsearch/result/?q=lait"
-    with env.client() as client, pytest.raises(Disallowed):
+    env.web.routes[search] = html()
+    caplog.set_level("INFO")
+    with env.client() as client:
+        assert client.get(AVRIL, search).status == 200
         client.get(AVRIL, search)
-    assert env.web.urls() == [ROBOTS]
-    assert env.count("incidents", "kind = 'robots_disallow'") == 1
+    assert env.web.urls() == [ROBOTS, search, search]
+    assert caplog.text.count("robots-hint") == 1  # once per URL
+    assert env.count("incidents") == 0
 
 
-def test_redirect_target_is_checked_against_robots(env: Env) -> None:
-    env.web.routes[PAGE] = httpx.Response(301, headers={"location": "/catalogsearch/result/"})
-    with env.client() as client, pytest.raises(Disallowed):
+def test_weekly_run_never_fetches_robots(env: Env) -> None:
+    """A real browser never fetches robots.txt: the weekly run reads the stored copy,
+    and its Crawl-delay stays a floor for the delay."""
+    env.web.routes[ROBOTS] = robots("User-agent: *\nCrawl-delay: 120\n")
+    with env.client() as client:  # as probe does
         client.get(AVRIL, PAGE)
-    assert env.web.urls() == [ROBOTS, PAGE]
+    env.web.requests.clear()
+    env.web.times.clear()
+    with env.client(fetch_robots=False) as client:
+        client.get(AVRIL, PAGE)
+        client.get(AVRIL, PAGE2)
+    assert env.web.urls() == [PAGE, PAGE2]
+    assert (env.web.times[1] - env.web.times[0]).total_seconds() >= 120
 
 
 def test_allowed_redirect_is_followed_and_counted(env: Env) -> None:
@@ -154,20 +171,18 @@ def test_allowed_redirect_is_followed_and_counted(env: Env) -> None:
     assert env.count("http_requests") == 3
 
 
-def test_robots_cache_lasts_24_hours_then_conditional(env: Env) -> None:
+def test_robots_copy_lasts_30_days_then_conditional(env: Env) -> None:
     env.web.routes[ROBOTS] = robots(headers={"etag": '"r1"'})
     with env.client() as client:
         client.get(AVRIL, PAGE)
-    env.clock.advance(23 * 3600)
+    env.clock.advance(29 * 86400)
     with env.client() as client:
         client.get(AVRIL, PAGE)
     assert env.web.urls().count(ROBOTS) == 1
-    env.clock.advance(2 * 3600)
+    env.clock.advance(2 * 86400)
     env.web.routes[ROBOTS] = httpx.Response(304)
     with env.client() as client:
         client.get(AVRIL, PAGE)
-        with pytest.raises(Disallowed):  # the cached rules still apply after a 304
-            client.get(AVRIL, "https://avril.ca/catalogsearch/x")
     robots_requests = [r for r in env.web.requests if str(r.url) == ROBOTS]
     assert robots_requests[-1].headers["if-none-match"] == '"r1"'
 
@@ -204,7 +219,7 @@ def test_robots_challenge_page_trips_breaker(env: Env) -> None:
         httpx.ReadTimeout("slow"),
     ],
 )
-def test_unreachable_robots_disallows_host_for_run(env: Env, answer: object) -> None:
+def test_unreachable_robots_does_not_stop_the_host(env: Env, answer: object) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         if isinstance(answer, Exception):
             raise answer
@@ -213,37 +228,18 @@ def test_unreachable_robots_disallows_host_for_run(env: Env, answer: object) -> 
 
     env.web.routes[ROBOTS] = handler
     with env.client() as client:
-        with pytest.raises(HostStopped):
-            client.get(AVRIL, PAGE)
-        with pytest.raises(HostStopped):
-            client.get(AVRIL, PAGE2)
-    assert env.web.urls() == [ROBOTS]  # no retry, no page
-    with env.client() as client:  # the next run tries again
-        env.web.routes[ROBOTS] = robots()
         client.get(AVRIL, PAGE)
-
-
-def test_stale_robots_copy_is_used_for_7_days(env: Env) -> None:
-    with env.client() as client:
-        client.get(AVRIL, PAGE)
-    env.web.routes[ROBOTS] = robots("", status_code=503)
-    env.clock.advance(3 * 86400)
-    with env.client() as client:
-        client.get(AVRIL, PAGE)
-        with pytest.raises(Disallowed):
-            client.get(AVRIL, "https://avril.ca/catalogsearch/x")
-    env.clock.advance(6 * 86400)
-    with env.client() as client, pytest.raises(HostStopped):
-        client.get(AVRIL, PAGE)
+        client.get(AVRIL, PAGE2)
+    assert env.web.urls() == [ROBOTS, PAGE, PAGE2]  # no retry of robots.txt
 
 
 def test_robots_unreachable_for_30_days_records_incident(env: Env) -> None:
     env.web.routes[ROBOTS] = robots("", status_code=503)
-    with env.client() as client, pytest.raises(HostStopped):
+    with env.client() as client:
         client.get(AVRIL, PAGE)
     assert env.count("incidents", "kind = 'robots_unreachable'") == 0
     env.clock.advance(31 * 86400)
-    with env.client() as client, pytest.raises(HostStopped):
+    with env.client() as client:
         client.get(AVRIL, PAGE)
     assert env.count("incidents", "kind = 'robots_unreachable'") == 1
 
@@ -252,20 +248,20 @@ def test_robots_redirects_to_other_host_are_followed(env: Env) -> None:
     cdn = "https://cdn.avril-static.test/robots.txt"
     env.web.routes[ROBOTS] = httpx.Response(301, headers={"location": cdn})
     env.web.routes[cdn] = robots("User-agent: *\nDisallow: /fr/\n")
-    with env.client() as client, pytest.raises(Disallowed):
-        client.get(AVRIL, PAGE)
-    assert env.web.urls() == [ROBOTS, cdn]
+    with env.client() as client:
+        client.get(AVRIL, PAGE)  # disallowed: a hint only
+    assert env.web.urls() == [ROBOTS, cdn, PAGE]
 
 
-def test_too_many_robots_redirects_disallow_all(env: Env) -> None:
+def test_too_many_robots_redirects_record_an_incident(env: Env) -> None:
     for hop in range(7):
         url = ROBOTS if hop == 0 else f"https://avril.ca/robots{hop}.txt"
         env.web.routes[url] = httpx.Response(
             302, headers={"location": f"https://avril.ca/robots{hop + 1}.txt"}
         )
-    with env.client() as client, pytest.raises(HostStopped):
+    with env.client() as client:
         client.get(AVRIL, PAGE)
-    assert len(env.web.requests) == 6  # the first request and 5 redirects
+    assert len(env.web.requests) == 7  # the first request, 5 redirects, the page
     assert env.count("incidents", "kind = 'robots_redirects'") == 1
 
 
@@ -347,10 +343,11 @@ def test_week_budget(env: Env) -> None:
     env.configure(requests_per_week=5)
     with env.client() as client:
         client.get(AVRIL, PAGE)  # robots.txt and the page
-    env.clock.advance(86400)  # Tuesday: robots.txt is 24 h old, fetched again
+    env.clock.advance(86400)  # Tuesday
     with env.client() as client:
         client.get(AVRIL, PAGE)
-        client.get(AVRIL, PAGE2)  # fifth request of the week
+        client.get(AVRIL, PAGE2)
+        client.get(AVRIL, PAGE)  # fifth request of the week
     env.clock.advance(86400)
     with env.client() as client, pytest.raises(BudgetExhausted):
         client.get(AVRIL, PAGE)

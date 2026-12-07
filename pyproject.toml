@@ -22,6 +22,12 @@ gsheet = [
     "google-auth>=2.63.3",
     "requests>=2.34.2",
 ]
+curl = [
+    "curl-cffi>=0.11",
+]
+browser = [
+    "playwright>=1.55",
+]
 
 [build-system]
 requires = ["uv_build>=0.13.10,<0.14.0"]
@@ -29,9 +35,11 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "curl-cffi>=0.11",
     "google-auth>=2.63.3",
     "jinja2>=3.1.6",
     "openpyxl>=3.1.5",
+    "playwright>=1.55",
     "pytest>=9.2.0",
     "pyyaml>=6.0.4",
     "requests>=2.34.2",
@@ -81,6 +89,8 @@ ignore = [
 "http.client".msg = "only collect_prices.http reaches the network"
 "aiohttp".msg = "only collect_prices.http reaches the network"
 "socket".msg = "only collect_prices.http reaches the network"
+"curl_cffi".msg = "only collect_prices.http reaches the network"
+"playwright".msg = "only collect_prices.http starts a browser"
 "ssl".msg = "only collect_prices.http reaches the network"
 "subprocess".msg = "no external program may reach the network (curl, wget)"
 "asyncio".msg = "one request at a time: no asyncio"

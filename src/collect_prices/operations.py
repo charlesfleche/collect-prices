@@ -303,6 +303,7 @@ def run_probe(
                 clock=env.clock,
                 rng=env.rng,
                 transport=env.transport,
+                fetch_robots=True,  # probe reads robots.txt as a hint (politeness 4)
                 max_retries=0,
                 min_gap_between_requests=probe.MIN_GAP_SECONDS,
             ) as client:

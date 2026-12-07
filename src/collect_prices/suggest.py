@@ -253,7 +253,13 @@ def _fetch_in_run(
     status, error_text = "failed", None
     try:
         with PoliteClient(
-            conn, config, run_id, clock=clock, rng=env.rng, transport=env.transport
+            conn,
+            config,
+            run_id,
+            clock=clock,
+            rng=env.rng,
+            transport=env.transport,
+            fetch_robots=True,  # for the sitemaps it lists (politeness 4 and 10.1)
         ) as client:
             fetch_sitemap(conn, client, adapter, source_key)
         status = "ok"

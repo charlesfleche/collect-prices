@@ -23,11 +23,10 @@ import math
 import random
 import re
 import sqlite3
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
-from http.cookiejar import CookieJar, DefaultCookiePolicy
 from importlib.metadata import PackageNotFoundError, version
 from importlib.util import find_spec
 from typing import NoReturn
@@ -46,13 +45,14 @@ from collect_prices.http.clock import (
     previous_iso_week,
     week_start,
 )
+from collect_prices.http.curl import CurlFetcher, CurlSession
 from collect_prices.http.errors import (
     Blocked,
     BudgetExhausted,
-    Disallowed,
     HostStopped,
     RequestFailed,
 )
+from collect_prices.http.fetch import Fetcher, HttpxFetcher, Transfer
 from collect_prices.http.groups import site_group
 from collect_prices.http.robots import Access, RobotsPolicy, decode_robots
 
@@ -78,23 +78,12 @@ BACKOFF_CAP = 900
 FAILURE_STREAK_LIMIT = 3
 UNPARSABLE_STREAK_LIMIT = 3
 ROBOTS_STALE_GRACE = timedelta(days=7)
+# probe and match suggest fetch robots.txt at most once per 30 days per host (4).
+ROBOTS_REFRESH = timedelta(days=30)
 # A stored time further ahead than this means a wrong clock (section 5, clock skew).
 # not_before can legally be 30 days ahead (the Retry-After clamp), so it gets more.
 SKEW_LIMIT = timedelta(days=1)
 ROBOTS_UNREACHABLE_INCIDENT = timedelta(days=30)
-# Section 3.2: the only request headers, with Host.
-ALLOWED_HEADERS = frozenset(
-    {
-        "host",
-        "user-agent",
-        "from",
-        "accept",
-        "accept-encoding",
-        "accept-language",
-        "if-none-match",
-        "if-modified-since",
-    }
-)
 _SECRET_KEY = re.compile(r"key|token|secret|sig|pass|auth|session|sid|code", re.IGNORECASE)
 _TRANSIENT_ERRORS = frozenset({"timeout", "total_timeout", "connect", "network"})
 
@@ -210,15 +199,6 @@ class Response:
     not_modified: bool = False
 
 
-@dataclass(slots=True)
-class _Transfer:
-    status: int | None = None
-    headers: httpx.Headers = field(default_factory=httpx.Headers)
-    body: bytes = b""
-    downloaded: int = 0
-    error_kind: str | None = None
-
-
 class _Transient(Exception):
     def __init__(self, kind: str) -> None:
         super().__init__(kind)
@@ -239,7 +219,12 @@ class PoliteClient:
         transport: httpx.BaseTransport | None = None,
         max_retries: int | None = None,
         min_gap_between_requests: float = 0.0,
+        curl_session_factory: Callable[[str], CurlSession] | None = None,
+        fetch_robots: bool = False,
     ) -> None:
+        """``fetch_robots``: True for ``probe`` and ``match suggest`` only. The weekly
+        run never fetches robots.txt (a real browser never does, docs/politeness.md 4):
+        it reads the copy that those commands stored."""
         self._conn = conn
         self._net = config.network
         self._raw_dir = config.raw_dir
@@ -248,28 +233,20 @@ class PoliteClient:
         self._rng = rng or random.Random()  # jitter, not cryptography
         self._max_retries = self._net.max_retries if max_retries is None else max_retries
         self._min_gap = min_gap_between_requests
-        self._user_agent = user_agent()
+        self._config = config
+        self._fetch_robots = fetch_robots
+        self._robots_hints: set[str] = set()
         self._accept_encoding = accept_encoding()
-        if transport is None:
-            transport = httpx.HTTPTransport(
-                verify=True,
-                trust_env=False,
-                retries=0,
-                limits=httpx.Limits(max_connections=1, max_keepalive_connections=1),
-            )
-        self._client = httpx.Client(
+        self._httpx = HttpxFetcher(
+            self._clock,
+            user_agent(),
+            connect_timeout=self._net.connect_timeout_seconds,
+            read_timeout=self._net.read_timeout_seconds,
+            total_timeout=self._net.total_timeout_seconds,
             transport=transport,
-            trust_env=False,  # no proxy from the environment (section 7)
-            follow_redirects=False,  # each hop is checked and counted here
-            timeout=httpx.Timeout(
-                connect=self._net.connect_timeout_seconds,
-                read=self._net.read_timeout_seconds,
-                write=self._net.read_timeout_seconds,
-                pool=self._net.connect_timeout_seconds,
-            ),
-            # A cookie jar that accepts no cookie: none is stored, none is sent.
-            cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
         )
+        self._curl: dict[str, CurlFetcher] = {}
+        self._curl_session_factory = curl_session_factory
         self._robots: dict[str, RobotsPolicy] = {}
         # End of the last request of this run, on the monotonic clock: inside a run,
         # delays never depend on the wall clock (section 5).
@@ -282,7 +259,35 @@ class PoliteClient:
         self.requests_sent = 0
 
     def close(self) -> None:
-        self._client.close()
+        self._httpx.close()
+        for fetcher in self._curl.values():
+            fetcher.close()
+
+    def _fetcher(self, host: str, *, is_robots: bool) -> Fetcher:
+        """The backend of the site group of ``host``. robots.txt always goes through
+        httpx (docs/politeness.md 4); the browser has its own path (``navigate``)."""
+        group = self._config.group(site_group(host))
+        if is_robots or group.backend == "httpx":
+            return self._httpx
+        if group.backend == "curl_cffi":
+            fetcher = self._curl.get(group.name)
+            if fetcher is None:
+                kwargs = {}
+                if self._curl_session_factory is not None:
+                    kwargs["session_factory"] = self._curl_session_factory
+                fetcher = CurlFetcher(
+                    group.name,
+                    group.impersonate,
+                    self._config.state_dir / "cookies",
+                    self._clock,
+                    connect_timeout=self._net.connect_timeout_seconds,
+                    read_timeout=self._net.read_timeout_seconds,
+                    total_timeout=self._net.total_timeout_seconds,
+                    **kwargs,
+                )
+                self._curl[group.name] = fetcher
+            return fetcher
+        raise ValueError(f"site group {group.name} uses the browser: call navigate()")
 
     def __enter__(self) -> "PoliteClient":
         return self
@@ -426,7 +431,8 @@ class PoliteClient:
         )
 
     def robots_policy(self, source: SourceSpec, host: str) -> RobotsPolicy:
-        """The robots.txt policy of ``host``, fetched if the copy is missing or old."""
+        """The robots.txt of ``host``: fetched if the copy is missing or older than 30
+        days when the client may fetch it, else the stored copy (allow all if none)."""
         policy = self._robots.get(host)
         if policy is None:
             policy = self._load_robots(source, host)
@@ -485,28 +491,32 @@ class PoliteClient:
     # ------------------------------------------------------------------- robots
 
     def _check_robots(self, source: SourceSpec, url: str) -> None:
+        """robots.txt is a hint since 2026-12-06 (docs/politeness.md 4): a disallowed
+        path is logged once per URL in a run, and the request is still sent."""
         host = _host(url)
         group = site_group(host)
         if group in self._stopped:
             raise HostStopped(f"{group}: {self._stopped[group]}")
         policy = self.robots_policy(source, host)
-        if policy.access is Access.DISALLOW_ALL:
-            self._stopped[group] = policy.reason
-            raise HostStopped(f"{host}: {policy.reason}")
-        if not policy.allows(url):
-            self._incident(source.key, host, url, "robots_disallow", signature="robots.txt")
-            log.error("robots-disallow source=%s url=%s", source.key, mask_url(url))
-            raise Disallowed(f"robots.txt of {host} disallows {mask_url(url)}")
+        if (
+            policy.access is Access.RULES
+            and not policy.allows(url)
+            and url not in self._robots_hints
+        ):
+            self._robots_hints.add(url)
+            log.info("robots-hint source=%s url=%s: disallowed, sent anyway", source.key,
+                     mask_url(url))  # fmt: skip
 
     def _load_robots(self, source: SourceSpec, host: str) -> RobotsPolicy:
         self._conn.execute("INSERT OR IGNORE INTO host_state (host) VALUES (?)", (host,))
         state = self._host_state(host)
         now = self._clock.now()
         fetched_at = _parse_time(state["robots_fetched_at"])
-        max_age = timedelta(hours=self._net.robots_cache_hours)
-        if fetched_at is not None and now - fetched_at < max_age:
+        if not self._fetch_robots:
+            return self._policy_from_state(state, "stored")
+        if fetched_at is not None and now - fetched_at < ROBOTS_REFRESH:
             return self._policy_from_state(state, "cached")
-        return self._fetch_robots(source, host, state)
+        return self._fetch_robots_txt(source, host, state)
 
     @staticmethod
     def _policy_from_state(state: sqlite3.Row, how: str) -> RobotsPolicy:
@@ -515,7 +525,7 @@ class PoliteClient:
             return RobotsPolicy(Access.RULES, f"robots.txt {how}", state["robots_body"])
         return RobotsPolicy(Access.ALLOW_ALL, f"robots.txt status {status} ({how})")
 
-    def _fetch_robots(self, source: SourceSpec, host: str, state: sqlite3.Row) -> RobotsPolicy:
+    def _fetch_robots_txt(self, source: SourceSpec, host: str, state: sqlite3.Row) -> RobotsPolicy:
         url = f"https://{host}/robots.txt"
         has_copy = state["robots_body"] is not None
         validators = (state["robots_etag"], state["robots_last_modified"]) if has_copy else None
@@ -605,7 +615,7 @@ class PoliteClient:
             )
         fetched_at = _parse_time(state["robots_fetched_at"])
         status = state["robots_status"]
-        max_age = timedelta(hours=self._net.robots_cache_hours) + ROBOTS_STALE_GRACE
+        max_age = ROBOTS_REFRESH + ROBOTS_STALE_GRACE
         has_rules = status is not None and 200 <= status < 300
         if has_rules and fetched_at is not None and now - fetched_at < max_age:
             # RFC 9309 section 2.4 allows a cached copy for a while (section 4.3).
@@ -624,13 +634,15 @@ class PoliteClient:
         retries: int,
         is_robots: bool = False,
     ) -> Response:
+        fetcher = self._fetcher(_host(url), is_robots=is_robots)
         host = site_group(_host(url))  # failures and stops count per site group
-        headers = self._headers(source, accept, validators)
+        headers = self._headers(fetcher, source, accept, validators)
         attempt = 0
         not_before: float | None = None  # monotonic deadline of the next retry
         while True:
             try:
                 response = self._send_once(
+                    fetcher,
                     source,
                     url,
                     headers,
@@ -694,6 +706,7 @@ class PoliteClient:
 
     def _send_once(
         self,
+        fetcher: Fetcher,
         source: SourceSpec,
         url: str,
         headers: Mapping[str, str],
@@ -716,19 +729,15 @@ class PoliteClient:
         slept = self._wait_for_slot(source, host, not_before)
         started_at = self._clock.now()
         start = self._clock.monotonic()
-        request = self._client.build_request("GET", url, headers=headers)
-        for name in list(request.headers.keys()):
-            if name.lower() not in ALLOWED_HEADERS:
-                del request.headers[name]
         # The row exists before the request goes out: a crash over-counts, never
         # under-counts (politeness 11.2).
         row_id = self._record_start(
             source, url, started_at=started_at, attempt=attempt, slept=slept, is_robots=is_robots
         )
 
-        result = _Transfer()
+        result = Transfer()
         try:
-            self._transfer(request, start, result, self._body_limit(source))
+            fetcher.send(url, headers, start, result=result, limit=self._body_limit(source))
         finally:
             status, error_kind = result.status, result.error_kind
             if status is None and error_kind is None:
@@ -761,54 +770,21 @@ class PoliteClient:
             return self._net.max_body_bytes
         return min(max(source.max_body_bytes, self._net.max_body_bytes), MAX_BODY_HARD_LIMIT)
 
-    def _transfer(
-        self, request: httpx.Request, start: float, result: "_Transfer", limit: int
-    ) -> None:
-        """Send one request and read the body into ``result``; map network errors."""
-        try:
-            response = self._client.send(request, stream=True)
-            try:
-                result.status = response.status_code
-                result.headers = response.headers
-                result.body, result.error_kind = self._read_body(response, start, limit)
-                result.downloaded = response.num_bytes_downloaded
-            finally:
-                response.close()
-        except httpx.TimeoutException:
-            result.error_kind = "timeout"
-        except httpx.ConnectError:
-            result.error_kind = "connect"
-        except httpx.DecodingError:
-            result.error_kind = "decoding"
-        except httpx.TransportError:
-            result.error_kind = "network"
-
-    def _read_body(
-        self, response: httpx.Response, start: float, limit: int
-    ) -> tuple[bytes, str | None]:
-        chunks = []
-        size = 0
-        for chunk in response.iter_bytes():
-            size += len(chunk)
-            if size > limit:
-                return b"", "too_large"
-            if self._clock.monotonic() - start > self._net.total_timeout_seconds:
-                return b"", "total_timeout"
-            chunks.append(chunk)
-        return b"".join(chunks), None
-
     def _headers(
         self,
+        fetcher: Fetcher,
         source: SourceSpec,
         accept: str,
         validators: tuple[str | None, str | None] | None,
     ) -> dict[str, str]:
-        headers = {
-            "User-Agent": self._user_agent,
-            "Accept": accept,
-            "Accept-Encoding": self._accept_encoding,
-            "Accept-Language": source.accept_language or self._net.accept_language,
-        }
+        headers = fetcher.identity_headers()
+        if fetcher is self._httpx:
+            headers["Accept"] = accept
+            headers["Accept-Encoding"] = self._accept_encoding
+        elif accept != HTML_ACCEPT:
+            # curl_cffi sends the Accept of a Chrome navigation; an API call says JSON.
+            headers["Accept"] = accept
+        headers["Accept-Language"] = source.accept_language or self._net.accept_language
         if validators is not None:
             etag, last_modified = validators
             if etag:

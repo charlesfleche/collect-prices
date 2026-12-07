@@ -203,7 +203,7 @@ def test_collect_runs_the_scheduler(
     assert "summary run=" in caplog.text
     run = query(config, "SELECT status, requests_count FROM runs")[0]
     assert run["status"] == "ok"
-    assert run["requests_count"] == done + 1  # and robots.txt
+    assert run["requests_count"] == done  # the weekly run never reads robots.txt
 
     run = query(config, "SELECT observations_count FROM runs")[0]
     assert run["observations_count"] == done  # every task was "done"
