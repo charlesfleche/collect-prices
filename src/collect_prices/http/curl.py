@@ -143,7 +143,7 @@ class CurlFetcher:
         connect_timeout: float,
         read_timeout: float,
         total_timeout: float,
-        session_factory: Callable[[str], CurlSession] = _real_session,
+        session_factory: Callable[[str], CurlSession] | None = None,
     ) -> None:
         self.group = group
         self.profile = profile
@@ -151,7 +151,8 @@ class CurlFetcher:
         self._clock = clock
         self._timeouts = (connect_timeout, read_timeout)
         self._total_timeout = total_timeout
-        self._session = session_factory(profile)
+        # _real_session is looked up at each call, so the test guard can replace it.
+        self._session = (session_factory or _real_session)(profile)
         # One jar per group, kept from run to run and never deleted by the code, as
         # for a browser profile (sections 3.4 and 14.2).
         cookie_dir.mkdir(mode=0o700, parents=True, exist_ok=True)

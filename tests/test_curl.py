@@ -227,3 +227,15 @@ def test_script_headers() -> None:
     assert other["Sec-Fetch-Site"] == "same-site"
     away = script_headers("https://b.ca/x", {"Referer": "https://a.ca/"}, "POST")
     assert away["Sec-Fetch-Site"] == "cross-site"
+
+
+def test_the_guard_refuses_a_real_host_through_curl_cffi(tmp_path: Path) -> None:
+    """docs/politeness.md 12: the test guard covers libcurl too."""
+    pytest.importorskip("curl_cffi")
+    fetcher = CurlFetcher(
+        "metro", "chrome152", tmp_path / "cookies", FakeClock(),
+        connect_timeout=1, read_timeout=1, total_timeout=1,
+    )  # fmt: skip
+    with pytest.raises(AssertionError, match="through curl_cffi"):
+        fetcher._session.request("GET", "https://www.metro.ca/robots.txt")
+    fetcher.close()

@@ -3,13 +3,22 @@
 Every socket connection to an address outside the loopback network fails at once.
 A test that forgets its fake transport then fails instead of sending a request
 (docs/politeness.md 12). Name resolution is refused too, so a host name never leaks.
+
+libcurl opens its sockets in C, out of reach of the Python guard. So the real
+curl_cffi session is wrapped: it refuses any URL whose host is not loopback. The
+pre-commit hook adds a second layer: it runs the suite without a network where the
+machine allows it.
 """
 
 import ipaddress
 import socket
 from collections.abc import Iterator
+from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
+
+from collect_prices.http import curl
 
 
 class RealNetworkError(AssertionError):
@@ -52,4 +61,26 @@ def no_real_network(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(socket.socket, "connect", connect)
     monkeypatch.setattr(socket.socket, "connect_ex", connect_ex)
     monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    monkeypatch.setattr(curl, "_real_session", _guarded_session(curl._real_session))
     yield
+
+
+class _GuardedSession:
+    """A real curl_cffi session that sends only to the loopback network."""
+
+    def __init__(self, session: Any) -> None:
+        self._session = session
+        self.cookies = session.cookies
+
+    def request(self, method: str, url: str, **kwargs: Any) -> Any:
+        host = urlsplit(url).hostname
+        if host not in {"127.0.0.1", "::1", "localhost"}:
+            raise RealNetworkError(f"a test tried to reach {url!r} through curl_cffi")
+        return self._session.request(method, url, **kwargs)
+
+    def close(self) -> None:
+        self._session.close()
+
+
+def _guarded_session(real: Any) -> Any:
+    return lambda profile: _GuardedSession(real(profile))

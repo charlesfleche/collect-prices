@@ -21,4 +21,13 @@ cd "$snapshot"
 "$venv/bin/ruff" format --check --no-cache
 "$venv/bin/ty" check --python "$venv"
 # The snapshot's src comes first on sys.path, before the editable install.
-PYTHONPATH="$snapshot/src" "$venv/bin/python" -m pytest -q -p no:cacheprovider
+# Where the machine allows it, the tests run in a network namespace that has only
+# the loopback interface: a second layer under the guard of tests/conftest.py
+# (docs/politeness.md 12).
+tests="PYTHONPATH='$snapshot/src' '$venv/bin/python' -m pytest -q -p no:cacheprovider"
+if unshare -rn true 2>/dev/null && command -v ip >/dev/null; then
+    unshare -rn sh -c "ip link set lo up && $tests"
+else
+    echo "pre-commit: no network namespace here, the tests run with the network" >&2
+    sh -c "$tests"
+fi
