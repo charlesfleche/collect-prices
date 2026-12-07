@@ -7,6 +7,7 @@ The rendering follows Ansible's template module: trim_blocks, trailing newline.
 
 import os
 import re
+import subprocess
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -143,3 +144,43 @@ def test_room_for_a_browser() -> None:
 @pytest.mark.parametrize("path", sorted(ROLE.glob("*/*.yml")), ids=lambda p: p.parent.name)
 def test_role_files_are_yaml(path: Path) -> None:
     assert yaml.safe_load(path.read_text(encoding="utf-8"))
+
+
+# ------------------------------------------------------------ collect-prices-publish
+
+PUBLISH = ROLE / "files" / "collect-prices-publish"
+
+
+def _publish(tmp_path: Path, *args: str) -> None:
+    """Run the script as this user: a fake chown stands for the root one."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    (bin_dir / "chown").write_text("#!/bin/sh\nexit 0\n")
+    (bin_dir / "chown").chmod(0o755)
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin"}
+    subprocess.run(["sh", str(PUBLISH), *args], check=True, env=env)
+
+
+def test_publish_never_follows_a_link(tmp_path: Path) -> None:
+    """Review m7 B2: a link in the state directory never reaches the files of root."""
+    victim = tmp_path / "victim"
+    victim.write_text("secret")
+    victim.chmod(0o600)
+    state, textfile, www = tmp_path / "state", tmp_path / "textfile", tmp_path / "www"
+    (state / "metrics").mkdir(parents=True)
+    (state / "report").mkdir()
+    textfile.mkdir()
+    (state / "metrics" / "collect_prices.prom").write_text("x 1\n")
+    (state / "metrics" / "evil.prom").symlink_to(victim)
+    (state / "report" / "index.html").write_text("<p>")
+    (state / "report" / "evil.html").symlink_to(victim)
+
+    _publish(tmp_path, "metrics", str(state), str(textfile))
+    _publish(tmp_path, "report", str(state), str(www))
+
+    assert victim.stat().st_mode & 0o777 == 0o600
+    assert sorted(p.name for p in textfile.iterdir()) == ["collect_prices.prom"]
+    assert (textfile / "collect_prices.prom").stat().st_mode & 0o777 == 0o644
+    assert sorted(p.name for p in www.iterdir()) == ["index.html"]
+    assert (www / "index.html").stat().st_mode & 0o777 == 0o644
+    assert not list((state / "metrics").iterdir())
