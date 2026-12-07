@@ -53,8 +53,9 @@ class FakeSession:
         self.sent: list[tuple[str, dict[str, str], dict[str, Any]]] = []
         self.profiles: list[str] = []
 
-    def get(self, url: str, **kwargs: Any) -> FakeResponse:
+    def request(self, method: str, url: str, **kwargs: Any) -> FakeResponse:
         headers = kwargs.pop("headers")
+        kwargs["method"] = method
         self.sent.append((url, headers, kwargs))
         self.cookies.jar.set_cookie(_cookie("session", "abc"))
         return self.routes[url]
@@ -109,7 +110,6 @@ def test_the_cookie_jar_is_kept_between_runs(tmp_path: Path) -> None:
     with _client(conn, tmp_path, first) as client:
         client.get(METRO, PAGE)
     second = FakeSession({PAGE: FakeResponse(200, {}, b"ok")})
-    second.get = lambda url, **kwargs: FakeResponse(200, {}, b"ok")
     CurlFetcher(
         "metro", "chrome142", tmp_path / "state" / "cookies", FakeClock(),
         connect_timeout=1, read_timeout=1, total_timeout=1, session_factory=lambda _p: second,

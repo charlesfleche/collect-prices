@@ -21,7 +21,7 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from http.cookiejar import MozillaCookieJar
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 import httpx
 
@@ -66,7 +66,7 @@ class CurlSession(Protocol):
 
     cookies: Any
 
-    def get(self, url: str, **kwargs: Any) -> CurlResponse: ...
+    def request(self, method: str, url: str, **kwargs: Any) -> CurlResponse: ...
 
     def close(self) -> None: ...
 
@@ -81,7 +81,7 @@ def _real_session(profile: str) -> CurlSession:  # pragma: no cover - needs curl
     if profile not in {b.value for b in requests.BrowserType}:
         raise RuntimeError(f"curl_cffi {requests.__name__} has no profile {profile}")
     # trust_env=False: no proxy from the environment (section 7).
-    return requests.Session(impersonate=profile, trust_env=False)
+    return cast("CurlSession", requests.Session(impersonate=profile, trust_env=False))
 
 
 class CurlFetcher:
@@ -124,12 +124,22 @@ class CurlFetcher:
         }
 
     def send(
-        self, url: str, headers: Mapping[str, str], start: float, limit: int, result: Transfer
+        self,
+        url: str,
+        headers: Mapping[str, str],
+        start: float,
+        limit: int,
+        result: Transfer,
+        *,
+        method: str = "GET",
+        content: bytes | None = None,
     ) -> None:
         try:
-            response = self._session.get(
+            response = self._session.request(
+                method,
                 url,
                 headers=dict(headers),
+                data=content,
                 allow_redirects=False,  # each hop is checked and counted by the client
                 stream=True,
                 timeout=self._timeouts,

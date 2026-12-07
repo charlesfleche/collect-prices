@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 SITE_GROUPS: dict[str, frozenset[str]] = {
     "loblaw": frozenset({"www.maxi.ca", "www.provigo.ca", "api.pcexpress.ca"}),
     "metro": frozenset({"www.metro.ca", "www.superc.ca"}),
-    "sobeys": frozenset({"www.iga.net"}),
+    "sobeys": frozenset({"www.iga.net", "www.iga.ca", "l0apusih50-dsn.algolia.net"}),
     "avril": frozenset({"avril.ca"}),
     "statcan": frozenset({"www150.statcan.gc.ca"}),
 }

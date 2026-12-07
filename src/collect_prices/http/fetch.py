@@ -34,9 +34,17 @@ class Fetcher(Protocol):
         ...
 
     def send(
-        self, url: str, headers: Mapping[str, str], start: float, limit: int, result: Transfer
+        self,
+        url: str,
+        headers: Mapping[str, str],
+        start: float,
+        limit: int,
+        result: Transfer,
+        *,
+        method: str = "GET",
+        content: bytes | None = None,
     ) -> None:
-        """Send one GET and fill ``result``; never raise for a network error."""
+        """Send one request and fill ``result``; never raise for a network error."""
         ...
 
     def close(self) -> None: ...
@@ -94,11 +102,24 @@ class HttpxFetcher:
         return {"User-Agent": self._user_agent}
 
     def send(
-        self, url: str, headers: Mapping[str, str], start: float, limit: int, result: Transfer
+        self,
+        url: str,
+        headers: Mapping[str, str],
+        start: float,
+        limit: int,
+        result: Transfer,
+        *,
+        method: str = "GET",
+        content: bytes | None = None,
     ) -> None:
-        request = self._client.build_request("GET", url, headers=headers)
+        request = self._client.build_request(method, url, headers=headers, content=content)
+        # Only the headers of section 3.2, the API headers that the caller gives
+        # (13.7, 13.8), and Content-Length for a body: never a default of httpx.
+        allowed = ALLOWED_HEADERS | {name.lower() for name in headers}
+        if content is not None:
+            allowed |= {"content-length"}
         for name in list(request.headers.keys()):
-            if name.lower() not in ALLOWED_HEADERS:
+            if name.lower() not in allowed:
                 del request.headers[name]
         try:
             response = self._client.send(request, stream=True)

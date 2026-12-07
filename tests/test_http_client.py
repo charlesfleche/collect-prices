@@ -877,3 +877,26 @@ def test_hosts_of_one_company_share_delay_budget_and_block(env: Env) -> None:
     assert min(gaps) >= env.network.min_delay_seconds  # one delay across both hosts
     rows = env.conn.execute("SELECT DISTINCT site_group FROM http_requests").fetchall()
     assert [row[0] for row in rows] == ["loblaw"]
+
+
+def test_post_with_api_headers_follows_the_same_rules(env: Env) -> None:
+    """An API POST (13.7, 13.8): the source's API headers, the delays and the log."""
+    api = SourceSpec(
+        "iga", frozenset({"l0apusih50-dsn.algolia.net"}),
+        headers=(("x-algolia-api-key", "k"), ("Origin", "https://www.iga.ca")),
+    )  # fmt: skip
+    url = "https://l0apusih50-dsn.algolia.net/1/indexes/*/queries"
+    env.web.routes[url] = httpx.Response(200, json={"results": []})
+    with env.client(fetch_robots=False) as client:
+        response = client.post(api, url, b'{"requests":[]}', content_type="text/plain")
+        client.post(api, url, b'{"requests":[]}', content_type="text/plain")
+    assert response.status == 200
+    request = env.web.requests[0]
+    assert request.method == "POST" and request.content == b'{"requests":[]}'
+    assert request.headers["x-algolia-api-key"] == "k"
+    assert request.headers["content-type"] == "text/plain"
+    assert request.headers["user-agent"].startswith("collect-prices/")
+    assert "cookie" not in request.headers
+    gap = (env.web.times[1] - env.web.times[0]).total_seconds()
+    assert gap >= env.network.min_delay_seconds
+    assert env.count("http_requests", "site_group = 'sobeys'") == 2

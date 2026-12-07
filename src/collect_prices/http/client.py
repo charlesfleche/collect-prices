@@ -188,6 +188,9 @@ class SourceSpec:
     # A larger body limit for this source only (a data file, not a page). It stays
     # under the hard limit of network.max_body_bytes (20 MiB, politeness section 2).
     max_body_bytes: int | None = None
+    # The API headers that the site's own page sends (politeness 13.7 and 13.8), on
+    # every request of the source. A value can be a secret: it is never logged.
+    headers: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -348,6 +351,37 @@ class PoliteClient:
                 return response
             raise RequestFailed(f"status {response.status} for {mask_url(url)}")
         raise RequestFailed(f"more than {self._net.max_redirects} redirects from {mask_url(url)}")
+
+    def post(
+        self,
+        source: SourceSpec,
+        url: str,
+        content: bytes,
+        *,
+        content_type: str,
+        accept: str = "application/json",
+        headers: Mapping[str, str] | None = None,
+    ) -> Response:
+        """POST to an API or a form, with every rule of ``get``. A redirect is a
+        failure: the APIs and the store form never redirect. ``headers`` are the
+        request headers of the site's own script (Origin, Referer, a CSRF token)."""
+        self._check_autocommit()
+        self.check_source(source)
+        if _host(url) not in source.hosts:
+            raise ValueError(f"{url} is not on a host of source {source.key}")
+        self._check_robots(source, url)
+        extra = {"Content-Type": content_type, **(headers or {})}
+        response = self._send_with_retries(
+            source, url, accept=accept, validators=None, retries=self._max_retries,
+            request=("POST", content, extra),
+        )  # fmt: skip
+        if 200 <= response.status < 300:
+            if self._net.keep_raw:
+                self._save_raw(source, _host(url), response.body)
+            return response
+        if response.status in GONE_STATUSES:
+            return response
+        raise RequestFailed(f"status {response.status} for POST {mask_url(url)}")
 
     @staticmethod
     def _check_redirect_target(url: str, target: str) -> None:
@@ -633,10 +667,12 @@ class PoliteClient:
         validators: tuple[str | None, str | None] | None,
         retries: int,
         is_robots: bool = False,
+        request: tuple[str, bytes, Mapping[str, str]] | None = None,
     ) -> Response:
         fetcher = self._fetcher(_host(url), is_robots=is_robots)
         host = site_group(_host(url))  # failures and stops count per site group
         headers = self._headers(fetcher, source, accept, validators)
+        method, content = self._add_request_headers(headers, source, request, is_robots)
         attempt = 0
         not_before: float | None = None  # monotonic deadline of the next retry
         while True:
@@ -646,6 +682,8 @@ class PoliteClient:
                     source,
                     url,
                     headers,
+                    method=method,
+                    content=content,
                     attempt=attempt,
                     not_before=not_before,
                     is_robots=is_robots,
@@ -714,6 +752,8 @@ class PoliteClient:
         attempt: int,
         not_before: float | None,
         is_robots: bool,
+        method: str = "GET",
+        content: bytes | None = None,
     ) -> Response:
         host = _host(url)
         group = site_group(host)
@@ -737,7 +777,10 @@ class PoliteClient:
 
         result = Transfer()
         try:
-            fetcher.send(url, headers, start, result=result, limit=self._body_limit(source))
+            fetcher.send(
+                url, headers, start, result=result, limit=self._body_limit(source),
+                method=method, content=content,
+            )  # fmt: skip
         finally:
             status, error_kind = result.status, result.error_kind
             if status is None and error_kind is None:
@@ -769,6 +812,23 @@ class PoliteClient:
         if source.max_body_bytes is None:
             return self._net.max_body_bytes
         return min(max(source.max_body_bytes, self._net.max_body_bytes), MAX_BODY_HARD_LIMIT)
+
+    @staticmethod
+    def _add_request_headers(
+        headers: dict[str, str],
+        source: SourceSpec,
+        request: tuple[str, bytes, Mapping[str, str]] | None,
+        is_robots: bool,
+    ) -> tuple[str, bytes | None]:
+        """Add the API headers of the source and of the request; return the method
+        and the body. robots.txt gets only the headers of section 3.2."""
+        if not is_robots:
+            headers.update(source.headers)
+        if request is None:
+            return "GET", None
+        method, content, extra = request
+        headers.update(extra)
+        return method, content
 
     def _headers(
         self,
