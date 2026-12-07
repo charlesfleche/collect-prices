@@ -319,3 +319,16 @@ def test_product_size_amount_is_normalized(conn: sqlite3.Connection) -> None:
         conn.execute(
             "UPDATE products SET size_amount = '4000.00', size_unit = 'ml', size_pieces = 1"
         )
+
+
+def test_a_migration_applied_meanwhile_is_skipped(tmp_path: Path) -> None:
+    """Two processes that read the same version apply each migration once (m7 S1)."""
+    path = tmp_path / "db.sqlite"
+    first, second = db.connect(path), db.connect(path)
+    migrations = db.load_migrations()
+    db.migrate(first, migrations)
+    # The second process read version 0 before the first one migrated.
+    assert not db._apply(second, migrations[0])
+    assert db.schema_version(second) == migrations[-1].version
+    first.close()
+    second.close()

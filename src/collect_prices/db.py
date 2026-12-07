@@ -176,18 +176,28 @@ def migrate(conn: sqlite3.Connection, migrations: list[Migration] | None = None)
     conn.execute("PRAGMA foreign_keys = OFF")
     try:
         for migration in migrations[current:]:
-            _apply(conn, migration)
-            applied.append(migration.version)
+            if _apply(conn, migration):
+                applied.append(migration.version)
     finally:
         conn.execute(f"PRAGMA foreign_keys = {'ON' if foreign_keys else 'OFF'}")
     return applied
 
 
-def _apply(conn: sqlite3.Connection, migration: Migration) -> None:
+def _apply(conn: sqlite3.Connection, migration: Migration) -> bool:
+    """Apply one migration; False if another process applied it meanwhile."""
     try:
+        conn.execute("BEGIN IMMEDIATE")
+        # Read the version again under the write lock: two processes that opened the
+        # database at the same time must not both apply it (review m7 S1).
+        done = conn.execute(
+            "SELECT 1 FROM schema_version WHERE version = ?", (migration.version,)
+        ).fetchone()
+        if done is not None:
+            conn.execute("ROLLBACK")
+            return False
         # In autocommit mode executescript() adds no transaction control: the
         # file runs inside this BEGIN, and must not contain BEGIN or COMMIT.
-        conn.executescript(f"BEGIN IMMEDIATE;\n{migration.sql}")
+        conn.executescript(migration.sql)
         # Foreign keys are off during migrations: check them all before COMMIT.
         if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
             raise DatabaseError(f"migration {migration.name} breaks a foreign key")
@@ -196,12 +206,53 @@ def _apply(conn: sqlite3.Connection, migration: Migration) -> None:
             (migration.version, migration.name, utc_now()),
         )
         conn.execute("COMMIT")
+        return True
     except BaseException as error:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         if isinstance(error, sqlite3.Error):
             raise DatabaseError(f"migration {migration.name} failed: {error}") from error
         raise
+
+
+def backup(conn: sqlite3.Connection, target: Path) -> None:
+    """Copy the database to ``target`` in one consistent step, then check the copy.
+
+    The copy goes to a temporary file that replaces ``target`` at the end, so
+    ``target`` is always a whole database (the latest one). ``Connection.backup``
+    copies all the pages in one read transaction: a collect may write meanwhile.
+    """
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(f".{target.name}.tmp")
+    temporary.unlink(missing_ok=True)
+    copy = sqlite3.connect(temporary)
+    try:
+        conn.backup(copy)
+        check = copy.execute("PRAGMA integrity_check").fetchone()[0]
+    finally:
+        copy.close()
+    if check != "ok":
+        temporary.unlink(missing_ok=True)
+        raise DatabaseError(f"the backup copy fails its integrity check: {check}")
+    temporary.replace(target)
+
+
+def restore(conn: sqlite3.Connection, source: Path) -> None:
+    """Replace the content of the database with the database ``source``.
+
+    The caller holds the process lock, so no run writes meanwhile. The source is
+    checked first; the live file keeps its owner, so the service can write it after.
+    """
+    old = sqlite3.connect(f"file:{source}?mode=ro", uri=True)
+    try:
+        check = old.execute("PRAGMA integrity_check").fetchone()[0]
+        if check != "ok":
+            raise DatabaseError(f"{source} fails its integrity check: {check}")
+        old.backup(conn)
+    except sqlite3.DatabaseError as error:
+        raise DatabaseError(f"{source} is not a collect-prices database: {error}") from error
+    finally:
+        old.close()
 
 
 def open_database(path: Path | str) -> sqlite3.Connection:

@@ -4,6 +4,8 @@ from pathlib import Path
 import pytest
 
 from collect_prices.cli import EXIT_ERROR, EXIT_OK, main
+from collect_prices.config import load_config
+from collect_prices.runs import process_lock
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -110,3 +112,54 @@ def test_expected_errors_are_one_line(
     assert main(["--config", str(config), "load-basket"]) == EXIT_ERROR
     assert "row 3: unknown unit" in caplog.text
     assert "Traceback" not in caplog.text
+
+
+# --------------------------------------------------------- backup, restore, query
+
+
+def _db_path(config: Path) -> Path:
+    return load_config(config, environ={}).database
+
+
+def test_backup_restore_and_query(
+    config: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["--config", str(config), "init-db"]) == EXIT_OK
+    database = _db_path(config)
+    conn = sqlite3.connect(database)
+    conn.execute(
+        "INSERT INTO runs (command, started_at, finished_at, status)"
+        " VALUES ('t', '2026-12-06T10:00:00Z', '2026-12-06T10:01:00Z', 'ok')"
+    )
+    conn.commit()
+    conn.close()
+    # Default destination: <state_dir>/backup/, the latest copy only.
+    assert main(["--config", str(config), "backup"]) == EXIT_OK
+    copy = database.parent / "backup" / database.name
+    assert copy.is_file()
+    assert main(["--config", str(config), "backup"]) == EXIT_OK
+    assert sorted(p.name for p in copy.parent.iterdir()) == [database.name]
+
+    conn = sqlite3.connect(database)
+    conn.execute("DELETE FROM runs")
+    conn.commit()
+    conn.close()
+    assert main(["--config", str(config), "restore", str(copy)]) == EXIT_OK
+    capsys.readouterr()
+    assert main(["--config", str(config), "query", "SELECT command, status FROM runs"]) == 0
+    assert capsys.readouterr().out == "command\tstatus\nt\tok\n"
+    # Read-only: a write fails and changes nothing.
+    assert main(["--config", str(config), "query", "DELETE FROM runs"]) == EXIT_ERROR
+
+
+def test_restore_refuses_a_file_that_is_not_a_database(config: Path, tmp_path: Path) -> None:
+    assert main(["--config", str(config), "init-db"]) == EXIT_OK
+    bad = tmp_path / "bad.sqlite"
+    bad.write_text("not a database" * 100)
+    assert main(["--config", str(config), "restore", str(bad)]) == EXIT_ERROR
+    assert main(["--config", str(config), "restore", str(tmp_path / "none")]) == EXIT_ERROR
+
+
+def test_init_db_fails_while_a_run_holds_the_lock(config: Path) -> None:
+    with process_lock(_db_path(config).parent):
+        assert main(["--config", str(config), "init-db"]) == EXIT_ERROR

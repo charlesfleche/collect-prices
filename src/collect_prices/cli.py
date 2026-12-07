@@ -9,7 +9,8 @@ import logging
 import signal
 import sqlite3
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import NoReturn
 
@@ -46,6 +47,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     init_db = commands.add_parser("init-db", help="create or migrate the database")
     init_db.set_defaults(handler=_init_db)
+
+    _add_database_commands(commands)
 
     basket = commands.add_parser(
         "load-basket", help="load the reference basket CSV files (NNFB and extra)"
@@ -155,6 +158,26 @@ class Terminated(SystemExit):
     """SIGTERM from systemd (stop, shutdown, RuntimeMaxSec)."""
 
 
+def _add_database_commands(commands: argparse._SubParsersAction) -> None:
+    """backup, restore and query: the database as the service user (review m7 B1, S2)."""
+    backup = commands.add_parser(
+        "backup",
+        help="copy the database in one consistent step (default: <state_dir>/backup/)",
+    )
+    backup.add_argument("destination", type=Path, nargs="?", metavar="DEST")
+    backup.set_defaults(handler=_backup)
+    restore = commands.add_parser(
+        "restore", help="replace the content of the database with a backup copy"
+    )
+    restore.add_argument("source", type=Path, metavar="FILE")
+    restore.set_defaults(handler=_restore)
+    query = commands.add_parser(
+        "query", help="run one read-only SQL statement and print the rows, tab-separated"
+    )
+    query.add_argument("sql", metavar="SQL")
+    query.set_defaults(handler=_query)
+
+
 def _on_sigterm(signum: int, _frame: object) -> NoReturn:
     # An exception, so that the finally blocks run: the request row is completed,
     # the run is closed and the metrics are written (politeness 11.2).
@@ -187,17 +210,80 @@ def _config(args: argparse.Namespace) -> Config:
     return load_config(args.config)
 
 
+@contextmanager
+def _exclusive(state_dir: Path) -> Generator[None]:
+    """The process lock, for a command that must fail, not succeed, while a run holds it."""
+    try:
+        lock = process_lock(state_dir)
+        lock.__enter__()
+    except AlreadyRunning as error:
+        raise CollectPricesError(f"{error}: try again when the run ends") from error
+    try:
+        yield
+    finally:
+        lock.__exit__(None, None, None)
+
+
 def _init_db(args: argparse.Namespace) -> int:
     config = _config(args)
-    conn = db.connect(config.database)
-    try:
-        applied = db.migrate(conn)
-        version = db.schema_version(conn)
-    finally:
-        conn.close()
+    # Under the lock: a deployment never migrates under a running collect (review m7 S1).
+    with _exclusive(config.state_dir):
+        conn = db.connect(config.database)
+        try:
+            applied = db.migrate(conn)
+            version = db.schema_version(conn)
+        finally:
+            conn.close()
     if applied:
         log.info("%s: applied migrations %s", config.database, applied)
     log.info("%s: schema version %d", config.database, version)
+    return EXIT_OK
+
+
+def _backup(args: argparse.Namespace) -> int:
+    config = _config(args)
+    target = args.destination or config.state_dir / "backup" / config.database.name
+    conn = db.connect(config.database)
+    try:
+        db.backup(conn, target)
+    finally:
+        conn.close()
+    log.info("%s: copied to %s", config.database, target)
+    return EXIT_OK
+
+
+def _restore(args: argparse.Namespace) -> int:
+    config = _config(args)
+    source = args.source
+    if not source.is_file():
+        raise UsageError(f"no backup file at {source}")
+    with _exclusive(config.state_dir):
+        conn = db.connect(config.database)
+        try:
+            db.restore(conn, source)
+            db.migrate(conn)
+        finally:
+            conn.close()
+    log.info("%s: restored from %s", config.database, source)
+    return EXIT_OK
+
+
+def _query(args: argparse.Namespace) -> int:
+    """Read the database as the service user, so no file of the state directory changes
+    owner (review m7 B1). The connection is read-only: a write fails."""
+    config = _config(args)
+    path = config.database
+    if not path.is_file():
+        raise UsageError(f"no database at {path}")
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=db.BUSY_TIMEOUT_MS / 1000)
+    try:
+        cursor = conn.execute(args.sql)
+        if cursor.description is not None:
+            print("\t".join(column[0] for column in cursor.description))
+        for row in cursor:
+            print("\t".join("" if value is None else str(value) for value in row))
+    finally:
+        conn.close()
     return EXIT_OK
 
 
