@@ -1,0 +1,174 @@
+item_id,banner,query
+green_beans_frozen,*,haricots verts surgelés
+green_beans_frozen,*,haricots verts coupés
+broccoli_frozen,*,brocoli surgelé
+broccoli_frozen,*,fleurons de brocoli surgelés
+peas_frozen,*,petits pois surgelés
+peas_frozen,*,pois verts surgelés
+green_pepper_fresh,*,poivron vert
+romaine_lettuce_fresh,*,laitue romaine
+romaine_lettuce_fresh,*,romaine
+spinach_frozen,*,épinards surgelés
+winter_squash_fresh,*,courge butternut
+winter_squash_fresh,*,courge musquée
+winter_squash_fresh,*,courge poivrée
+carrots_fresh,*,carottes
+carrots_fresh,*,carottes 3 lb
+carrots_fresh,iga,"carottes 1,36 kg"
+sweet_potatoes_fresh,*,patates douces
+potatoes_fresh,*,pommes de terre
+potatoes_fresh,*,pommes de terre 10 lb
+potatoes_fresh,iga,"pommes de terre 4,54 kg"
+corn_frozen,*,maïs surgelé
+corn_frozen,*,maïs en grains surgelé
+mixed_vegetables_frozen,*,macédoine de légumes
+mixed_vegetables_frozen,*,légumes mélangés surgelés
+cabbage_fresh,*,chou vert
+iceberg_lettuce_fresh,*,laitue iceberg
+cucumber_fresh,*,concombre
+cucumber_fresh,*,concombre anglais
+celery_fresh,*,céleri
+mushrooms_fresh,*,champignons blancs
+mushrooms_fresh,*,champignons 227 g
+onions_fresh,*,oignons jaunes
+onions_fresh,*,oignons 3 lb
+tomatoes_canned,*,tomates en dés 796 ml
+tomatoes_canned,*,tomates en conserve
+tomatoes_canned,*,tomates entières
+tomatoes_fresh,*,tomates
+tomatoes_fresh,*,tomates de serre
+apples_fresh,*,pommes mcintosh
+apples_fresh,*,pommes cortland
+apples_fresh,*,pommes gala
+bananas_fresh,*,bananes
+grapes_fresh,*,raisins verts sans pépins
+grapes_fresh,*,raisins rouges sans pépins
+oranges_fresh,*,oranges navel
+oranges_fresh,*,oranges
+pears_canned,*,poires en conserve
+pears_canned,*,demi-poires
+strawberries_frozen,*,fraises surgelées
+peaches_canned,*,pêches en conserve
+peaches_canned,*,pêches tranchées
+cantaloupe_fresh,*,cantaloup
+soy_beverage_fortified,*,boisson de soya
+soy_beverage_fortified,*,boisson de soya non sucrée
+tofu,*,tofu ferme
+tofu,*,tofu extra ferme
+hummus,*,houmous
+hummus,*,hoummos
+chickpeas_canned,*,pois chiches
+chickpeas_canned,*,pois chiches 540 ml
+kidney_beans_canned,*,haricots rouges
+kidney_beans_canned,*,haricots rouges 540 ml
+white_beans_canned,*,haricots blancs
+white_beans_canned,*,haricots blancs 540 ml
+black_beans_canned,*,haricots noirs
+black_beans_canned,*,haricots noirs 540 ml
+lentils_dry,*,lentilles vertes
+lentils_dry,*,lentilles sèches
+lentils_dry,*,lentilles rouges
+sunflower_seeds,*,graines de tournesol
+sunflower_seeds,*,graines de tournesol écalées
+peanuts_unsalted,*,arachides non salées
+peanuts_unsalted,*,arachides rôties
+peanut_butter_natural,*,beurre d'arachide naturel
+peanut_butter_natural,*,beurre d'arachides naturel
+tuna_canned,*,thon pâle émietté
+tuna_canned,*,thon pâle dans l'eau
+tuna_canned,*,thon en conserve
+pink_salmon_canned,*,saumon rose
+pink_salmon_canned,*,saumon rose en conserve
+white_fish_frozen,*,filets d'aiglefin surgelés
+white_fish_frozen,*,filets de goberge
+white_fish_frozen,*,filets de poisson surgelés
+eggs_fresh,*,oeufs gros
+eggs_fresh,*,oeufs blancs gros 12
+eggs_fresh,*,œufs
+chicken_legs,*,cuisses de poulet
+chicken_legs,*,cuisses de poulet avec dos
+ground_turkey,*,dinde hachée
+pork_chops,*,côtelettes de porc
+pork_chops,*,côtelettes de longe de porc
+beef_inside_round_roast,*,rôti d'intérieur de ronde
+beef_inside_round_roast,*,rôti de boeuf intérieur de ronde
+mozzarella_cheese,*,mozzarella
+mozzarella_cheese,*,fromage mozzarella partiellement écrémé
+milk_2pct,*,lait 2 %
+milk_2pct,*,lait 2 % 4 L
+milk_2pct,iga,lait 2 % partiellement écrémé 4 L
+plain_yogurt,*,yogourt nature
+plain_yogurt,*,yogourt nature 2 %
+plain_yogurt,*,yogourt nature 750 g
+brown_rice,*,riz brun
+brown_rice,*,riz brun à grain long
+quick_rolled_oats,*,flocons d'avoine rapides
+quick_rolled_oats,*,gruau à cuisson rapide
+quick_rolled_oats,*,avoine à cuisson rapide
+whole_wheat_flour,*,farine de blé entier
+whole_wheat_pasta,*,spaghetti blé entier
+whole_wheat_pasta,*,pâtes de blé entier
+whole_wheat_pasta,*,pennes blé entier
+whole_wheat_pita,*,pitas de blé entier
+whole_wheat_pita,*,pita blé entier
+whole_wheat_dinner_roll,*,pains à salade blé entier
+whole_wheat_dinner_roll,*,petits pains blé entier
+o_shaped_oat_cereal,*,céréales cheerios
+o_shaped_oat_cereal,*,céréales d'avoine grillée
+shredded_wheat,*,shredded wheat
+shredded_wheat,*,céréales blé filamenté
+vegetable_oil,*,huile de canola
+vegetable_oil,*,huile végétale
+mayonnaise,*,mayonnaise
+mayonnaise,*,mayonnaise 890 ml
+margarine,*,margarine
+margarine,*,margarine non hydrogénée
+milk_2pct_2l,*,lait 2 %
+milk_2pct_2l,*,lait 2 % 2 L
+milk_2pct_2l,iga,lait 2 % carton 2 L
+cheddar_cheese,*,cheddar doux
+cheddar_cheese,*,cheddar mi-fort
+cheddar_cheese,*,fromage cheddar
+ground_beef,*,boeuf haché mi-maigre
+ground_beef,*,boeuf haché
+chicken_breasts,*,poitrine de poulet désossée
+chicken_breasts,*,poitrines de poulet sans peau
+whole_chicken,*,poulet entier
+whole_chicken,*,poulet entier frais
+bacon,*,bacon
+bacon,*,bacon tranché
+salmon_fillets,*,filet de saumon
+salmon_fillets,*,saumon atlantique frais
+butter,*,beurre salé
+butter,*,beurre salé 454 g
+white_bread,*,pain blanc tranché
+white_bread,*,pain blanc 675 g
+pasta_dry,*,spaghetti
+pasta_dry,*,pâtes spaghetti 900 g
+pasta_dry,*,penne
+white_rice,*,riz blanc à grain long
+white_rice,*,riz blanc 2 kg
+white_rice,*,riz étuvé
+all_purpose_flour,*,farine tout usage
+all_purpose_flour,*,"farine tout usage 2,5 kg"
+white_sugar,*,sucre blanc
+white_sugar,*,sucre granulé 2 kg
+olive_oil,*,huile d'olive extra vierge
+olive_oil,*,huile d'olive 1 L
+ground_coffee,*,café moulu
+ground_coffee,*,café moulu torréfaction moyenne
+tea_bags,*,thé orange pekoe
+tea_bags,*,thé noir sachets
+orange_juice,*,jus d'orange
+orange_juice,*,jus d'orange pur 100 %
+ketchup,*,ketchup
+ketchup,*,ketchup 1 L
+canned_soup,*,soupe condensée
+canned_soup,*,soupe aux tomates
+canned_soup,*,soupe poulet et nouilles
+pasta_sauce,*,sauce pour pâtes
+pasta_sauce,*,sauce tomate pour pâtes
+avocado,*,avocat
+avocado,*,avocat hass
+broccoli_fresh,*,brocoli
+broccoli_fresh,*,brocoli frais
