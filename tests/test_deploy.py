@@ -26,6 +26,7 @@ NAMES = [
     "collect-prices-collect.timer",
     "collect-prices-export.service",
     "collect-prices-export.timer",
+    "collect-prices-run",
 ]
 CONTACT = {
     "collect_prices_contact_url": "https://prices.le-detour.invalid/about",

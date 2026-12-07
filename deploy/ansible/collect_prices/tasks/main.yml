@@ -35,6 +35,8 @@
         pkg:
           - python3
           - python3-venv
+          # To read the database by hand (docs/runbook.md)
+          - sqlite3
 
     - name: Make /opt/collect-prices/dist directory
       ansible.builtin.file:
@@ -106,6 +108,12 @@
       ansible.builtin.copy:
         src: collect-prices-publish
         dest: /usr/local/libexec/collect-prices-publish
+        mode: u=rwx,g=rx,o=rx
+
+    - name: Instanciate collect-prices-run
+      ansible.builtin.template:
+        src: collect-prices-run.j2
+        dest: /usr/local/sbin/collect-prices-run
         mode: u=rwx,g=rx,o=rx
 
     - name: Make the parent of the report directory

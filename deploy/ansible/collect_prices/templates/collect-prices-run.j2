@@ -1,0 +1,27 @@
+#!/bin/sh
+# Run one collect-prices command as the services do: the same dynamic user,
+# state directory, configuration and Google key. Run it with sudo:
+#   sudo collect-prices-run probe
+#   sudo collect-prices-run manual-template --source adonis_verdun > visit.csv
+# A file to read must be in the state directory, for example
+# /var/lib/collect-prices/inbox/visit.csv: the service user cannot read your home.
+set -eu
+
+# A terminal for questions ("Type yes"); a pipe when the output goes to a file
+if [ -t 0 ] && [ -t 1 ]; then
+    mode=--pty
+else
+    mode=--pipe
+fi
+{% if collect_prices_gsheet_spreadsheet_id and not (deployment_is_dev | default(false)) %}
+set -- -p LoadCredential=google-service-account.json:{{ collect_prices_config_dir }}/google-service-account.json \
+    -- {{ collect_prices_venv }}/bin/collect-prices "$@"
+{% else %}
+set -- -- {{ collect_prices_venv }}/bin/collect-prices "$@"
+{% endif %}
+exec systemd-run --quiet --wait --collect "$mode" \
+    -p User=collect-prices -p DynamicUser=yes -p StateDirectory=collect-prices \
+    -p Environment=COLLECT_PRICES_CONFIG={{ collect_prices_config_dir }}/config.toml \
+    -p ProtectSystem=strict -p ProtectHome=true -p PrivateTmp=true \
+    -p NoNewPrivileges=true \
+    "$@"
