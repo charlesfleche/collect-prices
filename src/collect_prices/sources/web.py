@@ -4,12 +4,13 @@ import logging
 import sqlite3
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from datetime import datetime
 from typing import ClassVar
 from urllib.parse import urlsplit
 
 from collect_prices import db
 from collect_prices.config import SourceConfig
-from collect_prices.http import HostStopped, RequestFailed, SourceSpec
+from collect_prices.http import HTML_ACCEPT, HostStopped, RequestFailed, Response, SourceSpec
 from collect_prices.http.clock import previous_iso_week
 from collect_prices.scheduler import SourceJob, Task, finish_task, match_candidates
 from collect_prices.sources.base import SourceContext, Unparsable
@@ -45,9 +46,19 @@ class WebAdapter(ABC):
     def parse(self, url: str, body: bytes) -> tuple[ProductInfo, Reading]:
         """Read one product page. Raise ``Unparsable`` rather than guess."""
 
-    def page_url(self, store: SourceConfig, url: str) -> str:
+    accept: ClassVar[str] = HTML_ACCEPT
+
+    def page_url(self, store: SourceConfig, url: str, now: datetime) -> str:
         """The URL to request for the product URL of a match, at this store."""
         return url
+
+    def fetch(self, context: SourceContext, spec: SourceSpec, url: str) -> Response:
+        """Request one product. An adapter that must check the store first overrides it."""
+        return context.client.get(spec, url, accept=self.accept)
+
+    def spec_for(self, source: SourceConfig) -> SourceSpec:
+        """The client view of a configured source: an API adapter adds its headers."""
+        return self.spec(source.key)
 
     def parse_page(self, store: SourceConfig, url: str, body: bytes) -> tuple[ProductInfo, Reading]:
         """``parse``, for an adapter whose page depends on the store."""
@@ -68,7 +79,7 @@ class WebAdapter(ABC):
         return SourceSpec(key, self.hosts, self.accept_language)
 
     def job(self, context: SourceContext) -> SourceJob:
-        spec = self.spec(context.source.key)
+        spec = self.spec_for(context.source)
         candidates = match_candidates(context.conn, context.source.key)
         gone = _GoneCount()
         return SourceJob(spec, candidates, lambda task: self._execute(context, spec, task, gone))
@@ -81,8 +92,8 @@ class WebAdapter(ABC):
             raise ValueError(f"task {task.id} has no product")
         if gone.in_row >= MANY_GONE:
             raise HostStopped(f"{MANY_GONE} product pages gone in a row: check the matches")
-        page_url = self.page_url(context.source, task.url)
-        response = client.get(spec, page_url)
+        page_url = self.page_url(context.source, task.url, client.clock.now())
+        response = self.fetch(context, spec, page_url)
         now = client.clock.now()
         if response.status in {404, 410}:
             gone.add(context, task)

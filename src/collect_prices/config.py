@@ -55,12 +55,6 @@ MIB = 1024 * 1024
 # and the good-citizen agent updates that section.
 DISABLED_SOURCES = MappingProxyType(
     {
-        "maxi": "PC Express: Akamai 403, api.pcexpress.ca robots.txt allows Googlebot only",
-        "provigo": "PC Express: Akamai 403, api.pcexpress.ca robots.txt allows Googlebot only",
-        "pcexpress": "api.pcexpress.ca robots.txt allows Googlebot only",
-        "metro": "Cloudflare error 1005 (network ban) on every page",
-        "superc": "Cloudflare JavaScript challenge, which needs a browser",
-        "iga": "Akamai 403 on every page",
         "walmart": "Akamai 418; robots.txt disallows search",
         "flipp": "terms of use forbid scraping and storing the content",
     }

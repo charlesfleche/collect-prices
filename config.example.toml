@@ -83,9 +83,29 @@
 #   run_on        the host name of the only machine that reads the group (section 5).
 #                 A collect on another machine skips the group.
 #   block_images  browser only: block images, media and fonts (default true)
-# [groups.metro]
-# backend = "browser"
-# run_on = "pi1"
+# Production runs every group on the host "pi" (docs/politeness.md 5). srv1 is a
+# fallback that only the owner decides to use. To try curl_cffi for a group whose
+# API refuses the neutral User-Agent, change its backend line only.
+[groups.loblaw]
+backend = "httpx"
+run_on = "pi"
+
+[groups.sobeys]
+backend = "httpx"
+run_on = "pi"
+
+[groups.metro]
+backend = "curl_cffi"
+impersonate = "chrome142"
+run_on = "pi"
+
+[groups.avril]
+backend = "httpx"
+run_on = "pi"
+
+[groups.statcan]
+backend = "httpx"
+run_on = "pi"
 
 [schedule]
 # The OnCalendar times of the systemd timer, America/Montreal. The scheduler counts
@@ -104,14 +124,37 @@
 #   banner, store_name, address   describe the store in reports
 #   store_id    the identifier of the store on the banner's website, for an adapter
 #               that prices per store
-# Other keys belong to the adapter. maxi, provigo, pcexpress, metro, superc, iga,
-# walmart and flipp cannot be enabled, as a key or as an adapter
-# (docs/politeness.md, 13.4).
+# Other keys belong to the adapter. walmart and flipp cannot be enabled, as a key or
+# as an adapter (docs/politeness.md, 13.4). A banner source stays disabled until its
+# matches are accepted (docs/adding-a-source.md).
 [sources.avril]
 enabled = false
 banner = "Avril"
 store_name = "Avril Griffintown"
 address = "1100 rue Ottawa, Montréal"
+
+# Maxi and Provigo: the PC Express API (docs/politeness.md 13.7), group loblaw.
+# api_key is the public x-apikey of the website's script (seen on 2026-12-06). If
+# the API answers 401 or 403, the breaker trips: read the new key from the site.
+[sources.maxi_verdun]
+enabled = false
+adapter = "pcexpress"
+banner = "Maxi"
+store_name = "Maxi Verdun Wellington"
+address = "3000 rue Wellington, Verdun"
+store_id = "8662"
+site_banner = "maxi"
+api_key = "C1xujSegT5j3ap3yexJjqhOfELwGKYvz"
+
+[sources.provigo_ile_des_soeurs]
+enabled = false
+adapter = "pcexpress"
+banner = "Provigo"
+store_name = "Provigo place du Commerce"
+address = "42 place du Commerce, Île-des-Sœurs"
+store_id = "8807"
+site_banner = "provigo"
+api_key = "C1xujSegT5j3ap3yexJjqhOfELwGKYvz"
 
 # The benchmark: Statistics Canada table 18-10-0245-01, one conditional download of
 # the table zip per ISO week (docs/politeness.md section 13.2).

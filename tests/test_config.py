@@ -77,10 +77,10 @@ def test_find_config_file_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
         ({"sources": {"avril": True}}, "sources.avril must be a table"),
         ({"sources": {"avril": {}}}, "sources.avril.enabled must be true or false"),
         ({"sources": {"avril": {"enabled": "yes"}}}, "sources.avril.enabled must be true"),
-        ({"sources": {"metro": {"enabled": True}}}, "sources.metro cannot be enabled"),
+        ({"sources": {"walmart": {"enabled": True}}}, "sources.walmart cannot be enabled"),
         (
-            {"sources": {"metro_verdun": {"enabled": True, "adapter": "metro"}}},
-            "sources.metro_verdun cannot be enabled",
+            {"sources": {"walmart_verdun": {"enabled": True, "adapter": "walmart"}}},
+            "sources.walmart_verdun cannot be enabled",
         ),
         ({"sources": {"Avril": {"enabled": True}}}, "lower_snake_case"),
         ({"sources": {"avril": {"enabled": True, "banner": 3}}}, "sources.avril.banner must be"),
