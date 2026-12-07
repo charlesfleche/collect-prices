@@ -92,6 +92,8 @@ Units:
 
 All the services run as the same `DynamicUser` (`User=collect-prices`), with `StateDirectory=collect-prices` (`/var/lib/collect-prices`) and a read-only view of the system. The Google key comes through `LoadCredential`. The services cannot write the textfile directory of node_exporter or `/var/www`. So the program writes its metrics in the state directory, and the root script `collect-prices-publish` moves them, from an `ExecStopPost=+` line that also runs after a failure. The same script copies the report for Caddy.
 
+The role targets srv1 (x86_64) or pi1 (arm64). Only one host collects at a time (`collect_prices_timers_enabled`), because each host keeps its own database, request log and budgets. A browser backend can come later: `collect_prices_browser_enabled` installs Chromium, gives the collect run 4 hours and 1.5 GB (`TimeoutStartSec`, `MemoryMax`), and lifts the namespace and system call filters that the Chromium sandbox needs. Without it, a run has 3 hours and 512 MB.
+
 In development (`deployment_is_dev`), the configuration keeps only the manual sources enabled, and the export service has no Google step. So Molecule sends no request to a store, to StatCan or to Google.
 ## Quality rules
 

@@ -61,6 +61,8 @@ The role installs the program in `/opt/collect-prices/venv` and the configuratio
 - `collect-prices-export.timer` starts at 03:41. It writes the report and the xlsx file to `/var/www/collect-prices`. Then it updates the Google Sheet, if you configured one.
 - `collect-prices-run` runs any other command as the service, with the same database: `sudo collect-prices-run <command>`.
 
+The role works on srv1 (x86_64) and on pi1 (arm64): the wheel is pure Python, and `requirements.txt` has the hashes of the wheels of both architectures. pip installs wheels only, so a dependency without a wheel for the server fails the deployment instead of a build. To compare the two hosts, install on both, but let only one collect at a time: set `collect_prices_timers_enabled: false` for the other host. Two collectors would read each site twice.
+
 `deploy/caddy/collect-prices.caddy.example` is an example Caddy site that serves the report over Wireguard only.
 
 ## First run on the server

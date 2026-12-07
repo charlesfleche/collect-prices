@@ -10,6 +10,7 @@ Type=oneshot
 # asks for RuntimeMaxSec=3h, but systemd ignores RuntimeMaxSec for a oneshot: a
 # oneshot runs in its start phase, which TimeoutStartSec limits.
 TimeoutStartSec=3h
+MemoryMax=512M
 ExecStart=/opt/collect-prices/venv/bin/collect-prices collect
 # Also after a failed run: the metrics say it failed
 ExecStopPost=+/usr/local/libexec/collect-prices-publish metrics %S/collect-prices /var/lib/prometheus/node-exporter

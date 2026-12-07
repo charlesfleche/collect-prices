@@ -14,6 +14,24 @@ collect_prices_dist_dir: "{{ playbook_dir }}/../collect-prices/dist"
 # to check the parser against real pages (docs/runbook.md). Kept 30 days.
 collect_prices_keep_raw: false
 
+# The same role installs on srv1 (x86_64) or pi1 (arm64): the wheel is pure
+# Python, and requirements.txt has the hashes of the wheels of both. Only one host
+# may collect at a time, or the sites get the requests twice: on the other host,
+# set this to false to install the program without starting its timers.
+collect_prices_timers_enabled: true
+
+# Room for a browser backend (not implemented yet). When true, the role installs
+# collect_prices_browser_packages, and the collect service gets the system calls
+# and namespaces that Chromium needs, more time and more memory.
+collect_prices_browser_enabled: false
+collect_prices_browser_packages:
+  - chromium
+  - fonts-liberation
+# Limits of one collect run (docs/politeness.md 6.1 for the time). MemoryMax stops
+# a run that grows without limit, a browser included.
+collect_prices_collect_timeout: "{{ '4h' if collect_prices_browser_enabled else '3h' }}"
+collect_prices_collect_memory_max: "{{ '1536M' if collect_prices_browser_enabled else '512M' }}"
+
 # Where the application lives on the server
 collect_prices_venv: /opt/collect-prices/venv
 collect_prices_config_dir: /etc/collect-prices

@@ -35,8 +35,14 @@ CONTACT = {
 
 
 def role_vars(**extra: Any) -> dict[str, Any]:
+    """The defaults, with their Jinja expressions resolved as Ansible does."""
     values = yaml.safe_load((ROLE / "defaults" / "main.yml").read_text(encoding="utf-8"))
-    return values | CONTACT | extra
+    values = values | CONTACT | extra
+    environment = jinja2.Environment(autoescape=False)  # not HTML
+    for key, value in values.items():
+        if isinstance(value, str) and "{{" in value and "playbook_dir" not in value:
+            values[key] = environment.from_string(value).render(values)
+    return values
 
 
 def render(name: str, **extra: Any) -> str:
@@ -122,3 +128,12 @@ def test_development_sends_no_request(tmp_path: Path) -> None:
     assert (
         "export gsheet" in production and "LoadCredential=google-service-account.json" in production
     )
+
+
+def test_room_for_a_browser() -> None:
+    """Milestone 7: a later browser backend gets more time, memory and system calls."""
+    plain = render("collect-prices-collect.service")
+    assert "MemoryMax=512M" in plain and "RestrictNamespaces=true" in plain
+    browser = render("collect-prices-collect.service", collect_prices_browser_enabled=True)
+    assert "TimeoutStartSec=4h" in browser and "MemoryMax=1536M" in browser
+    assert browser.index("RestrictNamespaces=false") > browser.index("RestrictNamespaces=true")

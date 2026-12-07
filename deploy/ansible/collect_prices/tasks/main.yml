@@ -30,6 +30,11 @@
           wheel and requirements.txt in {{ collect_prices_dist_dir }}.
         quiet: true
 
+    - name: Install the packages of the browser backend
+      ansible.builtin.apt:
+        pkg: "{{ collect_prices_browser_packages }}"
+      when: collect_prices_browser_enabled
+
     - name: Install python3 and venv
       ansible.builtin.apt:
         pkg:
@@ -67,7 +72,9 @@
         virtualenv: "{{ collect_prices_venv }}"
         virtualenv_command: python3 -m venv
         # Only the pinned files of uv.lock: pip refuses a file with another hash
-        extra_args: --require-hashes --no-deps --no-cache-dir
+        # Wheels only: a missing wheel for the architecture (arm64 on pi1) fails
+        # here, instead of a build that needs a compiler
+        extra_args: --require-hashes --no-deps --no-cache-dir --only-binary=:all:
 
     - name: Install the application in the venv
       ansible.builtin.pip:
@@ -140,11 +147,11 @@
     - name: Force handlers to run immediately
       ansible.builtin.meta: flush_handlers
 
-    - name: Enable collect-prices systemd timers
+    - name: Enable or stop collect-prices systemd timers
       ansible.builtin.systemd:
         name: "{{ item }}"
-        enabled: true
-        state: started
+        enabled: "{{ collect_prices_timers_enabled }}"
+        state: "{{ 'started' if collect_prices_timers_enabled else 'stopped' }}"
       loop:
         - collect-prices-collect.timer
         - collect-prices-export.timer

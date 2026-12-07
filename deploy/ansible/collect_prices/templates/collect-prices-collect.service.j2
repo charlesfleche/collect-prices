@@ -9,8 +9,14 @@ Type=oneshot
 # docs/politeness.md 6.1: a stuck run never overlaps the next one forever. It
 # asks for RuntimeMaxSec=3h, but systemd ignores RuntimeMaxSec for a oneshot: a
 # oneshot runs in its start phase, which TimeoutStartSec limits.
-TimeoutStartSec=3h
+TimeoutStartSec={{ collect_prices_collect_timeout }}
+MemoryMax={{ collect_prices_collect_memory_max }}
 ExecStart={{ collect_prices_venv }}/bin/collect-prices collect
 # Also after a failed run: the metrics say it failed
 ExecStopPost=+/usr/local/libexec/collect-prices-publish metrics %S/collect-prices {{ collect_prices_textfile_dir }}
 {% include 'hardening.j2' %}
+{% if collect_prices_browser_enabled %}
+# Chromium sandboxes its renderers with user namespaces and more system calls
+RestrictNamespaces=false
+SystemCallFilter=
+{% endif %}
