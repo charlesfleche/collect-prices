@@ -4,9 +4,8 @@
 #
 # collect and probe send requests, so they refuse to run without a configuration
 # file: they must use the database of the service (docs/politeness.md section 5).
-# On the server, run them in the environment of the service:
-#   sudo systemd-run --pty --wait -p DynamicUser=yes -p StateDirectory=collect-prices \
-#       collect-prices probe
+# On the server, run them as the service, with the script that the Ansible role
+# installs (deploy/ansible/collect_prices): sudo collect-prices-run probe
 #
 # Unknown keys are errors. Relative paths are relative to the directory of this
 # file, except paths.database, which is relative to the state directory.
