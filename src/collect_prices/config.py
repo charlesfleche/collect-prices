@@ -167,7 +167,7 @@ class GroupConfig:
     """``[groups.<site group>]``: how and where a company is read (politeness 2.1, 5).
 
     ``backend``: "httpx" (default), "curl_cffi" (3.4) or "browser" (14).
-    ``impersonate``: the fixed Chrome profile of curl_cffi, for example "chrome131".
+    ``impersonate``: the fixed Chrome profile of curl_cffi, for example "chrome152".
     ``run_on``: the host name of the only machine that reads the group; a collect
     on another machine skips it. Empty: any machine (development only).
     ``block_images``: the browser blocks images, media and fonts (14.4).
@@ -442,7 +442,7 @@ def _parse_groups(table: Mapping[str, Any]) -> Mapping[str, GroupConfig]:
         impersonate = _string(value, "impersonate", prefix, default="")
         if backend == "curl_cffi" and not re.fullmatch(r"chrome[0-9]+", impersonate):
             # One fixed real Chrome profile per group (docs/politeness.md 3.4).
-            raise ConfigError(f"{prefix}impersonate must name a Chrome profile, like chrome131")
+            raise ConfigError(f"{prefix}impersonate must name a Chrome profile, like chrome152")
         if backend != "curl_cffi" and impersonate:
             raise ConfigError(f"{prefix}impersonate is only for the curl_cffi backend")
         block_images = value.get("block_images", True)

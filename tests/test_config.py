@@ -212,3 +212,17 @@ def test_groups_and_browser(tmp_path: Path) -> None:
 def test_bad_groups_and_browser(tmp_path: Path, data: dict, message: str) -> None:
     with pytest.raises(ConfigError, match=message):
         parse_config(data, base_dir=tmp_path, environ={})
+
+
+def test_example_profiles_are_known_and_recent() -> None:
+    """Section 3.4: the example names a profile that the installed curl_cffi knows."""
+    requests = pytest.importorskip("curl_cffi.requests")
+    config = load_config(REPO / "config.example.toml", environ={})
+    known = {browser.value for browser in requests.BrowserType}
+    profiles = [g.impersonate for g in config.groups.values() if g.backend == "curl_cffi"]
+    assert profiles
+    for profile in profiles:
+        assert profile in known
+        assert not profile.endswith("_macos")
+        newest = max(int(p[6:]) for p in known if p[6:].isdigit() and p.startswith("chrome"))
+        assert newest - int(profile[6:]) <= 2  # about 6 months of Chrome releases

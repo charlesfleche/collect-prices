@@ -23,7 +23,7 @@ from collect_prices.http.curl import CurlFetcher, chrome_major, linux_user_agent
 
 METRO = SourceSpec("metro", frozenset({"www.metro.ca"}))
 PAGE = "https://www.metro.ca/epicerie-en-ligne/allees/lait-123"
-GROUPS = {"metro": GroupConfig("metro", backend="curl_cffi", impersonate="chrome142")}
+GROUPS = {"metro": GroupConfig("metro", backend="curl_cffi", impersonate="chrome152")}
 
 
 def _cookie(name: str, value: str) -> Cookie:
@@ -88,11 +88,11 @@ def test_same_rules_and_a_linux_identity(tmp_path: Path) -> None:
     session = FakeSession({PAGE: FakeResponse(200, {"etag": '"1"'}, b"<html>ok</html>")})
     with _client(conn, tmp_path, session) as client:
         assert client.get(METRO, PAGE).body == b"<html>ok</html>"
-    assert session.profiles == ["chrome142"]
+    assert session.profiles == ["chrome152"]
     # The weekly run sends no robots.txt through curl_cffi.
     [(url, headers, options)] = session.sent
     assert url == PAGE
-    assert headers["User-Agent"] == linux_user_agent(142)
+    assert headers["User-Agent"] == linux_user_agent(152)
     assert headers["sec-ch-ua-platform"] == '"Linux"'
     assert "From" not in headers and "Accept" not in headers  # Chrome's own Accept
     assert headers["Accept-Language"] == "fr-CA,fr;q=0.9"
@@ -111,7 +111,7 @@ def test_the_cookie_jar_is_kept_between_runs(tmp_path: Path) -> None:
         client.get(METRO, PAGE)
     second = FakeSession({PAGE: FakeResponse(200, {}, b"ok")})
     CurlFetcher(
-        "metro", "chrome142", tmp_path / "state" / "cookies", FakeClock(),
+        "metro", "chrome152", tmp_path / "state" / "cookies", FakeClock(),
         connect_timeout=1, read_timeout=1, total_timeout=1, session_factory=lambda _p: second,
     )  # fmt: skip
     assert [cookie.name for cookie in second.cookies.jar] == ["session"]
@@ -155,7 +155,7 @@ def test_real_curl_cffi_headers_agree_on_a_local_server(tmp_path: Path) -> None:
     thread.start()
     try:
         fetcher = CurlFetcher(
-            "local", "chrome142", tmp_path / "cookies", FakeClock(),
+            "local", "chrome152", tmp_path / "cookies", FakeClock(),
             connect_timeout=5, read_timeout=5, total_timeout=1e9,
         )  # fmt: skip
         from collect_prices.http.fetch import Transfer
@@ -169,7 +169,11 @@ def test_real_curl_cffi_headers_agree_on_a_local_server(tmp_path: Path) -> None:
     assert result.status == 200, result.error_kind
     ua_major = re.search(r"Chrome/([0-9]+)\.", seen["user-agent"])
     ch_major = re.search(r'"Google Chrome";v="([0-9]+)"', seen["sec-ch-ua"])
-    assert ua_major and ch_major and ua_major.group(1) == ch_major.group(1) == "142"
+    assert ua_major and ch_major and ua_major.group(1) == ch_major.group(1) == "152"
     assert "X11; Linux x86_64" in seen["user-agent"]
     assert seen["sec-ch-ua-platform"] == '"Linux"'
     assert "from" not in seen
+    # Section 3.4: no macOS or Windows value is left in any header.
+    for value in seen.values():
+        for platform in ("mac", "Macintosh", "Windows", "Win64"):
+            assert platform not in value, value

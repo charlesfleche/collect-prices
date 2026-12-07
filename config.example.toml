@@ -86,12 +86,11 @@
 # (docs/politeness.md 2.1): loblaw (Maxi, Provigo, PC Express API), metro (Metro,
 # Super C), sobeys (IGA), avril, statcan. A group without a table uses httpx and
 # runs on any machine.
-#   backend       "httpx" (default), "curl_cffi" (a fixed Chrome profile, 3.4) or
-#                 "browser" (Playwright Chromium, 14)
-#   impersonate   curl_cffi only: the fixed Chrome profile, for example "chrome131"
+#   backend       "httpx" (default) or "curl_cffi" (a fixed Chrome profile, 3.4)
+#   impersonate   curl_cffi only: the fixed Chrome profile, for example "chrome152".
+#                 Use a profile not older than about 6 months, never a _macos one.
 #   run_on        the host name of the only machine that reads the group (section 5).
 #                 A collect on another machine skips the group.
-#   block_images  browser only: block images, media and fonts (default true)
 # Production runs every group on the host "pi" (docs/politeness.md 5). srv1 is a
 # fallback that only the owner decides to use. To try curl_cffi for a group whose
 # API refuses the neutral User-Agent, change its backend line only.
@@ -105,7 +104,7 @@ run_on = "pi"
 
 [groups.metro]
 backend = "curl_cffi"
-impersonate = "chrome142"
+impersonate = "chrome152"
 run_on = "pi"
 
 [groups.avril]
