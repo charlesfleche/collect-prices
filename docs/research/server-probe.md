@@ -1,6 +1,6 @@
 # Server probe: which method works from which host
 
-Probe dates: 2026-12-06 and 2026-12-07. Status: **in progress** (sections marked TODO are not done yet).
+Probe dates: 2026-12-06 and 2026-12-07. Status: done.
 
 This report follows the owner's new policy. Requests are anonymous: a normal browser User-Agent and no contact data. robots.txt and terms of use are not binding. The adapters can use the PC Express API key from the site's own JavaScript. No proxy, no IP rotation, no CAPTCHA service. Every probe waited at least 20 seconds between two requests to the same host, and stopped at the first block.
 
@@ -55,7 +55,11 @@ Response times were short everywhere (0.1 to 1.3 s for HTML, 0.1 to 0.9 s for JS
 | Maxi Verdun Wellington, 3000 rue Wellington | **8662** | PC Express `pickup-locations?bannerIds=maxi` |
 | Provigo place du Commerce, 42 pl. du Commerce (Île-des-Sœurs) | **8807** | `pickup-locations?bannerIds=provigo` |
 | IGA Atwater (Alexis-Nihon), 1500 rue Atwater | **8253** | iga.ca `/api/stores/8253` (seen in the browser) |
-| IGA 4500 Wellington | TODO | |
+| IGA Verdun Wellington, 4500 rue Wellington | **8366** | iga.ca `/api/stores?lat=45.4640&lng=-73.5680` (in the browser) |
+| **IGA Marché Carl Zimmermann Mullins, 2600 rue Mullins (Pointe-Saint-Charles)** | **8639** | same call. This store was missing from `stores-and-sources.md`. It is the closest IGA. |
+| IGA Marché Carl Zimmermann Notre-Dame, 3964 rue Notre-Dame Ouest | 8644 | same call |
+| IGA Duke, 315 boul. Robert-Bourassa | 8093 | same call |
+| IGA Île-des-Sœurs, 30 place du Commerce | 8213 | same call |
 | Metro Bellemare Verdun, 349 rue de l'Église | **51** | `var userStoreId = 51; var userStoreName = "Metro Bellemare Verdun"` in metro.ca pages |
 | Super C Atwater, 147 avenue Atwater | **572** | `var userStoreId = 572; var userStoreName = "Super C - Atwater"` in superc.ca pages |
 
@@ -176,7 +180,7 @@ If `startDate <= now <= endDate`, the sale is active. Some promotions need a qua
 
 Fixtures: `tests/fixtures/real/iga/`.
 
-TODO: store number of IGA 4500 Wellington.
+The www.iga.ca store API (`/api/stores?lat=..&lng=..&hitsPerPage=8&lang=fr`) needs an `x-nonce-token` header that the page's JavaScript makes. To list stores once, load an iga.ca page in Playwright and rewrite the `lat`/`lng` of the page's own `/api/stores` request with `page.route`. This is needed only to find store ids, not for weekly prices. Store 8639 (Mullins) gave 301 hits for "lait 2%" in Algolia.
 
 ### 4.3 Metro: curl_cffi, residential hosts only
 
@@ -245,7 +249,25 @@ Fixtures: `tests/fixtures/real/metro/` (search at store 51, product at store 100
 
 Plain httpx works from all three hosts. See `docs/research/stores-and-sources.md` section 4.6. Fixture: `tests/fixtures/real/avril/product-115022-1.html`.
 
-## 5. System changes
+## 5. Recommendation
+
+| Banner | Host | Method | Store ids |
+|--------|------|--------|-----------|
+| Maxi | any (srv1 first) | httpx, PC Express API | 8662 |
+| Provigo | any (srv1 first) | httpx, PC Express API | 8807 |
+| IGA | any (srv1 first) | httpx, Algolia | 8639 (Mullins), 8253 (Atwater), 8366 (Wellington) |
+| Metro | srv1 or pi1 (not vps2) | curl_cffi, HTML, store set by POST | 51 |
+| Super C | srv1 or pi1 (not vps2) | curl_cffi, HTML, store set by POST | 572 (also 6171 Notre-Dame Ouest, address not checked) |
+| Avril | any | httpx, HTML | none |
+
+- No banner needs a browser for the weekly prices. Playwright is needed only once, to list IGA store ids. The maxi.ca and provigo.ca websites blocked even Playwright, but the API makes the website unnecessary.
+- Run everything from srv1. pi1 gave the same results and can be a backup. vps2 (data centre) works only for the JSON APIs and Avril. Do not use it for Metro and Super C, and do not run the collector next to the owner's production services without need.
+- curl_cffi must be a dependency of the collector for Metro and Super C.
+- The PC Express key and the Algolia key are public keys in the sites' JavaScript. They can change. If a call returns 401 or 403, the adapter must stop and report it. A person then reads the new key from the site.
+- Metro and Super C prices are online prices for the selected store. They can be different from the shelf price.
+- I did not install a browser on pi1. Every banner worked without one, and pi1 has little disk space.
+
+## 6. System changes
 
 srv1:
 
@@ -257,4 +279,6 @@ pi1:
 - `apt-get install python3-venv`.
 - `~/cp-probe/` with a venv (`httpx[http2]`, `curl_cffi`).
 
-vps2: no system change. `~/cp-probe/` (venv made with `--without-pip` plus `pip.pyz`) is removed at the end.
+vps2: no system change. The temporary `~/cp-probe/` (venv made with `--without-pip` plus `pip.pyz`) is removed.
+
+The `~/cp-probe/` directories on srv1 and pi1 are removed too (with the pip cache). The apt packages above stay installed. The Ansible role must add `python3-venv` on all collector hosts, and `chromium`, `xvfb`, `xauth` only where Playwright runs.
