@@ -156,6 +156,34 @@ store_id = "8807"
 site_banner = "provigo"
 api_key = "C1xujSegT5j3ap3yexJjqhOfELwGKYvz"
 
+# Metro and Super C: product pages through curl_cffi (docs/politeness.md 13.9),
+# group metro. The store is kept in the cookie jar of the group; the adapter sets it
+# once if a page shows another store.
+[sources.metro_verdun]
+enabled = false
+adapter = "metro"
+banner = "Metro"
+store_name = "Metro Bellemare Verdun"
+address = "349 rue de l'Église, Verdun"
+store_id = "51"
+
+[sources.superc_atwater]
+enabled = false
+adapter = "metro"
+banner = "Super C"
+store_name = "Super C Atwater"
+address = "147 avenue Atwater"
+store_id = "572"
+
+# Super C Notre-Dame Ouest: the default store of pi1 in the probe. Its address was
+# not checked: check that it is close to Pointe-Saint-Charles before enabling it.
+[sources.superc_notre_dame]
+enabled = false
+adapter = "metro"
+banner = "Super C"
+store_name = "Super C Notre-Dame Ouest"
+store_id = "6171"
+
 # The benchmark: Statistics Canada table 18-10-0245-01, one conditional download of
 # the table zip per ISO week (docs/politeness.md section 13.2).
 [sources.statcan]
