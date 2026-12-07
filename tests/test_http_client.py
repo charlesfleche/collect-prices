@@ -505,7 +505,7 @@ def test_bad_retry_after_never_prevents_the_stop(env: Env, status: int, value: s
     env.web.routes[PAGE] = html(status_code=status, headers={"retry-after": value})
     with env.client() as client, pytest.raises(Blocked if status == 429 else HostStopped):
         client.get(AVRIL, PAGE)
-    not_before = env.conn.execute("SELECT not_before FROM host_state").fetchone()[0]
+    not_before = env.conn.execute("SELECT not_before FROM group_state").fetchone()[0]
     assert not_before is not None
     if status == 429:
         assert env.count("incidents", "kind = 'breaker'") == 1
@@ -719,7 +719,7 @@ def test_request_row_exists_before_the_answer(env: Env) -> None:
     assert [row[0] for row in seen[0]] == [None, "in_flight"]  # robots.txt, then the page
     rows = env.conn.execute("SELECT status, error_kind FROM http_requests").fetchall()
     assert [tuple(row) for row in rows] == [(200, None), (None, "interrupted")]
-    assert env.conn.execute("SELECT last_request_end_at FROM host_state").fetchone()[0]
+    assert env.conn.execute("SELECT last_request_end_at FROM group_state").fetchone()[0]
 
 
 @pytest.mark.parametrize("status", [500, 400, 406, 501])
@@ -777,7 +777,7 @@ def test_stored_time_in_the_future_stops_the_host(env: Env) -> None:
     """Politeness S4, scenario B: a run with a clock 53 days ahead stored its times."""
     with env.client() as client:
         client.get(AVRIL, PAGE)
-    env.conn.execute("UPDATE host_state SET last_request_end_at = '2027-01-30T00:00:00Z'")
+    env.conn.execute("UPDATE group_state SET last_request_end_at = '2027-01-30T00:00:00Z'")
     env.clock.advance(3600)
     with env.client() as client, pytest.raises(HostStopped, match="clock skew"):
         client.get(AVRIL, PAGE2)
@@ -790,7 +790,7 @@ def test_stored_time_in_the_future_stops_the_host(env: Env) -> None:
 def test_not_before_far_beyond_the_clamp_is_skew(env: Env) -> None:
     with env.client() as client:
         client.get(AVRIL, PAGE)
-    env.conn.execute("UPDATE host_state SET not_before = '2027-06-01T00:00:00Z'")
+    env.conn.execute("UPDATE group_state SET not_before = '2027-06-01T00:00:00Z'")
     env.clock.advance(3600)
     with env.client() as client, pytest.raises(HostStopped, match="clock skew"):
         client.get(AVRIL, PAGE2)
@@ -804,9 +804,9 @@ def test_a_trip_blocks_the_host_for_every_source(env: Env) -> None:
     with env.client() as client:
         with pytest.raises(Blocked):
             client.get(AVRIL, PAGE)
-        with pytest.raises(HostStopped, match="source avril"):
+        with pytest.raises(Blocked, match="source avril"):
             client.get(other, PAGE2)
-    with env.client() as client, pytest.raises(HostStopped, match="source avril"):
+    with env.client() as client, pytest.raises(Blocked, match="source avril"):
         client.get(other, PAGE2)  # a later run in the same week
     assert env.web.urls() == [ROBOTS, PAGE]
     env.clock.advance(7 * 86400)  # next week: the breaker closes by itself for one try
@@ -863,3 +863,20 @@ def test_a_source_can_raise_its_own_body_limit(env: Env) -> None:
         assert client._body_limit(huge) == 20 * 1024 * 1024
         with pytest.raises(RequestFailed, match="too_large"):
             client.get(AVRIL, PAGE2)
+
+
+def test_hosts_of_one_company_share_delay_budget_and_block(env: Env) -> None:
+    """Politeness 2.1: budgets, delays and breakers count per site group."""
+    maxi = SourceSpec("maxi", frozenset({"www.maxi.ca"}))
+    provigo = SourceSpec("provigo", frozenset({"www.provigo.ca"}))
+    page_m, page_p = "https://www.maxi.ca/p/1", "https://www.provigo.ca/p/2"
+    env.configure(requests_per_run=4)
+    with env.client() as client:
+        client.get(maxi, page_m)
+        assert client.budget_left("www.provigo.ca") == 2  # maxi robots + page
+        client.get(provigo, page_p)
+        assert client.budget_left("www.maxi.ca") == 0
+    gaps = [(b - a).total_seconds() for a, b in zip(env.web.times, env.web.times[1:], strict=False)]
+    assert min(gaps) >= env.network.min_delay_seconds  # one delay across both hosts
+    rows = env.conn.execute("SELECT DISTINCT site_group FROM http_requests").fetchall()
+    assert [row[0] for row in rows] == ["loblaw"]

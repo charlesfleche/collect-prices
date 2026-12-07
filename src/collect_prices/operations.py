@@ -337,10 +337,11 @@ def reset_source(
             (f"reset by a person at {now_text}", key),
         )
         conn.execute("UPDATE incidents SET acknowledged = 1 WHERE source = ?", (key,))
-        hosts = conn.execute(
-            "UPDATE host_state SET blocked_by = NULL WHERE blocked_by = ? RETURNING host", (key,)
+        groups = conn.execute(
+            "UPDATE group_state SET blocked_by = NULL WHERE blocked_by = ? RETURNING site_group",
+            (key,),
         ).fetchall()
     show(f"{key}: breaker closed.")
-    for (host,) in hosts:
-        show(f"{host}: host block cleared.")
+    for (group,) in groups:
+        show(f"{group}: site group block cleared.")
     return True

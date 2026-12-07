@@ -53,6 +53,7 @@ from collect_prices.http.errors import (
     HostStopped,
     RequestFailed,
 )
+from collect_prices.http.groups import site_group
 from collect_prices.http.robots import Access, RobotsPolicy, decode_robots
 
 log = logging.getLogger(__name__)
@@ -356,6 +357,14 @@ class PoliteClient:
         """Raise ``Blocked`` if the breaker of the source is open or the source disabled."""
         if source.key in self._blocked:
             raise Blocked(f"source {source.key} is blocked for this run")
+        for host in sorted(source.hosts):
+            blocked_by = self.host_blocked_by(host)
+            if blocked_by is not None and blocked_by != source.key:
+                # A trip of one banner stops the whole company for the week (9.1).
+                raise Blocked(
+                    f"site group {site_group(host)} of source {source.key} is blocked"
+                    f" after a breaker trip of source {blocked_by}"
+                )
         row = self._conn.execute(
             "SELECT breaker, opened_week, reason FROM source_state WHERE source = ?",
             (source.key,),
@@ -380,12 +389,13 @@ class PoliteClient:
         """The earliest time of the next request to ``host``, without jitter."""
         now = self._clock.now()
         moment = now
-        last_end = self._last_request_end(host)
+        group = site_group(host)
+        last_end = self._last_request_end(group)
         if last_end is not None:
             delay = max(self._net.min_delay_seconds, self._crawl_delay(host) or 0.0)
             moment = max(moment, last_end + timedelta(seconds=delay))
         row = self._conn.execute(
-            "SELECT not_before FROM host_state WHERE host = ?", (host,)
+            "SELECT not_before FROM group_state WHERE site_group = ?", (group,)
         ).fetchone()
         not_before = None if row is None else _parse_time(row[0])
         if not_before is not None:
@@ -393,18 +403,19 @@ class PoliteClient:
         return moment
 
     def budget_left(self, host: str) -> int:
-        """Requests left for ``host`` in this run, today and this week (the smallest)."""
+        """Requests left for the site group of ``host`` in this run, today and this week
+        (the smallest). All the hosts of a company share it (politeness 2.1)."""
         now = self._clock.now()
         run_count, day_count, week_count = self._conn.execute(
             """SELECT
                  count(*) FILTER (WHERE run_id = ?),
                  count(*) FILTER (WHERE started_at >= ?),
                  count(*)
-               FROM http_requests WHERE host = ? AND started_at >= ?""",
+               FROM http_requests WHERE site_group = ? AND started_at >= ?""",
             (
                 self._run_id,
                 format_timestamp(day_start(now)),
-                host,
+                site_group(host),
                 format_timestamp(week_start(now)),
             ),
         ).fetchone()
@@ -475,11 +486,12 @@ class PoliteClient:
 
     def _check_robots(self, source: SourceSpec, url: str) -> None:
         host = _host(url)
-        if host in self._stopped:
-            raise HostStopped(f"{host}: {self._stopped[host]}")
+        group = site_group(host)
+        if group in self._stopped:
+            raise HostStopped(f"{group}: {self._stopped[group]}")
         policy = self.robots_policy(source, host)
         if policy.access is Access.DISALLOW_ALL:
-            self._stopped[host] = policy.reason
+            self._stopped[group] = policy.reason
             raise HostStopped(f"{host}: {policy.reason}")
         if not policy.allows(url):
             self._incident(source.key, host, url, "robots_disallow", signature="robots.txt")
@@ -612,7 +624,7 @@ class PoliteClient:
         retries: int,
         is_robots: bool = False,
     ) -> Response:
-        host = _host(url)
+        host = site_group(_host(url))  # failures and stops count per site group
         headers = self._headers(source, accept, validators)
         attempt = 0
         not_before: float | None = None  # monotonic deadline of the next retry
@@ -655,7 +667,7 @@ class PoliteClient:
             if response.status in RETRY_STATUSES or response.status == 408:
                 wait = parse_retry_after(response.headers.get("retry-after"), self._clock.now())
                 if wait is not None and wait > MAX_SHORT_RETRY_AFTER:
-                    self._set_not_before(host, wait)
+                    self._set_not_before(_host(url), wait)
                     self._stop_host(host, f"Retry-After of {wait:.0f} s")
                 stopped = self._note_failure(host, f"status {response.status}")
                 limit = min(retries, 1) if response.status == 408 else retries
@@ -691,14 +703,15 @@ class PoliteClient:
         is_robots: bool,
     ) -> Response:
         host = _host(url)
-        if host in self._stopped:
-            raise HostStopped(f"{host}: {self._stopped[host]}")
+        group = site_group(host)
+        if group in self._stopped:
+            raise HostStopped(f"{group}: {self._stopped[group]}")
         self._check_host_block(host)
         self._check_not_before(source, host)
         left = self.budget_left(host)
         if left <= 0:
-            log.warning("budget-exhausted host=%s", host)
-            raise BudgetExhausted(f"request budget of {host} is used up")
+            log.warning("budget-exhausted host=%s group=%s", host, group)
+            raise BudgetExhausted(f"request budget of site group {group} is used up")
 
         slept = self._wait_for_slot(source, host, not_before)
         started_at = self._clock.now()
@@ -812,8 +825,9 @@ class PoliteClient:
         """
         now = self._clock.monotonic()
         wait = 0.0
-        last_end = self._last_end.get(host)
-        stored = None if last_end is not None else self._stored_last_end(host)
+        group = site_group(host)
+        last_end = self._last_end.get(group)
+        stored = None if last_end is not None else self._stored_last_end(group)
         if last_end is not None or stored is not None:
             delay = max(self._net.min_delay_seconds, self._crawl_delay(host) or 0.0)
             delay += self._rng.uniform(0, self._net.jitter_seconds)
@@ -835,16 +849,16 @@ class PoliteClient:
         """Full jitter: uniform(0, min(900, 60 * 2 ** attempt)) (section 8.2)."""
         return self._rng.uniform(0, min(BACKOFF_CAP, BACKOFF_BASE * 2**attempt))
 
-    def _last_request_end(self, host: str) -> datetime | None:
-        """The end of the last request to the host as a wall time (for the plan)."""
-        if host in self._last_end:
-            ago = self._clock.monotonic() - self._last_end[host]
+    def _last_request_end(self, group: str) -> datetime | None:
+        """The end of the last request to the group as a wall time (for the plan)."""
+        if group in self._last_end:
+            ago = self._clock.monotonic() - self._last_end[group]
             return self._clock.now() - timedelta(seconds=ago)
-        return self._stored_last_end(host)
+        return self._stored_last_end(group)
 
-    def _stored_last_end(self, host: str) -> datetime | None:
+    def _stored_last_end(self, group: str) -> datetime | None:
         row = self._conn.execute(
-            "SELECT last_request_end_at FROM host_state WHERE host = ?", (host,)
+            "SELECT last_request_end_at FROM group_state WHERE site_group = ?", (group,)
         ).fetchone()
         return None if row is None else _parse_time(row[0])
 
@@ -859,7 +873,7 @@ class PoliteClient:
 
     def _check_not_before(self, source: SourceSpec, host: str) -> None:
         row = self._conn.execute(
-            "SELECT not_before FROM host_state WHERE host = ?", (host,)
+            "SELECT not_before FROM group_state WHERE site_group = ?", (site_group(host),)
         ).fetchone()
         not_before = None if row is None else _parse_time(row[0])
         if not_before is not None and self._clock.now() < not_before:
@@ -868,18 +882,19 @@ class PoliteClient:
             self._stop_host(host, f"not before {format_timestamp(not_before)} (Retry-After)")
 
     def host_blocked_by(self, host: str) -> str | None:
-        """The source whose breaker trip blocks ``host`` for every source, or None.
+        """The source whose breaker trip blocks the site group of ``host`` for every
+        source, or None.
 
         The block lasts as long as that breaker: open in the week of the trip, or
-        disabled until ``source reset`` (politeness 9.1). The site blocked the IP
-        address, not a source name.
+        disabled until ``source reset`` (politeness 9.1). The company blocked the IP
+        address, not a source name or a host.
         """
         row = self._conn.execute(
-            """SELECT h.blocked_by FROM host_state h
-               JOIN source_state s ON s.source = h.blocked_by
-               WHERE h.host = ? AND (s.breaker = 'disabled'
+            """SELECT g.blocked_by FROM group_state g
+               JOIN source_state s ON s.source = g.blocked_by
+               WHERE g.site_group = ? AND (s.breaker = 'disabled'
                  OR (s.breaker = 'open' AND s.opened_week = ?))""",
-            (host, iso_week(self._clock.now())),
+            (site_group(host), iso_week(self._clock.now())),
         ).fetchone()
         return None if row is None else row[0]
 
@@ -901,18 +916,24 @@ class PoliteClient:
         self._incident(source.key, host, None, "clock_skew", signature=reason)
         self._stop_host(host, reason)
 
+    def _group_row(self, group: str) -> None:
+        self._conn.execute("INSERT OR IGNORE INTO group_state (site_group) VALUES (?)", (group,))
+
     def _set_not_before(self, host: str, seconds: float) -> None:
         moment = self._clock.now() + timedelta(seconds=math.ceil(seconds))
-        self._conn.execute("INSERT OR IGNORE INTO host_state (host) VALUES (?)", (host,))
+        group = site_group(host)
+        self._group_row(group)
         self._conn.execute(
-            "UPDATE host_state SET not_before = max(coalesce(not_before, ''), ?) WHERE host = ?",
-            (format_timestamp(moment), host),
+            "UPDATE group_state SET not_before = max(coalesce(not_before, ''), ?)"
+            " WHERE site_group = ?",
+            (format_timestamp(moment), group),
         )
 
     def _stop_host(self, host: str, reason: str) -> NoReturn:
-        self._stopped[host] = reason
-        log.warning("host-stopped host=%s reason=%s", host, reason)
-        raise HostStopped(f"{host}: {reason}")
+        group = site_group(host)
+        self._stopped[group] = reason
+        log.warning("host-stopped host=%s group=%s reason=%s", host, group, reason)
+        raise HostStopped(f"{group}: {reason}")
 
     def _note_failure(self, host: str, kind: str) -> bool:
         """Count a failed request: a network error, a timeout, any 5xx, a 4xx that does
@@ -943,13 +964,14 @@ class PoliteClient:
         """Write the request row ("in_flight") and the host's last request time."""
         host = _host(url)
         row_id = self._conn.execute(
-            """INSERT INTO http_requests (run_id, source, host, url, started_at, error_kind,
-               attempt, slept_ms, is_robots) VALUES (?, ?, ?, ?, ?, 'in_flight', ?, ?, ?)
-               RETURNING id""",
+            """INSERT INTO http_requests (run_id, source, host, site_group, url, started_at,
+               error_kind, attempt, slept_ms, is_robots)
+               VALUES (?, ?, ?, ?, ?, ?, 'in_flight', ?, ?, ?) RETURNING id""",
             (
                 self._run_id,
                 source.key,
                 host,
+                site_group(host),
                 mask_url(url),
                 format_timestamp(started_at),
                 attempt,
@@ -962,12 +984,13 @@ class PoliteClient:
         return row_id
 
     def _set_last_end(self, host: str, moment: datetime, monotonic: float) -> None:
-        self._conn.execute("INSERT OR IGNORE INTO host_state (host) VALUES (?)", (host,))
+        group = site_group(host)
+        self._group_row(group)
         self._conn.execute(
-            "UPDATE host_state SET last_request_end_at = ? WHERE host = ?",
-            (_ceil_timestamp(moment), host),
+            "UPDATE group_state SET last_request_end_at = ? WHERE site_group = ?",
+            (_ceil_timestamp(moment), group),
         )
-        self._last_end[host] = monotonic
+        self._last_end[group] = monotonic
         self._last_end_any = monotonic
 
     def _record_end(
@@ -1082,11 +1105,13 @@ class PoliteClient:
             raw_path=raw_path,
         )
         self._blocked.add(source.key)
-        self._conn.execute("INSERT OR IGNORE INTO host_state (host) VALUES (?)", (host,))
+        # The whole company: every host of the group, for every source (9.1).
+        group = site_group(host)
+        self._group_row(group)
         self._conn.execute(
-            "UPDATE host_state SET blocked_by = ? WHERE host = ?", (source.key, host)
+            "UPDATE group_state SET blocked_by = ? WHERE site_group = ?", (source.key, group)
         )
-        self._stopped.setdefault(host, f"blocked after a breaker trip of source {source.key}")
+        self._stopped.setdefault(group, f"blocked after a breaker trip of source {source.key}")
         if headers is not None:
             try:
                 wait = parse_retry_after(headers.get("retry-after"), now)

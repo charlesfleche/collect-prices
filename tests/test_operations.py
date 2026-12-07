@@ -103,21 +103,22 @@ def test_probe_all_sites(config: Config, env: operations.Environment, web: FakeW
     results = {r.site: r for r in operations.run_probe(config, env)}
     assert results["maxi"].page_status == 403
     assert results["maxi"].challenge  # Akamai signature
-    assert results["provigo"].robots_result == "blocked"
+    # A block of one banner stops its whole company (politeness 2.1 and 9.1).
+    assert results["provigo"].robots_result == "not probed"
     assert results["provigo"].page_status is None
     assert results["metro"].challenge
-    assert results["superc"].robots_result == "blocked"
+    assert results["superc"].robots_result == "not probed"
     assert results["iga"].robots_result == "unavailable (allow all)"
     assert results["iga"].page_status == 200
     assert results["walmart"].robots_result == "disallow"
     assert results["walmart"].page_status is None
     assert "avril" not in results  # an enabled source: the service reads it already
     # One request per host and robots.txt, never a retry.
-    assert len(web.requests) == 8
-    assert len(set(web.urls())) == 8
+    assert len(web.requests) == 6
+    assert len(set(web.urls())) == 6
     gaps = [(b - a).total_seconds() for a, b in zip(web.times, web.times[1:], strict=False)]
     assert min(gaps) >= probe.MIN_GAP_SECONDS
-    assert len(query(config, "SELECT * FROM probes")) == 6
+    assert len(query(config, "SELECT * FROM probes")) == 4  # not the 2 sites not probed
     table = probe.format_table(list(results.values()))
     assert "challenge" in table.splitlines()[0]
     # Only collect writes the metrics (review of milestone 2, Q2).
@@ -347,7 +348,7 @@ def test_probe_obeys_a_host_block_of_another_source(
         "INSERT INTO source_state (source, breaker, opened_at, opened_week)"
         " VALUES ('avril_en', 'disabled', '2026-11-30T10:00:00Z', '2026-W49')"
     )
-    conn.execute("INSERT INTO host_state (host, blocked_by) VALUES ('avril.ca', 'avril_en')")
+    conn.execute("INSERT INTO group_state (site_group, blocked_by) VALUES ('avril', 'avril_en')")
     conn.close()
     (result,) = operations.run_probe(config, env, ["avril"], force=True)
     assert result.robots_result == "not probed"
