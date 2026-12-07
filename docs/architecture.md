@@ -68,6 +68,8 @@ The exports (milestone 5) and the reports (milestone 6) compute their tables in 
 
 ## Reference data
 
+Two baskets. `nnfb_2019_basket.csv` is the Montreal Nutritious Food Basket as published (61 items), and it stays unchanged. `extra_basket.csv` holds the items that the owner added (22 items, for example 2 L milk and cheddar), with the same columns. Each item has the `basket` of its file (`nnfb` or `extra`, migration 0009). `load-basket` loads both files in one transaction. An item id is in one file only, and only the items of the loaded files can be deactivated. The NNFB is the main comparison (`basket_weekly`, the first section of the basket page). The extended basket, both files, is a second view (`basket_weekly_extended`), and the price index uses it. The manual template, `match suggest` and the matches files cover the active items of both baskets.
+
 The reference CSV files (the basket, the StatCan product list, and later the accepted matches) live in `src/collect_prices/data/` and ship in the package. The code reads them with `importlib.resources`, so the deployed service needs no copy step. A configuration key (for example `paths.basket_csv`) can point to another file. The developer chose this after the review of milestone 1 (finding S5).
 
 ## Weekly spread

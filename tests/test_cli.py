@@ -33,7 +33,8 @@ def test_load_basket(config: Path, tmp_path: Path) -> None:
     assert main(["--config", str(config), "load-basket"]) == EXIT_OK
     assert main(["--config", str(config), "load-basket"]) == EXIT_OK
     conn = sqlite3.connect(tmp_path / "state" / "collect-prices.sqlite")
-    assert conn.execute("SELECT count(*) FROM basket_items").fetchone()[0] == 61
+    counts = dict(conn.execute("SELECT basket, count(*) FROM basket_items GROUP BY basket"))
+    assert counts == {"nnfb": 61, "extra": 22}  # both files (milestone 8)
 
 
 def test_load_basket_missing_file(config: Path, caplog: pytest.LogCaptureFixture) -> None:
@@ -91,7 +92,7 @@ def test_a_bug_keeps_its_traceback(config: Path, monkeypatch: pytest.MonkeyPatch
     def broken(_config: object, _path: Path, **_kwargs: object) -> None:
         raise ValueError("too many values to unpack (expected 2)")
 
-    monkeypatch.setattr(cli, "load_basket", broken)
+    monkeypatch.setattr(cli, "load_baskets", broken)
     with pytest.raises(ValueError, match="unpack"):
         main(["--config", str(config), "load-basket"])
 
@@ -105,7 +106,7 @@ def test_expected_errors_are_one_line(
     def refused(_config: object, _path: Path, **_kwargs: object) -> None:
         raise BasketError("row 3: unknown unit")
 
-    monkeypatch.setattr(cli, "load_basket", refused)
+    monkeypatch.setattr(cli, "load_baskets", refused)
     assert main(["--config", str(config), "load-basket"]) == EXIT_ERROR
     assert "row 3: unknown unit" in caplog.text
     assert "Traceback" not in caplog.text

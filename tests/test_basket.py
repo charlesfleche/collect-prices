@@ -5,8 +5,15 @@ from pathlib import Path
 import pytest
 
 from collect_prices import db
-from collect_prices.basket import CSV_COLUMNS, BasketError, LoadResult, load_basket, read_basket
-from collect_prices.config import DEFAULT_BASKET_CSV
+from collect_prices.basket import (
+    CSV_COLUMNS,
+    BasketError,
+    LoadResult,
+    load_basket,
+    load_baskets,
+    read_basket,
+)
+from collect_prices.config import DEFAULT_BASKET_CSV, DEFAULT_EXTRA_BASKET_CSV
 
 BASKET_CSV = DEFAULT_BASKET_CSV
 
@@ -153,3 +160,45 @@ def test_deactivation_is_logged(
     result = load_basket(conn, write_csv(tmp_path / "b.csv", rows[:6]))
     assert result.deactivated == 2
     assert "deactivating 2 item(s) missing from the file: item_6, item_7" in caplog.text
+
+
+BOTH = {"nnfb": BASKET_CSV, "extra": DEFAULT_EXTRA_BASKET_CSV}
+
+
+def test_both_baskets(conn: sqlite3.Connection) -> None:
+    """Milestone 8: the extra items have their own file and basket."""
+    assert load_baskets(conn, BOTH) == LoadResult(inserted=83)
+    assert load_baskets(conn, BOTH) == LoadResult(unchanged=83)
+    baskets = dict(conn.execute("SELECT item_id, basket FROM basket_items").fetchall())
+    assert (baskets["milk_2pct"], baskets["milk_2pct_2l"]) == ("nnfb", "extra")
+
+
+def test_one_file_leaves_the_other_basket(conn: sqlite3.Connection) -> None:
+    load_baskets(conn, BOTH)
+    # The NNFB file alone deactivates nothing of the extra basket.
+    assert load_basket(conn, BASKET_CSV) == LoadResult(unchanged=61)
+    active = conn.execute("SELECT count(*) FROM basket_items WHERE active = 1").fetchone()[0]
+    assert active == 83
+
+
+def test_an_item_in_two_files_is_refused(conn: sqlite3.Connection, tmp_path: Path) -> None:
+    extra = write_csv(tmp_path / "extra.csv", [ROW])
+    nnfb = write_csv(tmp_path / "nnfb.csv", [ROW | {"item_id": "other"}, ROW])
+    with pytest.raises(BasketError, match="also in"):
+        load_baskets(conn, {"nnfb": nnfb, "extra": extra})
+
+
+def test_moving_an_item_needs_both_files(conn: sqlite3.Connection, tmp_path: Path) -> None:
+    other = ROW | {"item_id": "other"}
+    load_baskets(conn, {"nnfb": write_csv(tmp_path / "a.csv", [ROW, other])})
+    moved = write_csv(tmp_path / "extra.csv", [ROW])
+    with pytest.raises(BasketError, match="belongs to the nnfb basket"):
+        load_basket(conn, moved, basket="extra")
+    nnfb = write_csv(tmp_path / "b.csv", [other])
+    result = load_baskets(conn, {"nnfb": nnfb, "extra": moved})
+    assert (result.updated, result.deactivated) == (1, 0)
+
+
+def test_unknown_basket(conn: sqlite3.Connection) -> None:
+    with pytest.raises(BasketError, match="unknown basket"):
+        load_baskets(conn, {"other": BASKET_CSV})

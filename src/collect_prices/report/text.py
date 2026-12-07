@@ -22,6 +22,13 @@ LABELS: Mapping[str, Mapping[str, str]] = {
         "index_title_page": "Basket cost by store",
         "week_basket": "Comparable basket, week {week}",
         "week_basket_in_progress": "Comparable basket, week {week} (in progress)",
+        "extended_week_basket": "Extended basket, week {week}",
+        "extended_week_basket_in_progress": "Extended basket, week {week} (in progress)",
+        "extended_note": (
+            "The same comparison on the extended basket: the Nutritious Food Basket and"
+            " the items added to it, {items} items in all."
+        ),
+        "extra": "extra",
         "current_week_note": (
             "Week {week} is in progress: the collector reads the prices over the whole"
             " week. Its readings so far are in the table “Data freshness”."
@@ -55,6 +62,7 @@ LABELS: Mapping[str, Mapping[str, str]] = {
             "Latest price of each item at each store, per normalization unit. The lowest"
             " price of a row is marked “lowest”. A sale price is marked “sale”. A price"
             " older than {days} days is grey, shows its date, and is never the lowest."
+            " An item marked “extra” is not in the Nutritious Food Basket."
         ),
         "item": "Item",
         "reference": "Reference",
@@ -67,8 +75,9 @@ LABELS: Mapping[str, Mapping[str, str]] = {
         "index_title": "Price index per store",
         "index_note": (
             "100 is the base week of each store: its first complete week with enough of"
-            " the basket. Each week, the index moves by the geometric mean of the price"
-            " changes since the base week, over the items priced in both weeks. Each"
+            " the extended basket (the Nutritious Food Basket and the extra items). Each"
+            " week, the index moves by the geometric mean of the price changes since the"
+            " base week, over the items priced in both weeks. Each"
             " item has the same weight, so the index shows how prices changed on"
             " average, not how the cost of the basket changed. A week with fewer than"
             " {items} such items has no point. The current week is not drawn until it"

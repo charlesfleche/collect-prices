@@ -201,9 +201,14 @@ def _table(head: Sequence[tuple[str, bool]], rows: Sequence[Sequence[str]]) -> s
 # ---------------------------------------------------------------------- index
 
 
-def index_page(ctx: Context) -> str:
+def _comparison(ctx: Context, extended: bool) -> list[str]:
+    """The comparable basket of the last complete week: the NNFB, or the extended
+    basket (the NNFB and the extra items)."""
     t, n, data = ctx.text, ctx.numbers, ctx.data
-    weekly = weekly_basket(data.readings, len(data.items), ctx.min_coverage)
+    items = [item for item in data.items if extended or item.basket == "nnfb"]
+    names = {item.item_id for item in items}
+    found = [r for r in data.readings if r.item_id in names]
+    weekly = weekly_basket(found, len(items), ctx.min_coverage)
     rows = [dict(zip(weekly.columns, row, strict=True)) for row in weekly.rows]
     body = []
     current = ctx.current_week
@@ -220,8 +225,12 @@ def index_page(ctx: Context) -> str:
         )
         partial = [row for row in this_week if not row["compared"]]
         heading = "week_basket" if week < current else "week_basket_in_progress"
+        if extended:
+            heading = "extended_" + heading
         body.append(f"<h2>{escape(t[heading].format(week=week))}</h2>")
-        if complete:
+        if extended:
+            body.append(f"<p>{escape(t['extended_note'].format(items=len(items)))}</p>")
+        if complete and not extended:
             body.append(f"<p>{escape(t['current_week_note'].format(week=current))}</p>")
         threshold = n.number(ctx.min_coverage * 100, 0)
         if len(compared) < 2:
@@ -232,7 +241,7 @@ def index_page(ctx: Context) -> str:
                 items=compared[0]["comparable_items"], stores=len(compared)
             )
             body.append(f"<p>{escape(note)}</p>")
-        if len(compared) >= 2:
+        if len(compared) >= 2 and not extended:
             bars = [
                 svg.Bar(
                     ctx.store(row["source"]).name,
@@ -270,6 +279,16 @@ def index_page(ctx: Context) -> str:
                     ],
                 )
             )  # fmt: skip
+    return body
+
+
+def index_page(ctx: Context) -> str:
+    t, data = ctx.text, ctx.data
+    # The NNFB is the main comparison; the extended basket is a second view.
+    body = _comparison(ctx, extended=False)
+    if any(item.basket != "nnfb" for item in data.items):
+        body.extend(_comparison(ctx, extended=True))
+    current = ctx.current_week
     body.append(f"<h2>{escape(t['freshness'])}</h2>")
     today = local(ctx.now).date()
     current = iso_week(ctx.now)
@@ -351,8 +370,11 @@ def items_page(ctx: Context) -> str:
                     prices[s.key] = found.normalized_price
             lowest = min(prices.values()) if len(prices) > 1 else None
             unit = ctx.unit(item.normalization_unit)
+            extra = (
+                "" if item.basket == "nnfb" else f'<span class="badge">{escape(t["extra"])}</span>'
+            )
             row = [
-                f"{french(item.name)}<br><small>{escape(item.name_en)} \N{MIDDLE DOT}"
+                f"{french(item.name)}{extra}<br><small>{escape(item.name_en)} \N{MIDDLE DOT}"
                 f" {escape(t['reference'])} {escape(item.reference)}</small>"
             ]
             for store in data.stores:

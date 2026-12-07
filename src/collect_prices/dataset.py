@@ -95,6 +95,7 @@ class Reading:
     normalized_price: Decimal | None  # exact, per normalization unit
     reference_amount: Decimal  # the reference quantity in the normalization unit
     not_modified: bool
+    basket: str = "nnfb"  # "nnfb" or "extra" (basket.BASKETS)
 
     @property
     def no_unit_price_reason(self) -> str | None:
@@ -152,7 +153,7 @@ def readings(
              s.key AS source, s.banner, s.store_name,
              m.item_id, m.confidence,
              b.name_fr, b.category, b.normalization_unit AS item_unit,
-             b.reference_quantity, b.reference_unit
+             b.reference_quantity, b.reference_unit, b.basket
            FROM observations o
            JOIN products p ON p.id = o.product_id
            JOIN sources s ON s.id = p.source_id
@@ -206,6 +207,7 @@ def readings(
                 normalized_price=normalized,
                 reference_amount=_reference_amount(row),
                 not_modified=bool(row["not_modified"]),
+                basket=row["basket"],
             )
         )
     return found
@@ -240,6 +242,7 @@ LATEST_COLUMNS = (
     "source", "banner", "store", "item_id", "item", "category", "date", "product",
     "confidence", "shelf_price", "regular_price", "on_sale", "multibuy", "store_unit_price",
     "size", "normalized_price", "normalization_unit", "no_unit_price_reason", "url",
+    "basket",
 )  # fmt: skip
 
 
@@ -352,7 +355,7 @@ def latest_prices(all_readings: Sequence[Reading]) -> Table:
             r.source, r.banner, r.store_name, r.item_id, r.item_name, r.category, r.date,
             r.product, r.confidence, money(r.shelf_price), money(r.regular_price), r.on_sale,
             r.multibuy, r.unit_price, r.size_text, money(r.normalized_price),
-            r.normalization_unit, r.no_unit_price_reason, r.url,
+            r.normalization_unit, r.no_unit_price_reason, r.url, r.basket,
         ))  # fmt: skip
     return Table("latest_prices", LATEST_COLUMNS, rows)
 
@@ -360,7 +363,7 @@ def latest_prices(all_readings: Sequence[Reading]) -> Table:
 HISTORY_COLUMNS = (
     "observed_at", "date", "week", "source", "store", "item_id", "item", "product",
     "confidence", "shelf_price", "regular_price", "on_sale", "multibuy", "store_unit_price",
-    "size", "normalized_price", "normalization_unit", "not_modified",
+    "size", "normalized_price", "normalization_unit", "not_modified", "basket",
 )  # fmt: skip
 
 
@@ -372,7 +375,7 @@ def history(all_readings: Sequence[Reading]) -> Table:
             r.observed_at, r.date, r.week, r.source, r.store_name, r.item_id, r.item_name,
             r.product, r.confidence, money(r.shelf_price), money(r.regular_price), r.on_sale,
             r.multibuy, r.unit_price, r.size_text, money(r.normalized_price),
-            r.normalization_unit, r.not_modified,
+            r.normalization_unit, r.not_modified, r.basket,
         ))  # fmt: skip
     return Table("observations", HISTORY_COLUMNS, rows)
 
@@ -388,6 +391,7 @@ def weekly_basket(
     all_readings: Sequence[Reading],
     basket_size: int,
     min_coverage: Decimal = DEFAULT_MIN_COVERAGE,
+    name: str = "basket_weekly",
 ) -> Table:
     """The basket cost of each store for each ISO week with readings.
 
@@ -416,7 +420,7 @@ def weekly_basket(
                 money(sum(items.values(), Decimal(0))), compared, len(covered),
                 len(common) if compared else None, comparable,
             ))  # fmt: skip
-    return Table("basket_weekly", BASKET_COLUMNS, rows)
+    return Table(name, BASKET_COLUMNS, rows)
 
 
 BENCHMARK_COLUMNS = (
@@ -509,14 +513,21 @@ def all_tables(conn: sqlite3.Connection, settings: ReportConfig | None = None) -
     settings = settings or ReportConfig()
     with db.snapshot(conn):
         found = readings(conn, settings.sold_by_the_piece)
-        basket_size = conn.execute("SELECT count(*) FROM basket_items WHERE active = 1").fetchone()[
-            0
-        ]
+        sizes = dict(
+            conn.execute(
+                "SELECT basket, count(*) FROM basket_items WHERE active = 1 GROUP BY basket"
+            ).fetchall()
+        )
         bench = benchmark(conn)
+    nnfb = [r for r in found if r.basket == "nnfb"]
     return [
         latest_prices(found),
         history(found),
-        weekly_basket(found, basket_size, settings.min_coverage),
+        # The NNFB is the main comparison; the extended basket adds the extra items.
+        weekly_basket(nnfb, sizes.get("nnfb", 0), settings.min_coverage),
+        weekly_basket(
+            found, sum(sizes.values()), settings.min_coverage, name="basket_weekly_extended"
+        ),
         bench,
         benchmark_comparison(found, bench),
     ]
@@ -530,6 +541,7 @@ class Item:
     category: str
     normalization_unit: str
     reference: str  # "4 L"
+    basket: str = "nnfb"
 
 
 @dataclass(frozen=True, slots=True)
@@ -562,10 +574,10 @@ def report_data(
     with db.snapshot(conn):
         found = readings(conn, sold_by_the_piece)
         items = [
-            Item(row[0], row[1], row[2], row[3], row[4], f"{row[5]} {row[6]}")
+            Item(row[0], row[1], row[2], row[3], row[4], f"{row[5]} {row[6]}", row[7])
             for row in conn.execute(
                 """SELECT item_id, name_fr, name_en, category, normalization_unit,
-                     reference_quantity, reference_unit
+                     reference_quantity, reference_unit, basket
                    FROM basket_items WHERE active = 1 ORDER BY category, item_id"""
             )
         ]

@@ -2,7 +2,7 @@
 
 collect-prices records the prices of a grocery basket at stores near Pointe-Saint-Charles, Montreal, every week. It compares the stores and follows the prices over time.
 
-- The basket is the Montreal Nutritious Food Basket (2019): 61 items, each with a reference quantity, such as 4 L of milk.
+- The basket is the Montreal Nutritious Food Basket (2019): 61 items, each with a reference quantity, such as 4 L of milk. An extended basket adds 22 items, such as 2 L milk and cheddar, in a separate file.
 - A source is one store. The program reads a store website once a week per product, slowly and politely. A person can also enter the prices of a store that has no website.
 - The benchmark is the monthly average price for Quebec from Statistics Canada, table 18-10-0245-01.
 - The outputs are static HTML report pages, an xlsx file, CSV files and an optional Google Sheet.

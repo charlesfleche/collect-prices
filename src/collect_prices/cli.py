@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import NoReturn
 
 from collect_prices import dataset, db, export, manual, operations, report, statcan, suggest
-from collect_prices.basket import load_basket
+from collect_prices.basket import load_baskets
 from collect_prices.config import Config, load_config, require_file
 from collect_prices.errors import CollectPricesError, UsageError
 from collect_prices.http import SystemClock
@@ -47,8 +47,11 @@ def build_parser() -> argparse.ArgumentParser:
     init_db = commands.add_parser("init-db", help="create or migrate the database")
     init_db.set_defaults(handler=_init_db)
 
-    basket = commands.add_parser("load-basket", help="load the reference basket CSV")
-    basket.add_argument("csv", nargs="?", type=Path, help="basket CSV (default: from config)")
+    basket = commands.add_parser(
+        "load-basket", help="load the reference basket CSV files (NNFB and extra)"
+    )
+    basket.add_argument("csv", nargs="?", type=Path, help="NNFB basket CSV (default: from config)")
+    basket.add_argument("--extra", type=Path, help="extra basket CSV (default: from config)")
     basket.add_argument(
         "--force",
         action="store_true",
@@ -200,10 +203,14 @@ def _init_db(args: argparse.Namespace) -> int:
 
 def _load_basket(args: argparse.Namespace) -> int:
     config = _config(args)
-    path: Path = args.csv or config.basket_csv
+    files = {
+        "nnfb": args.csv or config.basket_csv,
+        "extra": args.extra or config.extra_basket_csv,
+    }
+    path = ", ".join(str(p) for p in files.values())
     conn = db.open_database(config.database)
     try:
-        result = load_basket(conn, path, force=args.force)
+        result = load_baskets(conn, files, force=args.force)
     finally:
         conn.close()
     log.info(

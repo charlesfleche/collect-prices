@@ -10,7 +10,7 @@ import pytest
 from collect_prices import db, manual
 from collect_prices.basket import load_basket
 from collect_prices.cli import EXIT_ERROR, EXIT_OK, main
-from collect_prices.config import DEFAULT_BASKET_CSV, Config, SourceConfig
+from collect_prices.config import DEFAULT_BASKET_CSV, DEFAULT_EXTRA_BASKET_CSV, Config, SourceConfig
 
 NOW = datetime(2026, 12, 7, 20, 0, tzinfo=UTC)
 HEADER = "source;date;item_id;product;price;size;regular_price;sale;multibuy;note\n"
@@ -210,3 +210,14 @@ def test_cli(config: Config, tmp_path: Path, capsys: pytest.CaptureFixture[str])
     assert main(["--config", str(path), "manual-template", "--source", "avril"]) == EXIT_ERROR
     visit = write(tmp_path, HEADER + "adonis_verdun;2026-12-01;milk_2pct;;6,49 $\n")
     assert main(["--config", str(path), "import-manual", str(visit)]) == EXIT_OK
+
+
+def test_template_has_the_extra_items(config: Config) -> None:
+    """Milestone 8: the template lists the items of both baskets."""
+    conn = connect(config)
+    load_basket(conn, DEFAULT_EXTRA_BASKET_CSV, basket="extra")
+    out = io.StringIO()
+    count = manual.write_template(conn, "adonis_verdun", NOW, out)
+    conn.close()
+    assert count == 83
+    assert ";milk_2pct_2l;Lait 2 % M.G., carton de 2 L (référence 2 L)" in out.getvalue()

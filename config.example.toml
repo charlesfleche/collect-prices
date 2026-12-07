@@ -27,6 +27,10 @@
 # Default: the copy shipped in the package (collect_prices/data/reference/).
 # basket_csv = "my-basket.csv"
 
+# The extra basket: the items added to the NNFB, loaded with it.
+# Default: the copy shipped in the package (extra_basket.csv).
+# extra_basket_csv = "my-extra-basket.csv"
+
 [network]
 # Identification sent in the User-Agent and From headers (docs/politeness.md,
 # section 3). The collector refuses to send any request while these are empty or

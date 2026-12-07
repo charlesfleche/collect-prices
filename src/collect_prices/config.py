@@ -43,6 +43,7 @@ def packaged_file(name: str) -> Path:
 
 
 DEFAULT_BASKET_CSV = packaged_file("nnfb_2019_basket.csv")
+DEFAULT_EXTRA_BASKET_CSV = packaged_file("extra_basket.csv")
 # The accepted matches, one CSV per source, under version control.
 DEFAULT_MATCHES_DIR = Path(str(resources.files("collect_prices.data.matches")))
 MIB = 1024 * 1024
@@ -187,6 +188,8 @@ class Config:
     # The file the configuration came from; None for the built-in defaults.
     file: Path | None = None
     matches_dir: Path = DEFAULT_MATCHES_DIR
+    # The extra basket (milestone 8): the items added to the NNFB.
+    extra_basket_csv: Path = DEFAULT_EXTRA_BASKET_CSV
     gsheet: GsheetConfig = field(default_factory=GsheetConfig)
     report: ReportConfig = field(default_factory=ReportConfig)
 
@@ -259,7 +262,11 @@ def parse_config(
     sections = {"paths", "network", "schedule", "metrics", "sources", "gsheet", "report"}
     _check_keys(data, sections, "")
     paths = _table(data, "paths")
-    _check_keys(paths, {"state_dir", "database", "basket_csv", "matches_dir"}, "paths.")
+    _check_keys(
+        paths,
+        {"state_dir", "database", "basket_csv", "extra_basket_csv", "matches_dir"},
+        "paths.",
+    )
 
     if "state_dir" in paths:
         state_dir = base_dir / _string(paths, "state_dir", "paths.")
@@ -271,6 +278,9 @@ def parse_config(
     basket_csv = DEFAULT_BASKET_CSV
     if "basket_csv" in paths:
         basket_csv = base_dir / _string(paths, "basket_csv", "paths.")
+    extra_basket_csv = DEFAULT_EXTRA_BASKET_CSV
+    if "extra_basket_csv" in paths:
+        extra_basket_csv = base_dir / _string(paths, "extra_basket_csv", "paths.")
 
     matches_dir = DEFAULT_MATCHES_DIR
     if "matches_dir" in paths:
@@ -284,6 +294,7 @@ def parse_config(
         state_dir=state_dir,
         database=database,
         basket_csv=basket_csv,
+        extra_basket_csv=extra_basket_csv,
         matches_dir=matches_dir,
         network=_parse_network(_table(data, "network")),
         timer_starts=_parse_schedule(_table(data, "schedule")),

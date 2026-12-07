@@ -1,7 +1,8 @@
 """``export csv``, ``export xlsx`` and ``export gsheet``: the tables of ``dataset``.
 
 Each export holds the same tables (``dataset.all_tables``): ``latest_prices``,
-``observations``, ``basket_weekly``, ``benchmark`` and ``benchmark_comparison``.
+``observations``, ``basket_weekly`` (the NNFB), ``basket_weekly_extended`` (the NNFB
+and the extra items), ``benchmark`` and ``benchmark_comparison``.
 
 - XLSX, the format for people: one sheet per table with readable column names, real
   numbers and dates, and a ``read_me`` sheet that explains the columns (optional
@@ -87,6 +88,11 @@ COLUMNS: Mapping[str, tuple[str, str]] = {
     "weeks": ("Weeks", "Our weeks whose Thursday is in the month."),
     "store_average": ("Store average per unit ($)", "Mean of our weekly prices."),
     "ratio": ("Store / StatCan", "Above 1: the store is dearer than the average."),
+    "basket": (
+        "Basket",
+        "nnfb: the Montreal Nutritious Food Basket. extra: an item added to it. The"
+        " table basket_weekly compares the NNFB; basket_weekly_extended, both.",
+    ),
 }
 
 

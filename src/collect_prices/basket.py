@@ -1,14 +1,23 @@
-"""Load the reference basket CSV (``collect_prices/data/reference/nnfb_2019_basket.csv``).
+"""Load the reference basket CSV files (``collect_prices/data/reference/``).
 
-The load is an idempotent upsert: a second load of the same file changes nothing. An
-item that is no longer in the file becomes inactive; it is not deleted, because matches
-and observations refer to it.
+Two files, one per basket, with the same header:
+
+- ``nnfb``: ``nnfb_2019_basket.csv``, the Montreal Nutritious Food Basket, kept as
+  published. It is the main comparison.
+- ``extra``: ``extra_basket.csv``, the items the owner added (2 L milk, cheese ...).
+  The extended basket is both files.
+
+Each item has the ``basket`` of its file. The load is an idempotent upsert: a second
+load of the same files changes nothing. An item of a loaded basket that is in none of
+the loaded files becomes inactive; it is not deleted, because matches and
+observations refer to it. An item id is in one file only.
 """
 
 import csv
 import logging
 import re
 import sqlite3
+from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -39,8 +48,9 @@ CSV_COLUMNS = (
     "statcan_vector_canada",
     "notes",
 )
-# Database columns besides item_id: the same names as the CSV.
-DB_COLUMNS = CSV_COLUMNS[1:]
+# Database columns besides item_id: the same names as the CSV, and the basket.
+DB_COLUMNS = (*CSV_COLUMNS[1:], "basket")
+BASKETS = ("nnfb", "extra")
 _OPTIONAL = frozenset({"statcan_product", "statcan_vector_quebec", "statcan_vector_canada"})
 _ITEM_ID = re.compile(r"^[a-z0-9]+(?:_[a-z0-9]+)*$")
 _VECTOR = re.compile(r"^v\d+$")
@@ -127,13 +137,35 @@ def _check_row(row: dict[str, str], where: str) -> BasketItem:
     return BasketItem(item_id=values["item_id"], values=ordered)
 
 
-def load_basket(conn: sqlite3.Connection, path: Path, *, force: bool = False) -> LoadResult:
-    """Upsert the items of the CSV in one transaction and deactivate the missing ones.
+def load_basket(
+    conn: sqlite3.Connection, path: Path, *, basket: str = "nnfb", force: bool = False
+) -> LoadResult:
+    """Load one basket file; the items of the other basket stay as they are."""
+    return load_baskets(conn, {basket: path}, force=force)
 
-    A file that would deactivate more than a quarter of the active items is probably
-    the wrong file: it is refused unless ``force`` is set.
+
+def load_baskets(
+    conn: sqlite3.Connection, files: Mapping[str, Path], *, force: bool = False
+) -> LoadResult:
+    """Upsert the items of the files in one transaction and deactivate the missing ones.
+
+    ``files`` maps a basket (``BASKETS``) to its CSV. Only the items of these baskets
+    can be deactivated. A load that would deactivate more than a quarter of their
+    active items is probably the wrong file: it is refused unless ``force`` is set.
     """
-    items = read_basket(path)
+    items: list[BasketItem] = []
+    origin: dict[str, Path] = {}
+    for basket, path in files.items():
+        if basket not in BASKETS:
+            raise BasketError(f"unknown basket {basket!r}: one of {', '.join(BASKETS)}")
+        for item in read_basket(path):
+            if item.item_id in origin:
+                raise BasketError(
+                    f"{path}: item_id {item.item_id!r} is also in {origin[item.item_id]}"
+                )
+            origin[item.item_id] = path
+            items.append(BasketItem(item.item_id, (*item.values, basket)))
+    names = ", ".join(str(path) for path in files.values())
     columns = DB_COLUMNS
     now = db.utc_now()
     inserted = updated = unchanged = 0
@@ -144,9 +176,18 @@ def load_basket(conn: sqlite3.Connection, path: Path, *, force: bool = False) ->
                 f"SELECT item_id, active, {', '.join(columns)} FROM basket_items"  # noqa: S608
             )
         }
-        active_count = sum(active for _, active in existing.values())
+        loaded = set(files)
         for item in items:
-            previous = existing.pop(item.item_id, None)
+            previous = existing.get(item.item_id)
+            if previous is not None and previous[0][-1] not in loaded:
+                raise BasketError(
+                    f"{origin[item.item_id]}: item_id {item.item_id!r} belongs to the"
+                    f" {previous[0][-1]} basket; load both files to move it"
+                )
+        mine = {key: value for key, value in existing.items() if value[0][-1] in loaded}
+        active_count = sum(active for _, active in mine.values())
+        for item in items:
+            previous = mine.pop(item.item_id, None)
             if previous is None:
                 conn.execute(
                     f"INSERT INTO basket_items (item_id, {', '.join(columns)}, created_at,"  # noqa: S608
@@ -164,16 +205,16 @@ def load_basket(conn: sqlite3.Connection, path: Path, *, force: bool = False) ->
                     (*item.values, now, item.item_id),
                 )
                 updated += 1
-        to_deactivate = sorted(item_id for item_id, (_, active) in existing.items() if active)
+        to_deactivate = sorted(item_id for item_id, (_, active) in mine.items() if active)
         if to_deactivate and len(to_deactivate) * 4 > active_count and not force:
             raise BasketError(
-                f"{path} would deactivate {len(to_deactivate)} of {active_count} active"
+                f"{names} would deactivate {len(to_deactivate)} of {active_count} active"
                 " items; is it the right file? Use --force to load it anyway"
             )
         if to_deactivate:
             log.warning(
                 "%s: deactivating %d item(s) missing from the file: %s",
-                path,
+                names,
                 len(to_deactivate),
                 ", ".join(to_deactivate),
             )

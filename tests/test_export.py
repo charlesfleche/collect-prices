@@ -74,7 +74,10 @@ def tables(config_file: Path) -> list[dataset.Table]:
     return dataset.all_tables(conn)
 
 
-NAMES = ["latest_prices", "observations", "basket_weekly", "benchmark", "benchmark_comparison"]
+NAMES = [
+    "latest_prices", "observations", "basket_weekly", "basket_weekly_extended", "benchmark",
+    "benchmark_comparison",
+]  # fmt: skip
 
 
 def test_csv(tables: list[dataset.Table], tmp_path: Path) -> None:
@@ -156,7 +159,9 @@ def test_gsheet_replaces_its_tabs_only(tables: list[dataset.Table]) -> None:
     sheets = FakeSheets(["Notes", "latest_prices"])
     export.export_gsheet(tables, sheets)
     assert sheets.calls == [
-        "titles", "add observations,basket_weekly,benchmark,benchmark_comparison,read_me",
+        "titles",
+        "add observations,basket_weekly,basket_weekly_extended,benchmark,benchmark_comparison,"
+        "read_me",
         "replace",
     ]  # fmt: skip
     assert sheets.tabs["Notes"] == [["old"]]

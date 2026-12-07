@@ -13,8 +13,13 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 from collect_prices import db, runs, statcan
-from collect_prices.basket import load_basket
-from collect_prices.config import DEFAULT_BASKET_CSV, SourceConfig, packaged_file
+from collect_prices.basket import load_baskets
+from collect_prices.config import (
+    DEFAULT_BASKET_CSV,
+    DEFAULT_EXTRA_BASKET_CSV,
+    SourceConfig,
+    packaged_file,
+)
 from collect_prices.sources import records
 from collect_prices.units import parse_size
 
@@ -46,7 +51,7 @@ def demo_database(seed: int = 6) -> sqlite3.Connection:
     """An in-memory database with 12 weeks of invented prices at 4 invented stores."""
     rng = random.Random(seed)
     conn = db.open_database(":memory:")
-    load_basket(conn, DEFAULT_BASKET_CSV)
+    load_baskets(conn, {"nnfb": DEFAULT_BASKET_CSV, "extra": DEFAULT_EXTRA_BASKET_CSV})
     items = conn.execute(
         """SELECT item_id, name_fr, reference_quantity, reference_unit, size_basis,
              statcan_product FROM basket_items WHERE active = 1 ORDER BY item_id"""

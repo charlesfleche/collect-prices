@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -124,7 +125,7 @@ def test_weekly_basket_compares_the_common_items(conn) -> None:
 
 def reading(source: str, item: str, price: str | None, week: int = 49, **other) -> dataset.Reading:
     """A reading made by hand, for the rules of choose and of the tables."""
-    values = {
+    values: dict[str, Any] = {
         "observation_id": 0, "observed_at": f"2026-12-0{week - 47}T17:00:00Z",
         "week": f"2026-W{week}", "date": "2026-12-02", "source": source, "banner": source,
         "store_name": source, "item_id": item, "item_name": item, "category": "c",
@@ -284,6 +285,7 @@ def test_all_tables(conn) -> None:
         "latest_prices",
         "observations",
         "basket_weekly",
+        "basket_weekly_extended",
         "benchmark",
         "benchmark_comparison",
     ]
