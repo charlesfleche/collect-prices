@@ -156,6 +156,29 @@ store_id = "8807"
 site_banner = "provigo"
 api_key = "C1xujSegT5j3ap3yexJjqhOfELwGKYvz"
 
+# IGA: the Algolia search API of iga.ca (docs/politeness.md 13.8), group sobeys.
+# One request reads up to 20 products of one store. The key is the public search
+# key of the iga.ca script (seen on 2026-12-07). Mullins is the closest IGA.
+[sources.iga_mullins]
+enabled = false
+adapter = "iga"
+banner = "IGA"
+store_name = "IGA Marché Carl Zimmermann Mullins"
+address = "2600 rue Mullins, Pointe-Saint-Charles"
+store_id = "8639"
+algolia_app_id = "L0APUSIH50"
+algolia_api_key = "be95713e7e44e9480d24aaf8a1c4fc20"
+
+[sources.iga_wellington]
+enabled = false
+adapter = "iga"
+banner = "IGA"
+store_name = "IGA Verdun Wellington"
+address = "4500 rue Wellington, Verdun"
+store_id = "8366"
+algolia_app_id = "L0APUSIH50"
+algolia_api_key = "be95713e7e44e9480d24aaf8a1c4fc20"
+
 # Metro and Super C: product pages through curl_cffi (docs/politeness.md 13.9),
 # group metro. The store is kept in the cookie jar of the group; the adapter sets it
 # once if a page shows another store.

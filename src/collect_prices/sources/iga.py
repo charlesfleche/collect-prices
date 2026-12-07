@@ -1,0 +1,243 @@
+"""IGA through the Algolia search API of iga.ca (docs/politeness.md 13.8).
+
+The iga.ca pages are behind Akamai and have no prices in their HTML; the page reads
+them from Algolia. The weekly run asks Algolia for up to 20 products of one store in
+one request: a filter on the product numbers. Group ``sobeys``.
+
+Configuration of a source (``adapter = "iga"``)::
+
+    [sources.iga_mullins]
+    enabled = true
+    adapter = "iga"
+    banner = "IGA"
+    store_id = "8639"
+    algolia_app_id = "L0APUSIH50"
+    algolia_api_key = "..."  # the public search key of the iga.ca script
+
+The matches give the product page (``https://www.iga.ca/fr/produits/<slug>``) and
+the product number (``articleNumber``) in the ``source_product_id`` column. Product
+numbers are the same in every IGA store.
+"""
+
+import json
+import logging
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
+from typing import Any, ClassVar
+from urllib.parse import urlsplit
+
+from collect_prices import db
+from collect_prices.config import ConfigError, SourceConfig
+from collect_prices.http import RequestFailed, SourceSpec
+from collect_prices.scheduler import SourceJob, Task, finish_task, match_candidates
+from collect_prices.sources.base import SourceContext, Unparsable
+from collect_prices.sources.records import ProductInfo, Reading, record_observation, update_product
+from collect_prices.units import UnitParseError, parse_size
+
+log = logging.getLogger(__name__)
+
+HOST = "l0apusih50-dsn.algolia.net"
+QUERIES = f"https://{HOST}/1/indexes/*/queries"
+INDEX = "dxp_product_fr"
+BATCH = 20  # products per request, the most that 13.8 allows
+
+
+def _decimal(value: Any, what: str) -> Decimal:
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, ValueError) as error:
+        raise Unparsable(f"{what} is not a number: {value!r}") from error
+    if not number.is_finite() or number <= 0:
+        raise Unparsable(f"{what} is not a positive number: {value!r}")
+    return number
+
+
+def _active_sale(hit: dict[str, Any], now: datetime) -> tuple[Decimal | None, str | None]:
+    """The price of a sale that anyone gets for one item today, and a note for the
+    others (a quantity to buy, a loyalty card)."""
+    stamp = now.timestamp()
+    notes = []
+    for promotion in hit.get("promotions") or []:
+        start, end = promotion.get("startDate"), promotion.get("endDate")
+        if not isinstance(start, int) or not isinstance(end, int) or not start <= stamp <= end:
+            continue
+        try:
+            reward = promotion["promotionReward"][0]
+            price = reward["value1Value20"][0]["value_1"]
+            conditions = promotion.get("promotionCondition") or [{}]
+            quantity = conditions[0].get("value1Value20", [{}])[0].get("value_1") or "1"
+        except (KeyError, IndexError, TypeError):
+            continue
+        card = "Y" in (reward.get("membershipLevelText") or "") or (
+            promotion.get("loadToCardFlag") == "Y"
+        )
+        until = datetime.fromtimestamp(end, now.tzinfo).date().isoformat()
+        if card or Decimal(str(quantity)) != 1:
+            notes.append(f"offer {price} $ for {quantity} with conditions until {until}")
+            continue
+        return _decimal(price, "sale price"), f"sale until {until}"
+    return None, "; ".join(notes) or None
+
+
+def parse_hit(hit: dict[str, Any], now: datetime) -> tuple[ProductInfo, Reading]:
+    number, name = hit.get("articleNumber"), hit.get("name")
+    if not isinstance(number, str) or not isinstance(name, str):
+        raise Unparsable("no articleNumber or name")
+    regular = _decimal(hit.get("price"), "price")
+    size_text = None
+    if hit.get("uom") == "KG":
+        size_text = "1 kg"  # sold by weight: the price is per kilogram
+    elif hit.get("itemAmountValue") and hit.get("itemAmountUnit"):
+        size_text = f"{hit['itemAmountValue']} {str(hit['itemAmountUnit']).lower()}"
+    size = None
+    if size_text is not None:
+        try:
+            size = parse_size(size_text)
+        except UnitParseError:
+            size = None
+    sale, note = _active_sale(hit, now)
+    slug = hit.get("pageSlug")
+    url = f"https://www.iga.ca/fr/produits/{slug}" if slug else None
+    info = ProductInfo(number, " ".join(name.split()), hit.get("brand"), url, size_text, size)
+    reading = Reading(
+        shelf_price=sale or regular,
+        shelf_price_text=str(sale or hit.get("price")),
+        regular_price=regular if sale else None,
+        on_sale=sale is not None,
+        in_stock=hit.get("inStock") if isinstance(hit.get("inStock"), bool) else None,
+        note=note,
+    )
+    return info, reading
+
+
+class IgaAdapter:
+    name: ClassVar[str] = "iga"
+    uses_network: ClassVar[bool] = True
+    hosts: ClassVar[frozenset[str]] = frozenset({HOST})
+
+    def __init__(self) -> None:
+        # Tasks that a batch already observed in this run: (run id, task id).
+        self._observed: set[tuple[int, int]] = set()
+
+    @staticmethod
+    def _options(source: SourceConfig) -> tuple[str, str, str]:
+        app, key = source.options.get("algolia_app_id"), source.options.get("algolia_api_key")
+        if not isinstance(app, str) or not app or not isinstance(key, str) or not key:
+            raise ConfigError(f"sources.{source.key} needs algolia_app_id and algolia_api_key")
+        if not source.store_id or not source.store_id.isdigit():
+            raise ConfigError(f"sources.{source.key}.store_id must be the store number")
+        return app, key, source.store_id
+
+    def spec_for(self, source: SourceConfig) -> SourceSpec:
+        app, key, _store = self._options(source)
+        headers = (
+            ("x-algolia-api-key", key),
+            ("x-algolia-application-id", app),
+            ("Origin", "https://www.iga.ca"),
+            ("Referer", "https://www.iga.ca/"),
+        )
+        return SourceSpec(source.key, self.hosts, headers=headers)
+
+    def is_product_url(self, url: str) -> bool:
+        parts = urlsplit(url)
+        return parts.hostname == "www.iga.ca" and parts.path.startswith("/fr/produits/")
+
+    def product_id_from_url(self, url: str) -> str:
+        return url  # the matches give the articleNumber in source_product_id
+
+    def job(self, context: SourceContext) -> SourceJob:
+        spec = self.spec_for(context.source)
+        candidates = match_candidates(context.conn, context.source.key)
+        return SourceJob(spec, candidates, lambda task: self._execute(context, spec, task))
+
+    def _execute(self, context: SourceContext, spec: SourceSpec, task: Task) -> str | None:
+        if (context.run_id, task.id) in self._observed:
+            return "done"  # read by an earlier batch of this run
+        conn = context.conn
+        others = conn.execute(
+            """SELECT t.id, p.source_product_id FROM tasks t JOIN products p
+                 ON p.id = t.product_id
+               WHERE t.source = ? AND t.iso_week = ? AND t.state = 'pending' AND t.id != ?
+               ORDER BY t.id LIMIT ?""",
+            (task.source, task.iso_week, task.id, BATCH - 1),
+        ).fetchall()
+        mine = conn.execute(
+            "SELECT source_product_id FROM products WHERE id = ?", (task.product_id,)
+        ).fetchone()
+        if mine is None:
+            raise ValueError(f"task {task.id} has no product")
+        batch = {mine[0]: task.id, **{row[1]: row[0] for row in others}}
+        hits = self._query(context, spec, list(batch))
+        now = context.client.clock.now()
+        found = None
+        for number, task_id in batch.items():
+            hit = hits.get(number)
+            if hit is None:
+                continue
+            try:
+                info, reading = parse_hit(hit, now)
+            except Unparsable as error:
+                context.client.report_unparsable(spec, QUERIES, json.dumps(hit).encode())
+                if task_id == task.id:
+                    raise RequestFailed(f"unparsable product {number}: {error}") from error
+                continue
+            self._record(context, task_id, info, reading, now)
+            if task_id == task.id:
+                found = True
+        if not found:
+            log.warning("gone source=%s product=%s: not in the store", task.source, mine[0])
+            return "gone"
+        context.client.report_parsed(spec)
+        return None
+
+    def _query(
+        self, context: SourceContext, spec: SourceSpec, numbers: list[str]
+    ) -> dict[str, dict[str, Any]]:
+        _app, _key, store = self._options(context.source)
+        wanted = " OR ".join(f"articleNumber:{number}" for number in numbers)
+        body = {
+            "requests": [
+                {
+                    "indexName": INDEX,
+                    "query": "",
+                    "filters": f"storeId:{store} AND ({wanted})",
+                    "hitsPerPage": len(numbers),
+                }
+            ]
+        }
+        response = context.client.post(
+            spec, QUERIES, json.dumps(body).encode(), content_type="text/plain"
+        )
+        try:
+            hits = json.loads(response.body)["results"][0]["hits"]
+        except (ValueError, KeyError, IndexError, TypeError) as error:
+            context.client.report_unparsable(spec, QUERIES, response.body)
+            raise RequestFailed(f"unparsable Algolia answer: {error}") from error
+        return {hit.get("articleNumber"): hit for hit in hits if isinstance(hit, dict)}
+
+    def _record(
+        self, context: SourceContext, task_id: int, info: ProductInfo, reading: Reading,
+        now: datetime,
+    ) -> None:  # fmt: skip
+        conn = context.conn
+        row = conn.execute(
+            """SELECT id, source, iso_week, product_id, url, failures FROM tasks
+               WHERE id = ?""",
+            (task_id,),
+        ).fetchone()
+        task = Task(*row)
+        if task.product_id is None:
+            raise ValueError(f"task {task_id} has no product")
+        with db.transaction(conn):
+            update_product(conn, task.product_id, info, now)
+            record_observation(
+                conn,
+                run_id=context.run_id,
+                product_id=task.product_id,
+                observed_at=now,
+                reading=reading,
+                size_text=info.size_text,
+                size=info.size,
+            )
+            finish_task(conn, task, "done", now)
+        self._observed.add((context.run_id, task_id))
