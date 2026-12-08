@@ -118,3 +118,16 @@ In `tests/fixtures/real/` (CSRF values replaced by zeros):
 - `iga/algolia-batch-96540-7630kg-store8639.json`: one Algolia batch answer with a product sold by the kg (`uom KG`).
 - `maxi/pcx-product-20021564_EA-store8662.json`: PC Express product answer. No PC Optimum member price came up in the searched products.
 - `avril/product-84122-1-oats.html`: Avril product page.
+
+## 7. Developer answers
+
+- B1. Fixed in b84bc29. `collect` searches only with `[discovery] enabled = true`. The default is false. Turn it on only during the matching phase, or run `match search` by hand. `collect --dry-run` prints the planned searches, or "discovery: off".
+- B2. Fixed in 9373ae4 and 6c18241. `match accept` reads the product once and keeps the URL at the end of a redirect to the same product code. The weekly run also stores the new URL in the product, with no warning (politeness 10.1 as amended), so the next week costs one request.
+- B3. Fixed in 6fa1e65. A Metro product sold by weight is read as the price of 1 kg (6,59 $ for the apple), like the IGA `KG` hits. The note keeps the estimated price of one piece. A sale or member price on such a page is still refused until a real page shows its layout.
+- B4 and B5. Fixed in a24b201. The client opens one `unparsable` incident per URL, with the raw file. The task fails at once for the rest of the ISO week (politeness 8.5). `source reset` does not bring it back.
+- B6. Fixed in bdd56fb. The log prints the real method, and migration 0015 adds `http_requests.method`.
+- B7. Fixed in 065a911, after the amendment of politeness 10.1. `match suggest` follows one level of sitemap index (at most 10 children, each one request in the budgets). The next fetch waits 30 days after a successful parse, 7 days after a failure. `--force` is removed. The Avril attempt on pi1 failed, so `match suggest` can run again 7 days after it.
+- B8. Fixed in 9373ae4. `match accept` sends one request at the store of the source, prints the name, size, price and page, and asks for `yes` (`--yes` in a script). It refuses a product that the store does not sell (the IGA article 1449028 at a wrong item would show "Lait au chocolat"), a page that does not parse, and a page of another product. It runs only on the machine of the group (`run_on`).
+- B9. 33610e9. The old files are not imported: the only ones are on pi1, from this test. `match list --candidates` now warns that `state/candidates/*.csv` are ignored. Run `match search --item ITEM` again for an item if needed.
+- B10. Fixed in aed077e. At the first 404 of a run, the PC Express adapter asks once for a product known at the store (the last one read there, else another match). If it is also 404, the source stops with a `wrong_store` incident, and no product is marked gone. This costs one more request, only in a run with a 404.
+- Q1. `budget_left` in the plan line is the request budget of the group (the smallest of run, day and week) divided by the number of sources that share it and still run in this run. Maxi and Provigo share `loblaw`, the two IGA stores share `sobeys`, Metro and Super C share `metro`. So the first source gets ceil(5 / 2) = 3, and the second gets what is left. This keeps one store from taking the budget of the other in every run.
