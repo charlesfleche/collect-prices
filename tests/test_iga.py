@@ -14,7 +14,13 @@ from fakes import FakeClock, FakeWeb
 
 from collect_prices import db, operations
 from collect_prices.basket import load_basket
-from collect_prices.config import DEFAULT_BASKET_CSV, Config, NetworkConfig, SourceConfig
+from collect_prices.config import (
+    DEFAULT_BASKET_CSV,
+    Config,
+    DiscoveryConfig,
+    NetworkConfig,
+    SourceConfig,
+)
 from collect_prices.http import site_group
 from collect_prices.http.clock import MONTREAL
 from collect_prices.sources.base import Unparsable
@@ -159,10 +165,10 @@ def test_one_request_reads_a_batch(tmp_path: Path) -> None:
     clock = FakeClock()
     web = FakeWeb(clock, {QUERIES: httpx.Response(200, json={"results": [{"hits": hits}]})})
     env = operations.Environment(clock, random.Random(1), web.transport, hostname="pi")
-    operations.collect(replace(config), env)
+    operations.collect(replace(config, discovery=DiscoveryConfig(enabled=True)), env)
     conn = db.open_database(config.database)
     purposes = conn.execute("SELECT purpose, count(*) FROM http_requests GROUP BY purpose")
-    # One price request; then the discovery searches, 10 per run (politeness 10.4).
+    # One price request; then, when enabled, the searches, 10 per run (politeness 10.4).
     assert dict(purposes.fetchall()) == {"price": 1, "search": 10}
     conn.close()
     conn = db.open_database(config.database)

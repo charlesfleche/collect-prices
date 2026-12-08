@@ -73,10 +73,12 @@
 # challenge_wait_seconds = 15     # wait for a challenge to clear on its own; at most 30
 # session_minutes = 45            # one browser session per group per run; at most 60
 
-# Discovery (docs/politeness.md 10.4): `match search`, and the collect timer after
-# the price run, search each basket item once per banner with the site's search.
+# Discovery (docs/politeness.md 10.4): `match search` searches each basket item
+# once per banner with the site's search. With `enabled = true`, the collect timer
+# also searches after the price run: turn it on only during the matching phase.
 # The values below are the defaults, per site group.
 [discovery]
+# enabled = false                 # collect searches only when true
 # searches_per_run = 10           # at most 20
 # searches_per_day = 20           # at most 40
 # searches_per_week = 100         # at most 200

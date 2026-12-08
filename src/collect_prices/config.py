@@ -151,8 +151,11 @@ class BrowserConfig:
 class DiscoveryConfig:
     """``[discovery]``: the budget of the one-time keyword searches of ``match
     search``, per site group (docs/politeness.md 10.4). ``group_requests_per_day``
-    caps all the requests of a group in a day: above it, discovery waits."""
+    caps all the requests of a group in a day: above it, discovery waits.
+    ``enabled``: ``collect`` also searches after its price run. Off by default:
+    turn it on only during the matching phase (smoke test 1, B1)."""
 
+    enabled: bool = False
     searches_per_run: int = _limit(10, 1, 20)
     searches_per_day: int = _limit(20, 1, 40)
     searches_per_week: int = _limit(100, 1, 200)

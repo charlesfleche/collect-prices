@@ -1,6 +1,7 @@
 """match search: the discovery searches (docs/politeness.md 10.4) with real answers."""
 
 import random
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -8,7 +9,13 @@ from fakes import FakeClock, FakeWeb
 
 from collect_prices import db, discovery, matching, operations
 from collect_prices.basket import load_basket
-from collect_prices.config import DEFAULT_BASKET_CSV, Config, NetworkConfig, SourceConfig
+from collect_prices.config import (
+    DEFAULT_BASKET_CSV,
+    Config,
+    DiscoveryConfig,
+    NetworkConfig,
+    SourceConfig,
+)
 from collect_prices.sources import iga, metro, pcexpress
 
 REAL = Path(__file__).parent / "fixtures" / "real"
@@ -123,3 +130,21 @@ def test_search_terms_of_the_banner_come_first(tmp_path: Path) -> None:
     metro = SourceConfig("metro_verdun", True, adapter="metro", banner="Metro")
     assert discovery.search_terms(metro)["milk_2pct"] != terms["milk_2pct"]
     assert discovery.search_terms(IGA, tmp_path / "none.csv") == {}
+
+
+def test_collect_searches_only_when_discovery_is_enabled(tmp_path: Path, capsys) -> None:
+    """Smoke test 1, B1: no search that nobody asked for."""
+    config = _setup(tmp_path)
+    clock = FakeClock()
+    answer = (REAL / "iga/algolia-search-lait-2-store8639.json").read_bytes()
+    web = FakeWeb(clock, {iga.QUERIES: httpx.Response(200, content=answer)})
+    env = operations.Environment(clock, random.Random(1), web.transport)
+    operations.collect(config, env, dry_run=True)
+    assert "discovery: off" in capsys.readouterr().out
+    operations.collect(config, env)
+    assert web.requests == []
+    config = replace(config, discovery=DiscoveryConfig(enabled=True, searches_per_run=3))
+    operations.collect(config, env, dry_run=True)
+    assert "discovery iga_mullins: up to 3 searches" in capsys.readouterr().out
+    operations.collect(config, env)
+    assert len(web.requests) == 3

@@ -253,6 +253,7 @@ def _dry_run(conn: sqlite3.Connection, config: Config, env: Environment) -> None
                     week_budget=config.network.requests_per_week,
                 )
             _print_plan(client, job, the_plan)
+        _print_discovery(conn, config)
 
 
 def _collect(
@@ -304,8 +305,9 @@ def _collect(
                 done += result.done
                 observations += result.observed
                 errors += result.failed
-        if command == "collect" and only is None:
-            # After the price run, which comes first (politeness 10.4).
+        if command == "collect" and only is None and config.discovery.enabled:
+            # After the price run, which comes first (politeness 10.4). Only when
+            # [discovery] enabled = true: never a search nobody asked for (smoke B1).
             _discover(conn, config, env, run_id)
         success = True
     except BaseException as error:
@@ -353,6 +355,23 @@ def _print_plan(client: PoliteClient, job: scheduler.SourceJob, the_plan: schedu
         print(f"  earliest request to {host}: {earliest} (plus jitter)")
     for task in the_plan.tasks:
         print(f"  {task.url}")
+
+
+def _print_discovery(conn: sqlite3.Connection, config: Config) -> None:
+    """--dry-run: the searches that ``collect`` would add after the price run."""
+    if not config.discovery.enabled:
+        print("discovery: off ([discovery] enabled = false), no search")
+        return
+    seen: set[str] = set()
+    for source in _enabled(config):
+        adapter = sources.ADAPTERS.get(source.adapter)
+        key = discovery.banner_key(source)
+        if adapter is None or not hasattr(adapter, "search") or key in seen:
+            continue
+        seen.add(key)
+        left = len(discovery.pending_items(conn, source))
+        planned = min(left, config.discovery.searches_per_run)
+        print(f"discovery {source.key}: up to {planned} searches, {left} items not searched")
 
 
 def run_check_store(

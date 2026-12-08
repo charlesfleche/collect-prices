@@ -81,7 +81,7 @@ Do these steps in order, after the first deployment. Each step sends few request
    sudo collect-prices-run match suggest --source avril
    ```
 
-   For Maxi, Provigo, IGA, Metro and Super C, the site's own search finds them. The collect timer runs these searches after each price run, a few per day, within their own budget (`docs/politeness.md`, section 10.4). You can also start them by hand:
+   For Maxi, Provigo, IGA, Metro and Super C, the site's own search finds them. Start them by hand. They stay within their own budget (`docs/politeness.md`, section 10.4). During the matching phase only, `[discovery] enabled = true` also makes the collect timer run a few searches after each price run:
 
    ```sh
    sudo collect-prices-run match search --source maxi_verdun
