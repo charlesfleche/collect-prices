@@ -26,7 +26,7 @@ Scenario: the defaults have only `statcan`. The orchestrator says the stores mov
 
 Fix: add the stores of the si review: Avril, Maxi 8662, Provigo 8807, IGA 8639 and 8366, Metro 51, Super C 572 enabled, and Super C 6171 disabled. Keep the keys of `config.example.toml`. Then the review of that change is only a diff of the list.
 
-Developer answer:
+Developer answer: Fixed in 0ca323e of ansible-automation: the role defaults now hold Avril, StatCan, Maxi 8662, Provigo 8807, IGA 8639 and 8366, Metro 51 and Super C 572 enabled, Super C 6171 disabled, and the manual Adonis Verdun, with the keys of config.example.toml.
 
 ## Questions
 
@@ -34,7 +34,7 @@ Developer answer:
 
 The role compares the inventory name. The program compares `platform.node()` with `run_on`. Does srv1 return exactly `srv1`, not a full domain name? If the names differ, every group is skipped. That is safe, but nothing is collected. Add an assert on `ansible_hostname`, or run `hostname` on srv1 once.
 
-Developer answer:
+Developer answer: The hostname role of ansible-automation sets the host name to the inventory name, srv1. Also fixed in 64079cb: the role asserts that ansible_facts['nodename'] (the value of platform.node()) is collect_prices_run_on, so a different name fails the converge instead of skipping every store.
 
 ## Matching phase
 
