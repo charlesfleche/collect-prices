@@ -10,7 +10,14 @@ from urllib.parse import urlsplit
 
 from collect_prices import db
 from collect_prices.config import SourceConfig
-from collect_prices.http import HTML_ACCEPT, HostStopped, RequestFailed, Response, SourceSpec
+from collect_prices.http import (
+    HTML_ACCEPT,
+    HostStopped,
+    RequestFailed,
+    Response,
+    SourceSpec,
+    Unreadable,
+)
 from collect_prices.http.clock import previous_iso_week
 from collect_prices.scheduler import SourceJob, Task, finish_task, match_candidates
 from collect_prices.sources.base import SourceContext, Unparsable
@@ -126,7 +133,7 @@ class WebAdapter(ABC):
         except Unparsable as error:
             # The validators are not kept: next week asks in full (politeness 10.2).
             client.report_unparsable(spec, task.url, response.body)  # may trip the breaker
-            raise RequestFailed(f"unparsable page {task.url}: {error}") from error
+            raise Unreadable(f"unparsable page {task.url}: {error}") from error
         client.report_parsed(spec)
         stored_id = _source_product_id(conn, task.product_id)
         if info.source_product_id != stored_id:

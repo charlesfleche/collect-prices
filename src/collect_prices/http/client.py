@@ -524,6 +524,17 @@ class PoliteClient:
         log.warning(
             "unparsable source=%s url=%s raw=%s streak=%d", source.key, mask_url(url), path, streak
         )
+        # One open incident per URL, for the quality page (smoke test 1, B4).
+        open_one = self._conn.execute(
+            """SELECT 1 FROM incidents WHERE source = ? AND url = ? AND kind = 'unparsable'
+                 AND acknowledged = 0""",
+            (source.key, mask_url(url)),
+        ).fetchone()
+        if open_one is None:
+            self._incident(
+                source.key, _host(url), url, "unparsable",
+                signature=f"{streak} unparsable in a row", raw_path=path,
+            )  # fmt: skip
         if streak >= UNPARSABLE_STREAK_LIMIT:
             self._trip(
                 source,

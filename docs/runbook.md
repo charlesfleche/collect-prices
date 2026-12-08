@@ -44,7 +44,7 @@ The `kind` column says what happened:
 | --- | --- | --- |
 | `breaker`, `blocked`, `challenge` | The site refused the collector (401, 403, 429, a CAPTCHA or a challenge page). The breaker is open. | Read "The breaker tripped". |
 | `robots_disallow`, `robots_status`, `robots_unreachable` and the other `robots_` kinds | robots.txt disallows the page, or the collector cannot read robots.txt. Since 2026-12-06, robots.txt is a hint only (`docs/politeness.md`, section 4). | Read robots.txt of the site in your browser. A newly disallowed path often means that the site watches it. |
-| `unparsable` | A page did not give one product with one price. Three in a row trip the breaker. | Read "Check a real page against the parser". |
+| `unparsable` | A page did not give one product with one price. One open incident per page. The task waits for the next week. Three unparsable pages in a row trip the breaker. | Read "Check a real page against the parser". |
 | `gone` | The product page answered 404 or 410 two weeks in a row. | Find the new page of the product, or remove the match. |
 | `moved`, `identity` | The page now redirects to another product, or shows another product. | Check the URL in your browser. Correct the matches file. |
 | `many_gone` | 5 product pages of the source are gone in one run. The source stopped for that run. | The site probably changed its URLs. Run `match suggest` after 30 days, or find the new URLs by hand. |

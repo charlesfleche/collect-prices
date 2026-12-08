@@ -15,6 +15,7 @@ from collect_prices.http.errors import (
     HostStopped,
     NetworkError,
     RequestFailed,
+    Unreadable,
 )
 from collect_prices.http.groups import site_group
 
@@ -32,5 +33,6 @@ __all__ = [
     "SourceSpec",
     "SystemClock",
     "Transport",
+    "Unreadable",
     "site_group",
 ]

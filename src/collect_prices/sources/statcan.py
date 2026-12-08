@@ -8,7 +8,7 @@ almost nothing. The zip is larger than a page, so this source has its own body l
 from typing import ClassVar
 
 from collect_prices import statcan
-from collect_prices.http import RequestFailed, SourceSpec
+from collect_prices.http import SourceSpec, Unreadable
 from collect_prices.scheduler import SourceJob, Task
 from collect_prices.sources.base import SourceContext
 
@@ -43,7 +43,7 @@ class StatcanAdapter:
             # The validators are not kept, so next week asks in full (politeness 10.2).
             # It counts for the breaker (politeness 9.1).
             client.report_unparsable(spec, task.url, response.body)
-            raise RequestFailed(f"table 18-10-0245-01: {error}") from error
+            raise Unreadable(f"table 18-10-0245-01: {error}") from error
         client.save_validators(response)
         client.report_parsed(spec)
         return "done"

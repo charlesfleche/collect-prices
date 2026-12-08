@@ -27,3 +27,8 @@ class HostStopped(NetworkError):
 class RequestFailed(NetworkError):
     """The request got no usable answer: 5xx after retries, another 4xx, too large,
     too many redirects. The task fails."""
+
+
+class Unreadable(RequestFailed):
+    """The answer came, but the adapter cannot read it. The task fails for the rest
+    of the ISO week: asking again the same day gets the same page (smoke test 1, B5)."""

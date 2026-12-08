@@ -29,7 +29,7 @@ from urllib.parse import urlsplit
 
 from collect_prices import db
 from collect_prices.config import ConfigError, SourceConfig
-from collect_prices.http import PoliteClient, RequestFailed, SourceSpec
+from collect_prices.http import PoliteClient, SourceSpec, Unreadable
 from collect_prices.http.clock import MONTREAL
 from collect_prices.scheduler import SourceJob, Task, finish_task, match_candidates
 from collect_prices.sources.base import SourceContext, Unparsable
@@ -259,7 +259,7 @@ class IgaAdapter:
             except Unparsable as error:
                 context.client.report_unparsable(spec, QUERIES, json.dumps(hit).encode())
                 if task_id == task.id:
-                    raise RequestFailed(f"unparsable product {number}: {error}") from error
+                    raise Unreadable(f"unparsable product {number}: {error}") from error
                 continue
             self._record(context, task_id, info, reading, now)
             if task_id == task.id:
@@ -292,7 +292,7 @@ class IgaAdapter:
             hits = json.loads(response.body)["results"][0]["hits"]
         except (ValueError, KeyError, IndexError, TypeError) as error:
             context.client.report_unparsable(spec, QUERIES, response.body)
-            raise RequestFailed(f"unparsable Algolia answer: {error}") from error
+            raise Unreadable(f"unparsable Algolia answer: {error}") from error
         return {hit.get("articleNumber"): hit for hit in hits if isinstance(hit, dict)}
 
     def _record(

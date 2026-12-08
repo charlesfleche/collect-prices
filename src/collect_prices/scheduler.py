@@ -33,6 +33,7 @@ from collect_prices.http import (
     PoliteClient,
     RequestFailed,
     SourceSpec,
+    Unreadable,
 )
 from collect_prices.http.clock import MONTREAL, iso_week, local, week_end
 
@@ -309,9 +310,12 @@ def _set_state(
     )
 
 
-def _fail(conn: sqlite3.Connection, task: Task, now: datetime, reason: str) -> None:
-    """A failed task goes back to pending once in the week; the second failure stays."""
-    state = "pending" if task.failures == 0 else "failed"
+def _fail(
+    conn: sqlite3.Connection, task: Task, now: datetime, reason: str, *, final: bool = False
+) -> None:
+    """A failed task goes back to pending once in the week; the second failure stays.
+    ``final``: an unreadable page fails at once, until the next week (smoke test 1, B5)."""
+    state = "pending" if task.failures == 0 and not final else "failed"
     conn.execute(
         """UPDATE tasks SET state = ?, failures = failures + 1, reason = ?, updated_at = ?
            WHERE id = ?""",
@@ -349,6 +353,10 @@ def run_plan(
             break
         except Disallowed as error:
             _set_state(conn, task, "skipped", clock.now(), str(error))
+            result.failed += 1
+            continue
+        except Unreadable as error:
+            _fail(conn, task, clock.now(), str(error), final=True)
             result.failed += 1
             continue
         except RequestFailed as error:

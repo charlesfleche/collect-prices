@@ -234,10 +234,19 @@ def test_unparsable_page_fails_the_task_and_counts(
     conn = connect(config)
     assert conn.execute("SELECT unparsable_in_row FROM source_state").fetchone()[0] == 1
     task = conn.execute("SELECT state, reason FROM tasks").fetchone()
-    assert task["state"] == "pending"  # back once, as any failure (politeness 6.2)
+    # Not again this week: the same page would not parse (smoke test 1, B5).
+    assert task["state"] == "failed"
     assert "unparsable" in task["reason"]
     assert conn.execute("SELECT count(*) FROM observations").fetchone()[0] == 0
     assert conn.execute("SELECT status FROM runs").fetchone()[0] == "partial"
+    # One open incident for the quality page (smoke test 1, B4), not one per run.
+    rows = conn.execute("SELECT kind, url, raw_path FROM incidents").fetchall()
+    assert [(row["kind"], row["url"]) for row in rows] == [("unparsable", MILK)]
+    assert rows[0]["raw_path"]
+    conn.close()
+    requests = len(web.urls())
+    operations.collect(config, env)
+    assert len(web.urls()) == requests  # the failed task waits for next week
 
 
 def test_removed_match_leaves_the_list(
