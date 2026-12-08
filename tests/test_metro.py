@@ -44,6 +44,14 @@ def test_real_product_page(body: bytes, store: str, regular: str) -> None:
     assert reading.shelf_price == Decimal("6.99")
     assert reading.on_sale and reading.regular_price == Decimal(regular)
     assert reading.note is not None and "9 décembre 2026" in reading.note
+    assert reading.store_id == store  # review m8 B1
+
+
+def test_a_page_of_another_store_is_refused() -> None:
+    source = SourceConfig("superc_atwater", True, adapter="metro", store_id="572")
+    MetroAdapter().parse_page(source, URL, SUPERC)
+    with pytest.raises(Unparsable, match="store 100, not 572"):
+        MetroAdapter().parse_page(source, URL, METRO)
 
 
 def test_unparsable() -> None:
@@ -81,6 +89,11 @@ def test_the_store_is_set_once_when_the_page_shows_another() -> None:
     response = adapter.fetch(context, spec, URL)
     assert store_of(response.body) == "572"
     assert [call[0] for call in client.calls] == ["GET", "POST", "GET"]
+    # Never conditional: a 304 would skip the store check (review m8 Q2).
+    assert [call[2].get("conditional") for call in client.calls if call[0] == "GET"] == [
+        False,
+        False,
+    ]
     post = client.calls[1]
     assert post[1] == "https://www.superc.ca/stores/my-store/572"
     assert post[2]["headers"]["X-Requested-With"] == "XMLHttpRequest"

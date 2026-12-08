@@ -11,7 +11,7 @@ from collect_prices.config import ConfigError, SourceConfig
 from collect_prices.http import site_group
 from collect_prices.sources import ADAPTERS
 from collect_prices.sources.base import Unparsable
-from collect_prices.sources.pcexpress import PcExpressAdapter
+from collect_prices.sources.pcexpress import PcExpressAdapter, store_evidence
 
 REAL = Path(__file__).parent / "fixtures" / "real"
 ADAPTER = PcExpressAdapter()
@@ -54,6 +54,19 @@ def test_real_product_answer(banner: str) -> None:
     assert reading.shelf_price == Decimal("4.6")
     assert not reading.on_sale and reading.regular_price is None
     assert reading.in_stock
+    assert reading.store_id == store  # the store of the request (review m8 B1)
+
+
+def test_an_answer_that_names_another_store_is_refused() -> None:
+    data = json.loads((REAL / "maxi" / "pcx-product-20137611_EA-store8662.json").read_bytes())
+    assert store_evidence(data) == {}  # the real answers name no store
+    data["offers"][0]["storeId"] = "1234"
+    assert store_evidence(data) == {".offers[0].storeId": "1234"}
+    with pytest.raises(Unparsable, match="another store than 8662"):
+        ADAPTER.parse_page(MAXI, PAGE, json.dumps(data).encode())
+    data["offers"][0]["storeId"] = "8662"
+    _info, reading = ADAPTER.parse_page(MAXI, PAGE, json.dumps(data).encode())
+    assert reading.store_id == "8662"
 
 
 def test_sale_and_sold_by_weight() -> None:

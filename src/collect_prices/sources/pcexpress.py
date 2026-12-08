@@ -58,6 +58,34 @@ def _decimal(value: Any, what: str) -> Decimal:
     return number
 
 
+_STORE_KEYS = frozenset({"storeid", "store_id", "pickuplocationid", "locationid"})
+
+
+def store_evidence(data: Any, path: str = "") -> dict[str, str]:
+    """Every field of the answer that names a store or a pickup location, by path.
+
+    The real answers of 2026-12 have none (``storeId`` is absent or null), so the
+    store of an observation is the store of the request. If the API adds such a
+    field, the adapter checks it (review m8 B1).
+    """
+    found: dict[str, str] = {}
+    if isinstance(data, dict):
+        for key, value in data.items():
+            where = f"{path}.{key}"
+            if str(key).lower() in _STORE_KEYS and isinstance(value, (str, int)):
+                found[where] = str(value)
+            elif str(key).lower() == "pickuplocation" and isinstance(value, dict):
+                for inner in ("id", "storeId", "locationId"):
+                    if isinstance(value.get(inner), (str, int)):
+                        found[f"{where}.{inner}"] = str(value[inner])
+            else:
+                found.update(store_evidence(value, where))
+    elif isinstance(data, list):
+        for index, value in enumerate(data):
+            found.update(store_evidence(value, f"{path}[{index}]"))
+    return found
+
+
 class PcExpressAdapter(WebAdapter):
     name = "pcexpress"
     hosts: ClassVar[frozenset[str]] = frozenset({"api.pcexpress.ca"})
@@ -113,9 +141,16 @@ class PcExpressAdapter(WebAdapter):
 
     def parse_page(self, store: SourceConfig, url: str, body: bytes) -> tuple[ProductInfo, Reading]:
         info, reading = self.parse(url, body)
-        banner, _key, _store = self._options(store)
+        banner, _key, store_id = self._options(store)
+        try:
+            evidence = store_evidence(json.loads(body))
+        except ValueError:
+            evidence = {}
+        other = {path: value for path, value in evidence.items() if value != store_id}
+        if other:
+            raise Unparsable(f"the answer names another store than {store_id}: {other}")
         link = f"https://{BANNERS[banner]}/fr/p/{info.source_product_id}"
-        return replace(info, url=link), reading
+        return replace(info, url=link), replace(reading, store_id=store_id)
 
     def parse(self, url: str, body: bytes) -> tuple[ProductInfo, Reading]:
         try:

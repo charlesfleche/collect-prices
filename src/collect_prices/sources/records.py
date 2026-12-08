@@ -37,10 +37,32 @@ class Reading:
     unit_price_text: str | None = None
     in_stock: bool | None = None
     note: str | None = None
+    # The store that the answer shows, or that the request named (review m8 B1).
+    store_id: str | None = None
+
+
+class StoreChanged(ValueError):
+    """The configuration gives another store to a source key that has observations."""
 
 
 def ensure_source(conn: sqlite3.Connection, source: SourceConfig) -> int:
-    """Insert or update the ``sources`` row of a configured source; return its id."""
+    """Insert or update the ``sources`` row of a configured source; return its id.
+
+    A source key is one store. A new store id for a key with observations would mix
+    two stores in one series of prices, so it is refused: give the new store a new
+    key (review m8 B1).
+    """
+    known = conn.execute(
+        """SELECT s.website_store_id FROM sources s WHERE s.key = ?
+             AND EXISTS (SELECT 1 FROM products p JOIN observations o ON o.product_id = p.id
+                         WHERE p.source_id = s.id)""",
+        (source.key,),
+    ).fetchone()
+    if known is not None and known[0] is not None and known[0] != source.store_id:
+        raise StoreChanged(
+            f"sources.{source.key}: store_id {source.store_id} is not {known[0]}, the store"
+            " of its observations. Give the new store a new source key."
+        )
     return conn.execute(
         """INSERT INTO sources (key, banner, store_name, address, website_store_id)
            VALUES (?, ?, ?, ?, ?)
@@ -143,8 +165,8 @@ def record_observation(
              multibuy_count, multibuy_total_cents, multibuy_text,
              unit_price, unit_price_basis, unit_price_text,
              size_text, size_amount, size_unit, size_pieces,
-             normalized_price_cents, normalization_unit, in_stock, note)
-           VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             normalized_price_cents, normalization_unit, in_stock, note, store_id)
+           VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (product_id, observed_at) DO NOTHING
            RETURNING id""",
         (
@@ -162,6 +184,7 @@ def record_observation(
             normalized, norm_unit,
             None if reading.in_stock is None else int(reading.in_stock),
             reading.note,
+            reading.store_id,
         ),
     ).fetchone()  # fmt: skip
     return None if row is None else row[0]
@@ -175,7 +198,7 @@ def copy_last_observation(
         "shelf_price_cents, shelf_price_text, regular_price_cents, on_sale, multibuy_count,"
         " multibuy_total_cents, multibuy_text, unit_price, unit_price_basis, unit_price_text,"
         " size_text, size_amount, size_unit, size_pieces, normalized_price_cents,"
-        " normalization_unit, in_stock"
+        " normalization_unit, in_stock, store_id"
     )
     cursor = conn.execute(
         f"""INSERT INTO observations (run_id, product_id, observed_at, not_modified, {columns})

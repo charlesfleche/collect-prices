@@ -303,6 +303,23 @@ def test_broken_matches_file_stops_only_its_source(
     assert connect(config).execute("SELECT status FROM runs").fetchone()[0] == "partial"
 
 
+def test_a_new_store_id_for_a_source_with_observations_is_refused(
+    config: Config, env: operations.Environment, clock: FakeClock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:  # fmt: skip
+    """Review m8 B1: one source key is one store, so a series never mixes two."""
+    first = replace(config, sources={"avril": SourceConfig("avril", True, store_id="1")})
+    operations.collect(first, env)
+    clock.advance(7 * 86400)
+    second = replace(config, sources={"avril": SourceConfig("avril", True, store_id="2")})
+    operations.collect(second, env)
+    assert "Give the new store a new source key" in caplog.text
+    conn = connect(config)
+    assert conn.execute("SELECT count(*) FROM observations").fetchone()[0] == 1
+    assert conn.execute("SELECT website_store_id FROM sources").fetchone()[0] == "1"
+    assert conn.execute("SELECT status FROM runs ORDER BY id DESC").fetchone()[0] == "partial"
+
+
 def test_dry_run_reads_the_matches_and_changes_nothing(
     config: Config,
     env: operations.Environment,

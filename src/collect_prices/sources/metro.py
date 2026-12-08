@@ -97,9 +97,10 @@ class MetroAdapter(WebAdapter):
         another one (13.9). If the store is still wrong after that, stop the source."""
         client = context.client
         wanted = self._store_id(context.source)
-        response = client.get(spec, url)
+        # Never conditional: a 304 has no page, so no store to check (review m8 Q2).
+        response = client.get(spec, url, conditional=False)
         if response.status != 200:
-            return response  # a 304 keeps the store of the last reading; 404 is gone
+            return response  # 404 is gone
         shown = store_of(response.body)
         if shown == wanted:
             return response
@@ -187,7 +188,14 @@ class MetroAdapter(WebAdapter):
             regular_price=regular,
             on_sale=on_sale,
             note=note,
+            store_id=store_of(body),
         )
+        return info, reading
+
+    def parse_page(self, store: SourceConfig, url: str, body: bytes) -> tuple[ProductInfo, Reading]:
+        info, reading = self.parse(url, body)
+        if reading.store_id != store.store_id:  # fetch checked it; a second guard
+            raise Unparsable(f"the page shows store {reading.store_id}, not {store.store_id}")
         return info, reading
 
     def search(

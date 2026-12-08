@@ -254,9 +254,9 @@ def _collect(
             for position, source in enumerate(enabled):
                 try:
                     job = _prepare_source(conn, config, source, client, run_id)
-                except matches.MatchError as error:
-                    # A broken matches file stops its source only.
-                    log.error("matches source=%s %s", source.key, error)
+                except (matches.MatchError, records.StoreChanged) as error:
+                    # A broken matches file or a changed store stops its source only.
+                    log.error("source=%s %s", source.key, error)
                     errors += 1
                     continue
                 if job is None:

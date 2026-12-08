@@ -15,6 +15,7 @@ from collect_prices import db, operations
 from collect_prices.basket import load_basket
 from collect_prices.config import DEFAULT_BASKET_CSV, Config, NetworkConfig, SourceConfig
 from collect_prices.http import site_group
+from collect_prices.sources.base import Unparsable
 from collect_prices.sources.iga import QUERIES, IgaAdapter, parse_hit
 
 REAL = Path(__file__).parent / "fixtures" / "real" / "iga"
@@ -51,6 +52,18 @@ def test_real_hit_with_a_sale() -> None:
     after = datetime.fromtimestamp(promotion["endDate"] + 86400, UTC)
     _info, reading = parse_hit(hit, after)
     assert not reading.on_sale and reading.shelf_price == Decimal("13.29")
+
+
+def test_a_hit_of_another_store_is_refused() -> None:
+    """Review m8 B1: the hit names its store; only the configured one is accepted."""
+    hit = dict(SEARCH["results"][0]["hits"][0])
+    now = datetime(2026, 12, 7, tzinfo=UTC)
+    _info, reading = parse_hit(hit, now, "8639")
+    assert reading.store_id == "8639"
+    with pytest.raises(Unparsable, match="not of store 8639"):
+        parse_hit(hit | {"storeId": "9999"}, now, "8639")
+    with pytest.raises(Unparsable, match="not of store 8639"):
+        parse_hit(hit | {"objectID": "577689_EA_9999"}, now, "8639")
 
 
 def test_one_request_reads_a_batch(tmp_path: Path) -> None:
@@ -93,6 +106,8 @@ def test_one_request_reads_a_batch(tmp_path: Path) -> None:
     states = conn.execute("SELECT state, count(*) FROM tasks GROUP BY state").fetchall()
     assert [tuple(row) for row in states] == [("done", 3)]
     assert conn.execute("SELECT count(*) FROM observations").fetchone()[0] == 3
+    stores = conn.execute("SELECT DISTINCT store_id FROM observations").fetchall()
+    assert [row[0] for row in stores] == ["8639"]
 
 
 def test_missing_options() -> None:

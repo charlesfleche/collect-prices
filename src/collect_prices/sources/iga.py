@@ -80,10 +80,24 @@ def _active_sale(hit: dict[str, Any], now: datetime) -> tuple[Decimal | None, st
     return None, "; ".join(notes) or None
 
 
-def parse_hit(hit: dict[str, Any], now: datetime) -> tuple[ProductInfo, Reading]:
+def hit_store(hit: dict[str, Any]) -> str | None:
+    """The store of a hit: ``storeId``, also the end of ``objectID`` (577689_EA_8639)."""
+    store = hit.get("storeId")
+    return None if store is None else str(store)
+
+
+def parse_hit(
+    hit: dict[str, Any], now: datetime, store: str | None = None
+) -> tuple[ProductInfo, Reading]:
+    """Read one hit. With ``store``, a hit of another store is refused (review m8 B1)."""
     number, name = hit.get("articleNumber"), hit.get("name")
     if not isinstance(number, str) or not isinstance(name, str):
         raise Unparsable("no articleNumber or name")
+    shown = hit_store(hit)
+    if store is not None:
+        object_id = str(hit.get("objectID") or "")
+        if shown != store or not object_id.endswith(f"_{store}"):
+            raise Unparsable(f"hit of store {shown} ({object_id}), not of store {store}")
     regular = _decimal(hit.get("price"), "price")
     size_text = None
     if hit.get("uom") == "KG":
@@ -107,6 +121,7 @@ def parse_hit(hit: dict[str, Any], now: datetime) -> tuple[ProductInfo, Reading]
         on_sale=sale is not None,
         in_stock=hit.get("inStock") if isinstance(hit.get("inStock"), bool) else None,
         note=note,
+        store_id=shown,
     )
     return info, reading
 
@@ -169,6 +184,7 @@ class IgaAdapter:
             raise ValueError(f"task {task.id} has no product")
         batch = {mine[0]: task.id, **{row[1]: row[0] for row in others}}
         hits = self._query(context, spec, list(batch))
+        store = self._options(context.source)[2]
         now = context.client.clock.now()
         found = None
         for number, task_id in batch.items():
@@ -176,7 +192,7 @@ class IgaAdapter:
             if hit is None:
                 continue
             try:
-                info, reading = parse_hit(hit, now)
+                info, reading = parse_hit(hit, now, store)
             except Unparsable as error:
                 context.client.report_unparsable(spec, QUERIES, json.dumps(hit).encode())
                 if task_id == task.id:
