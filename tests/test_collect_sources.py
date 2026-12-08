@@ -183,15 +183,23 @@ def test_a_redirect_to_another_product_records_nothing(
 
 
 def test_a_renamed_slug_of_the_same_product_is_read(
-    config: Config, env: operations.Environment, web: FakeWeb, caplog: pytest.LogCaptureFixture
-) -> None:
+    config: Config, env: operations.Environment, web: FakeWeb, caplog: pytest.LogCaptureFixture,
+    clock: FakeClock,
+) -> None:  # fmt: skip
     renamed = "https://avril.ca/fr/lait-partiellement-ecreme-2-4-l-200111-1.html"
     web.routes[MILK] = redirect(renamed)
     web.routes[renamed] = page("jsonld")
     operations.collect(config, env)
     conn = connect(config)
     assert conn.execute("SELECT count(*) FROM observations").fetchone()[0] == 1
-    assert "update the matches file" in caplog.text
+    # Politeness 10.1: the match keeps the new URL, with no warning (smoke test 1, B2).
+    assert conn.execute("SELECT url FROM products").fetchone()[0] == renamed
+    assert not [r for r in caplog.records if r.levelname == "WARNING" and "renamed" in r.message]
+    conn.close()
+    clock.advance(7 * 86400)
+    before = len(web.urls())
+    operations.collect(config, env)
+    assert web.urls()[before:].count(MILK) == 0  # next week asks the new URL directly
 
 
 def test_a_page_of_another_product_at_the_same_url_records_nothing(

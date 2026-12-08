@@ -173,12 +173,13 @@ class WebAdapter(ABC):
             return False
         same = self.product_id_from_url(final_url) == _source_product_id(conn, task.product_id)
         if same:
-            log.warning(
-                "renamed source=%s url=%s now=%s: update the matches file",
-                task.source,
-                task.url,
-                final_url,
-            )
+            # The match keeps the new URL, so later reads cost one request, not two
+            # (politeness 10.1, smoke test 1, B2). Next week's task uses it.
+            log.info("renamed source=%s url=%s now=%s", task.source, task.url, final_url)
+            with db.transaction(conn):
+                conn.execute(
+                    "UPDATE products SET url = ? WHERE id = ?", (final_url, task.product_id)
+                )
         return same
 
 
