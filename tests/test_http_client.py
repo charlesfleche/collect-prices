@@ -15,7 +15,7 @@ import pytest
 from fakes import START, FakeClock, FakeWeb, html, robots
 
 from collect_prices import db
-from collect_prices.config import Config, NetworkConfig
+from collect_prices.config import Config, DiscoveryConfig, NetworkConfig
 from collect_prices.http import (
     Blocked,
     BudgetExhausted,
@@ -23,6 +23,7 @@ from collect_prices.http import (
     PoliteClient,
     RequestFailed,
     SourceSpec,
+    site_group,
 )
 from collect_prices.http.client import mask_url, parse_retry_after
 
@@ -975,6 +976,40 @@ def test_a_source_can_raise_its_own_body_limit(env: Env) -> None:
         assert client._body_limit(huge) == 20 * 1024 * 1024
         with pytest.raises(RequestFailed, match="too_large"):
             client.get(AVRIL, PAGE2)
+
+
+def _logged(env: Env, host: str, purpose: str, count: int, *, hours_ago: float = 0) -> None:
+    at = db.format_timestamp(env.clock.now() - timedelta(hours=hours_ago))
+    run_id = env.conn.execute(
+        "INSERT INTO runs (command, started_at) VALUES ('test', ?) RETURNING id", (at,)
+    ).fetchone()[0]
+    env.conn.executemany(
+        """INSERT INTO http_requests (run_id, source, host, site_group, url, started_at,
+           status, attempt, slept_ms, is_robots, purpose)
+           VALUES (?, 's', ?, ?, ?, ?, 200, 0, 0, 0, ?)""",
+        [(run_id, host, site_group(host), f"https://{host}/{n}", at, purpose)
+         for n in range(count)],
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("host", "per_day"), [("www.metro.ca", 5), ("www.superc.ca", 5), ("www.iga.ca", 20)]
+)
+def test_the_metro_group_searches_less(env: Env, host: str, per_day: int) -> None:
+    """Politeness 10.4 after the incident of 2026-12-08: 5 searches a day and 25 a
+    week for the metro group, and none after 20 of its requests in 24 hours."""
+    limits = DiscoveryConfig()
+    metro = per_day == 5
+    with env.client(purpose="search") as client:
+        assert client.search_budget_left(host, limits) == min(10, per_day)
+        _logged(env, host, "search", 3, hours_ago=2)
+        assert client.search_budget_left(host, limits) == min(10, per_day - 3)
+        _logged(env, host, "price", 17, hours_ago=12)
+        assert client.search_budget_left(host, limits) == (0 if metro else 10)
+    env.clock.advance(3 * 86400)  # Thursday: the day is new, the ISO week is not
+    _logged(env, host, "search", 21, hours_ago=30)
+    with env.client(purpose="search") as client:
+        assert client.search_budget_left(host, limits) == (1 if metro else 10)
 
 
 def test_hosts_of_one_company_share_delay_budget_and_block(env: Env) -> None:

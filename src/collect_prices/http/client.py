@@ -84,6 +84,10 @@ FAILURE_STREAK_LIMIT = 3
 TIMEOUT_WINDOW = timedelta(hours=1)
 TIMEOUT_PAUSE = timedelta(hours=6)
 _TIMEOUTS = frozenset({"timeout", "total_timeout"})
+# Smaller discovery limits of a group (politeness 10.4): searches per day, per ISO
+# week, and the requests of the group in the last 24 hours above which it does not
+# search. Metro and Super C are behind Cloudflare (incident of 2026-12-08).
+GROUP_SEARCH_LIMITS: dict[str, tuple[int, int, int]] = {"metro": (5, 25, 20)}
 UNPARSABLE_STREAK_LIMIT = 3
 ROBOTS_STALE_GRACE = timedelta(days=7)
 # probe and match suggest fetch robots.txt at most once per 30 days per host (4).
@@ -491,7 +495,8 @@ class PoliteClient:
 
     def search_budget_left(self, host: str, limits: DiscoveryConfig) -> int:
         """Searches left for the group of ``host`` under the discovery budget (10.4):
-        per run, day and week, and the cap on all the requests of the group today."""
+        per run, day and week, and the cap on all the requests of the group today.
+        ``GROUP_SEARCH_LIMITS`` makes the limits of a group smaller (``metro``)."""
         now = self._clock.now()
         # The day is the calendar day or the last 24 hours, whichever has more.
         since = min(day_start(now), now - timedelta(hours=24))
@@ -516,7 +521,14 @@ class PoliteClient:
             ),
         ).fetchone()
         day, everything = max(day, last_24h), max(everything, everything_24h)
+        per_day, per_week, cap = GROUP_SEARCH_LIMITS.get(
+            site_group(host), (limits.searches_per_day, limits.searches_per_week, 10**9)
+        )
+        if everything_24h >= cap:
+            return 0
         return min(
+            per_day - day,
+            per_week - week,
             limits.searches_per_run - run,
             limits.searches_per_day - day,
             limits.searches_per_week - week,
