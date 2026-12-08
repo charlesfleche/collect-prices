@@ -1,10 +1,10 @@
 # Runbook
 
-This runbook is for the server that runs collect-prices: `pi`, set up by the role `collect_prices` of the `si` repository. Each section starts with the symptom, then gives the commands in order. All commands run on the server.
+This runbook is for the server that runs collect-prices: `srv1`, set up by the role `collect_prices` of the `ansible-automation` repository. Each section starts with the symptom, then gives the commands in order. All commands run on the server.
 
 Terms:
 
-- Source: one store, or Statistics Canada. Its key is the name in `collect_prices_sources` (the role defaults in `si`), for example `avril`.
+- Source: one store, or Statistics Canada. Its key is the name in `collect_prices_sources` (the role variables in `ansible-automation`), for example `avril`.
 - Incident: a row of the `incidents` table. A blocked request, a page that does not parse or a product page that is gone each make one.
 - Breaker (circuit breaker): a switch per source. When it is open, the collector sends no request to the source.
 
@@ -27,7 +27,7 @@ journalctl -u collect-prices-export.service --since "2 days ago"
 sudo collect-prices-run query "SELECT * FROM source_state"
 ```
 
-The report page "Sources and data quality" (`https://prices.charlesfleche.net/quality.html`) shows the last run, the open incidents and the items without a match. The report is written once a day. To write it now, run `sudo systemctl start collect-prices-export.service`.
+The report page "Sources and data quality" (`/var/lib/collect-prices-report/quality.html` on srv1) shows the last run, the open incidents and the items without a match. The report is written once a day. To write it now, run `sudo systemctl start collect-prices-export.service`.
 
 ## Read the incidents
 
@@ -120,7 +120,7 @@ All the data is in the state directory `/var/lib/collect-prices`: the database `
 
 Each day, the export service first runs `collect-prices backup`. The command writes a consistent copy of the database to `/var/lib/collect-prices/backup/collect-prices.sqlite`, checks it, and keeps the latest copy only. The service user owns the copy. Nothing writes the copy until the next export, so a file backup of it is safe.
 
-Back up that file, not the live database. A file copy of the live database is not safe: the backup tool reads the database and its WAL file at different moments, and the pair can then be inconsistent. On `pi`, the borgmatic backup `collect-prices` of `si` saves the directory `/var/lib/collect-prices/backup` to `/mnt/SEAGATE_5TB/backups/pi/collect-prices.borg`. The README of `si`, section "Restore the grocery prices", shows how to extract the copy.
+Back up that file, not the live database. A file copy of the live database is not safe: the backup tool reads the database and its WAL file at different moments, and the pair can then be inconsistent. srv1 is not a borgmatic backup source yet, so the copy stays on srv1. If the owner adds srv1 to `backup_sources`, the role adds a borgmatic snippet that saves only `/var/lib/private/collect-prices/backup`.
 
 To make a copy now:
 

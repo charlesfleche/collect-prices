@@ -93,29 +93,28 @@
 #                 Use a profile not older than about 6 months, never a _macos one.
 #   run_on        the host name of the only machine that reads the group (section 5).
 #                 A collect on another machine skips the group.
-# Production runs every group on the host "pi" (docs/politeness.md 5). srv1 is a
-# fallback that only the owner decides to use. To try curl_cffi for a group whose
+# Production runs every group on the host "srv1" (docs/politeness.md 5). To try curl_cffi for a group whose
 # API refuses the neutral User-Agent, change its backend line only.
 [groups.loblaw]
 backend = "httpx"
-run_on = "pi"
+run_on = "srv1"
 
 [groups.sobeys]
 backend = "httpx"
-run_on = "pi"
+run_on = "srv1"
 
 [groups.metro]
 backend = "curl_cffi"
 impersonate = "chrome152"
-run_on = "pi"
+run_on = "srv1"
 
 [groups.avril]
 backend = "httpx"
-run_on = "pi"
+run_on = "srv1"
 
 [groups.statcan]
 backend = "httpx"
-run_on = "pi"
+run_on = "srv1"
 
 [schedule]
 # The OnCalendar times of the systemd timer, America/Montreal. The scheduler counts

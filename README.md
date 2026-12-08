@@ -45,18 +45,18 @@ Development: `git config core.hooksPath .githooks` once per clone. Each commit t
 
 ## Install on the server
 
-Production runs on `pi`, a Raspberry Pi 4 (arm64, Raspberry Pi OS trixie) at home. The role `collect_prices` of the owner's infrastructure repository `si` (a sibling checkout, `../si`) installs it. The README of `si`, section "Grocery prices", describes the units, and its role defaults hold the list of stores (`collect_prices_sources`). The report is at `https://prices.charlesfleche.net`.
+Production runs on `srv1`, a server of Le Détour (x86_64, Debian 13). The role `collect_prices` of the infrastructure repository `ansible-automation` (a sibling checkout, `../ansible-automation`) installs it. Everything about collect-prices is in that role folder, `roles/collect_prices/`. Its `README.md` describes the units and the first deployment, and its variables hold the list of stores (`collect_prices_sources`).
 
 The server builds nothing, and it cannot read this private repository. You build on your machine, and the role copies the result:
 
-1. On your machine, run `deploy/build.sh`. It writes the wheel and `requirements.txt` (pinned with hashes by `uv.lock`) to `dist/`. The role reads `../collect-prices/dist` from the directory of the playbook of `si`, so keep the two repositories side by side.
-2. In `si`, test in the molecule VMs first: `uv run --group molecule molecule converge -- --tags collect-prices`, then `molecule verify`. The VMs keep only the manual stores, so no request leaves them.
-3. Deploy: `uv run ansible-playbook playbook.yml --limit pi --tags collect-prices`.
+1. On your machine, run `deploy/build.sh`. It writes the wheel and `requirements.txt` to `dist/`. `requirements.txt` pins the dependencies of `uv.lock` and the wheel itself, with their hashes. The role reads `../collect-prices/dist` from the directory of the playbook, so keep the two repositories side by side.
+2. In `ansible-automation/roles/collect_prices`, run `uv run molecule test`. It uses a VM of its own, `cp-srv1`, with only a manual store, so no request leaves it.
+3. Deploy: `uv run ansible-playbook playbook.yml --limit srv1 --tags collect_prices`. For the first deployment, set `collect_prices_requests_per_run: 5`.
 
-On `pi`, the role installs the program in `/usr/local/lib/collect-prices/venv` with uv, and the configuration in `/etc/collect-prices/config.toml`. The services run as the system user `collect-prices`. The database is `/var/lib/collect-prices/collect-prices.sqlite`.
+On `srv1`, the role installs the program in `/opt/collect-prices/venv`, and the configuration in `/etc/collect-prices/config.toml`. The services run as a systemd dynamic user, `collect-prices`. The database is `/var/lib/collect-prices/collect-prices.sqlite`.
 
-- `collect-prices-collect.timer` starts the collection 4 times a day at odd minutes, with a random delay. Each run does its share of the work of the week.
-- `collect-prices-export.timer` starts at 03:41. It copies the database for the backups, and writes the report and the xlsx file to `/var/lib/collect-prices-report`, which Caddy serves.
+- `collect-prices-collect.timer` starts the collection 4 times a day at odd minutes, with a random delay. Each run does its share of the work of the week. If a site blocks the collect or a source stops, the run fails with status 3 and Slack gets a message.
+- `collect-prices-export.timer` starts at 03:41. It copies the database for the backups, writes the report and the xlsx file to `/var/lib/collect-prices-report`, and posts a summary to Slack.
 - `collect-prices-run` runs any other command as the service, with the same database: `sudo collect-prices-run <command>`.
 
 `deploy/` keeps a generic version of the role, the units and a Caddy example, for another host. It uses a dynamic user, `/opt/collect-prices/venv` and `/var/www/collect-prices` instead. Only one machine may collect: the household line has one IP address for all its machines (`docs/politeness.md`, section 5).
@@ -127,7 +127,7 @@ Do these steps in order, after the first deployment. Each step sends few request
    sudo systemctl start collect-prices-export.service
    ```
 
-   Then open the report (`https://prices.charlesfleche.net`). The "Sources and data quality" page lists the incidents and the items without a match.
+   Then open the report (`/var/lib/collect-prices-report/index.html` on srv1). The "Sources and data quality" page lists the incidents and the items without a match.
 
 ## Add a store
 
