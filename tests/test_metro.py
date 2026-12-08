@@ -109,6 +109,22 @@ def test_the_deposit_is_split_from_the_size() -> None:
     assert reading.note is not None and "deposit 0.10 $ not included" in reading.note
 
 
+def test_a_product_sold_by_weight_is_read_per_kilogram() -> None:
+    """Smoke test 1, B3: the real page of an apple at Metro 51."""
+    body = (REAL / "metro" / "product-4139-weighted-apple-store51.html").read_bytes()
+    info, reading = MetroAdapter().parse("https://www.metro.ca/a/p/4139", body)
+    assert info.source_product_id == "4139"
+    assert (info.size_text, reading.shelf_price) == ("1 kg", Decimal("6.59"))
+    assert reading.unit_price is not None and reading.unit_price.price == Decimal("6.59")
+    assert reading.note == "sold by weight: about 1.22 $ a piece of about 185 g"
+    assert reading.store_id == "51" and not reading.on_sale
+    no_kg = body.replace(b'title="Kilogramme">kg', b'title="Livre">lb').replace(
+        b"6,59 $ /", b"9,99 $ /"
+    )
+    with pytest.raises(Unparsable, match="per kilogram"):
+        MetroAdapter().parse("https://www.metro.ca/a/p/4139", no_kg)
+
+
 @pytest.mark.parametrize(
     ("change", "error"),
     [

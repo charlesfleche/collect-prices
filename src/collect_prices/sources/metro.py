@@ -32,7 +32,13 @@ from collect_prices.sources.base import SourceContext, Unparsable
 from collect_prices.sources.candidates import Candidate
 from collect_prices.sources.records import ProductInfo, Reading, unit_price_note
 from collect_prices.sources.web import WebAdapter
-from collect_prices.units import UnitParseError, UnitPrice, parse_size, parse_unit_price
+from collect_prices.units import (
+    Quantity,
+    UnitParseError,
+    UnitPrice,
+    parse_size,
+    parse_unit_price,
+)
 
 log = logging.getLogger(__name__)
 
@@ -63,6 +69,11 @@ _SECONDARY = re.compile(
 _DEPOSIT = re.compile(r",?\s*Cons\.\s*([0-9]+,[0-9]{2})\s*\$\s*/\s*emb\.?\s*$")
 # The sale units of a price that the adapter knows: one item.
 KNOWN_SALE_UNITS = frozenset({"Chacun"})
+# A product sold by weight shows "env. ch.": about this much for one piece.
+WEIGHTED_SALE_UNITS = frozenset({"environ", "Chacun"})
+_SALE_UNITS = re.compile(r'<div class="pricing__sale-price[^"]*">(.*?)</div>', re.S)
+_ABBR_TITLE = re.compile(r'<abbr title="([^"]*)"')
+_UNIT_VALUE = re.compile(r'<span class="unit-factor">([0-9]+)</span>\s*(?:&nbsp;)?\s*(k?g)')
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,14 +85,20 @@ class _Prices:
     unit_price_text: str | None
 
 
-def _read_prices(before: str, after: str) -> _Prices:
+def _read_prices(before: str, after: str, *, weighted: bool = False) -> _Prices:
     """The price blocks of the product, in order: a member price and a regular price
     come before ``data-main-price``; the sale unit, the unit price and the end date
     of a sale come after it (review m8 S2)."""
     after = after[:3000]
-    unit = _SALE_UNIT.search(after)
-    if unit is not None and unit[1] not in KNOWN_SALE_UNITS:
-        raise Unparsable(f"price for an unknown sale unit: {unit[1]!r}")
+    if weighted:
+        block = _SALE_UNITS.search(after)
+        titles = set() if block is None else set(_ABBR_TITLE.findall(block[1]))
+        if titles != WEIGHTED_SALE_UNITS:
+            raise Unparsable(f"sold by weight with unknown sale units: {sorted(titles)}")
+    else:
+        unit = _SALE_UNIT.search(after)
+        if unit is not None and unit[1] not in KNOWN_SALE_UNITS:
+            raise Unparsable(f"price for an unknown sale unit: {unit[1]!r}")
     regular = member = None
     if (match := _BEFORE.search(before)) is not None:
         regular = _money(match[1], "regular price")
@@ -97,6 +114,23 @@ def _read_prices(before: str, after: str) -> _Prices:
             unit_price = None
     until_text = None if until is None else html.unescape(until[1]).strip()
     return _Prices(regular, member, until_text, unit_price, text if unit_price else None)
+
+
+def _per_kilogram(
+    piece: Decimal, prices: _Prices, after: str
+) -> tuple[Decimal, str, Quantity, str]:
+    """A product sold by weight (smoke test 1, B3): the price of one piece is an
+    estimate, the price per kilogram is the real one. Read it like IGA's "KG" hits:
+    the price of 1 kg. A sale or a member price on such a page is not known yet."""
+    if prices.regular is not None or prices.member is not None:
+        raise Unparsable("sold by weight with a sale or member price: layout not known yet")
+    unit = prices.unit_price
+    if unit is None or unit.basis != parse_size("1 kg"):
+        raise Unparsable("sold by weight without a price per kilogram")
+    note = f"sold by weight: about {piece} $ a piece"
+    if (value := _UNIT_VALUE.search(after[:3000])) is not None:
+        note += f" of about {value[1]} {value[2]}"
+    return unit.price, "1 kg", parse_size("1 kg"), note
 
 
 def _split_deposit(text: str) -> tuple[str, Decimal | None]:
@@ -221,18 +255,21 @@ class MetroAdapter(WebAdapter):
         price_match = _MAIN_PRICE.search(page, start)
         if not codes or price_match is None:
             raise Unparsable("no product code or no data-main-price")
-        if 'data-is-weighted="true"' in head[-3000:]:
-            # No real page of a product sold by weight yet (review m8 N2).
-            raise Unparsable("sold by weight: this price layout is not known yet")
-        prices = _read_prices(page[start : price_match.start()], page[price_match.start() :])
+        weighted = 'data-is-weighted="true"' in head[-3000:]
+        prices = _read_prices(
+            page[start : price_match.start()], page[price_match.start() :], weighted=weighted
+        )
         size_text, size, deposit, notes = None, None, None, []
-        if (weight := _WEIGHT.search(page, start)) is not None and weight[1]:
+        shelf = _money(price_match[1].replace(".", ","), "data-main-price")
+        if weighted:
+            shelf, size_text, size, note = _per_kilogram(shelf, prices, page[price_match.start() :])
+            notes.append(note)
+        elif (weight := _WEIGHT.search(page, start)) is not None and weight[1]:
             size_text, deposit = _split_deposit(html.unescape(weight[1]))
             try:
                 size = parse_size(size_text)
             except UnitParseError:
                 notes.append(f"size {size_text!r} not understood: no price per unit")
-        shelf = _money(price_match[1].replace(".", ","), "data-main-price")
         if prices.member is not None:
             notes.insert(0, f"member price {prices.member} $")
         if prices.until is not None:
@@ -246,7 +283,7 @@ class MetroAdapter(WebAdapter):
         info = ProductInfo(codes[-1], name, brand, url, size_text, size)
         reading = Reading(
             shelf_price=shelf,
-            shelf_price_text=price_match[1],
+            shelf_price_text=prices.unit_price_text if weighted else price_match[1],
             regular_price=prices.regular,
             # A promo-price class alone is not a sale: the non-member price after a
             # member price has it too (review m8 S2).
