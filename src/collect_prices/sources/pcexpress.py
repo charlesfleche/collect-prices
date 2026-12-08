@@ -112,6 +112,29 @@ def _comparison(prices: Any, kind: Any) -> tuple[UnitPrice | None, str | None]:
     return None, None
 
 
+def _weighted(data: dict[str, Any]) -> bool:
+    """A product priced by weight: ``pricingUnits.weighted``, or a code in _KG."""
+    units = data.get("pricingUnits")
+    weighted = isinstance(units, dict) and units.get("weighted") is True
+    return weighted or str(data.get("code", "")).upper().endswith("_KG")
+
+
+def _per_kilogram(
+    piece: Decimal, unit_price: UnitPrice | None, average: Any
+) -> tuple[Decimal, str]:
+    """The price of 1 kg from the unit price of the answer, and a note."""
+    kilogram = parse_size("1 kg")
+    if unit_price is None or unit_price.basis.dimension != kilogram.dimension:
+        raise Unparsable("sold by weight without a price per mass in comparisonPrices")
+    per_kg = (unit_price.price * kilogram.amount / unit_price.basis.amount).quantize(
+        Decimal("0.01")
+    )
+    note = f"sold by weight: about {piece} $ a piece"
+    if average not in (None, "", 0):
+        note += f" of about {average}"
+    return per_kg, note
+
+
 def _deposit(value: Any) -> Decimal | None:
     if isinstance(value, dict):
         value = value.get("value")
@@ -240,10 +263,18 @@ class PcExpressAdapter(WebAdapter):
         shelf = _decimal(price.get("value"), "price")
         size_text = data.get("packageSize")
         notes = []
+        unit_price, unit_text = _comparison(offer.get("comparisonPrices"), price.get("type"))
         if unit == "kg":
             # Sold by weight: the price is per kilogram.
             size_text = "1 kg"
             notes.append("price per kg (sold by weight)")
+        elif _weighted(data):
+            # Sold by the piece, priced by weight (bananas 20175355001_KG, matching
+            # phase B12): the price of a piece is an estimate, the price per kg is
+            # the real one. Read it like IGA's KG hits and Metro's weighted pages.
+            shelf, note = _per_kilogram(shelf, unit_price, data.get("averageWeight"))
+            size_text = "1 kg"
+            notes.append(note)
         size = None
         if isinstance(size_text, str):
             try:
@@ -261,7 +292,6 @@ class PcExpressAdapter(WebAdapter):
         deposit = _deposit(offer.get("deposit"))
         if deposit is not None:
             notes.append(f"deposit {deposit} $ not included")
-        unit_price, unit_text = _comparison(offer.get("comparisonPrices"), price.get("type"))
         if (check := unit_price_note(shelf, size, unit_price)) is not None:
             notes.append(check)
         info = ProductInfo(code, name, data.get("brand"), url, size_text, size)

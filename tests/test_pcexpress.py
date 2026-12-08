@@ -93,6 +93,33 @@ def test_sale_and_sold_by_weight() -> None:
     assert info.size_text == "1 kg" and reading.note is not None
 
 
+def test_a_piece_priced_by_weight_is_read_per_kilogram() -> None:
+    """Matching phase B12: Maxi bananas 20175355001_KG. The answer is built from the
+    milk fixture with the fields of a weighted product; replace it with the real
+    answer when one is saved."""
+    data = _real()
+    data["code"] = "20175355001_KG"
+    data["packageSize"] = None
+    data["averageWeight"] = "0.18 kg"
+    data["pricingUnits"] = {"type": "SOLD_BY_EACH_PRICED_BY_WEIGHT", "unit": "kg",
+                            "weighted": True}  # fmt: skip
+    offer = data["offers"][0]
+    offer["price"] = {"value": 0.31, "unit": "ch", "quantity": 1, "type": "REGULAR"}
+    offer["comparisonPrices"] = [
+        {"value": 0.79, "unit": "lb", "quantity": 1, "type": "REGULAR"},
+        {"value": 1.74, "unit": "kg", "quantity": 1, "type": "REGULAR"},
+    ]
+    info, reading = ADAPTER.parse(PAGE, json.dumps(data).encode())
+    assert (info.size_text, reading.shelf_price) == ("1 kg", Decimal("1.74"))
+    assert reading.note == "sold by weight: about 0.31 $ a piece of about 0.18 kg"
+    offer["comparisonPrices"] = [{"value": 0.79, "unit": "lb", "quantity": 1}]
+    _info, reading = ADAPTER.parse(PAGE, json.dumps(data).encode())
+    assert reading.shelf_price == Decimal("1.74")  # 0.79 $ / 453.59 g
+    offer["comparisonPrices"] = []
+    with pytest.raises(Unparsable, match="price per mass"):
+        ADAPTER.parse(PAGE, json.dumps(data).encode())
+
+
 def _real() -> dict:
     return json.loads((REAL / "maxi" / "pcx-product-20137611_EA-store8662.json").read_bytes())
 
