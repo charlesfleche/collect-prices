@@ -36,6 +36,8 @@ from collect_prices.runs import AlreadyRunning, process_lock
 
 EXIT_OK = 0
 EXIT_ERROR = 1
+# A collect that ran, but a site blocked it or a source stopped (review si-role S2).
+EXIT_ALARM = 3  # 2 is a usage error of argparse
 
 log = logging.getLogger("collect_prices")
 
@@ -394,7 +396,12 @@ def _collect(args: argparse.Namespace) -> int:
     config = _config(args)
     require_file(config, "collect")
     operations.collect(config, operations.Environment(), dry_run=args.dry_run)
-    return EXIT_OK
+    if args.dry_run:
+        return EXIT_OK
+    alarms = operations.last_collect_alarms(config)
+    for line in alarms:
+        log.error("needs a person: %s", line)
+    return EXIT_ALARM if alarms else EXIT_OK
 
 
 def _probe(args: argparse.Namespace) -> int:

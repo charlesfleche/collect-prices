@@ -6,8 +6,8 @@ import httpx
 import pytest
 from fakes import FakeClock, FakeWeb, robots
 
-from collect_prices import operations
-from collect_prices.cli import EXIT_ERROR, EXIT_OK, main
+from collect_prices import db, operations, runs
+from collect_prices.cli import EXIT_ALARM, EXIT_ERROR, EXIT_OK, main
 from collect_prices.config import load_config
 from collect_prices.runs import process_lock
 
@@ -217,3 +217,23 @@ def test_match_commands(
     (tmp_path / "state" / "candidates" / "iga-iga.csv").write_text("x\n")
     assert main(["--config", str(config), "match", "list", "--candidates"]) == EXIT_OK
     assert "old candidate files" in caplog.text
+
+
+def test_collect_exits_with_3_when_a_site_blocked_it(
+    config: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review si-role S2: the unit fails, so its OnFailure notification goes out."""
+    assert main(["--config", str(config), "init-db"]) == EXIT_OK
+    monkeypatch.setattr("collect_prices.cli.operations.collect", lambda *a, **k: 0)
+    conn = db.open_database(tmp_path / "state" / "collect-prices.sqlite")
+    run = runs.start_run(conn, "collect", FakeClock().now())
+    conn.close()
+    assert main(["--config", str(config), "collect"]) == EXIT_OK
+    conn = db.open_database(tmp_path / "state" / "collect-prices.sqlite")
+    conn.execute(
+        "INSERT INTO incidents (at, run_id, source, kind, signature)"
+        " VALUES ('2026-12-07T00:00:00Z', ?, 'metro_verdun', 'breaker', 'status:403')",
+        (run,),
+    )
+    conn.close()
+    assert main(["--config", str(config), "collect"]) == EXIT_ALARM

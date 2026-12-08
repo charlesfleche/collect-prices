@@ -31,6 +31,8 @@ The report page "Sources and data quality" (`https://prices.charlesfleche.net/qu
 
 ## Read the incidents
 
+`collect` exits with status 3 when its run opened an incident of kind `breaker`, `blocked`, `challenge`, `wrong_store` or `many_gone`. These need a person. The status fails the systemd unit, so its failure notification goes out. The journal has one `needs a person` line per incident.
+
 The open incidents of all the sources:
 
 ```sql

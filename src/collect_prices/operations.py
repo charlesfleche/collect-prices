@@ -4,6 +4,7 @@ The command line parses arguments and calls these functions. Tests call them wit
 fake clock and a fake transport.
 """
 
+import json
 import logging
 import platform
 import random
@@ -93,6 +94,27 @@ def collect(config: Config, env: Environment, *, dry_run: bool = False) -> int:
             return _collect(conn, config, env)
         finally:
             conn.close()
+
+
+# Incidents that need a person: a block or a stop of a source (review si-role S2).
+ALARM_KINDS = ("breaker", "blocked", "challenge", "wrong_store", "many_gone")
+
+
+def last_collect_alarms(config: Config) -> list[str]:
+    """The incidents of ``ALARM_KINDS`` that the last ``collect`` run opened, as
+    "source kind: signature" lines. ``collect`` exits with status 3 when there is one,
+    so the unit fails and its OnFailure notification goes out."""
+    conn = db.open_database(config.database)
+    try:
+        rows = conn.execute(
+            """SELECT source, kind, signature FROM incidents
+               WHERE run_id = (SELECT max(id) FROM runs WHERE command = 'collect')
+                 AND kind IN (SELECT value FROM json_each(?)) ORDER BY id""",
+            (json.dumps(ALARM_KINDS),),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [f"{row[0]} {row[1]}: {row[2]}" for row in rows]
 
 
 def _prepare_source(
