@@ -579,6 +579,36 @@ def benchmark(conn: sqlite3.Connection) -> Table:
     return Table("benchmark", BENCHMARK_COLUMNS, rows)
 
 
+BENCHMARK_MONTHS_BEFORE = 12  # months of StatCan history before the first observation
+
+
+def for_people(tables: Sequence[Table]) -> list[Table]:
+    """The tables of the xlsx file and the Google Sheet: the ``benchmark`` table has
+    only Quebec, from 12 months before the first observation (review testdrive N2:
+    18,408 rows made an 867 KB file). The CSV export keeps the full table."""
+    history_table = next((t for t in tables if t.name == "observations"), None)
+    dates = [] if history_table is None else [row[1] for row in history_table.rows]
+    first = min(dates, default=None)
+    start = None
+    if first is not None:
+        year, month = int(first[:4]), int(first[5:7]) - BENCHMARK_MONTHS_BEFORE
+        while month < 1:
+            year, month = year - 1, month + 12
+        start = f"{year:04d}-{month:02d}"
+    kept = []
+    for table in tables:
+        if table.name == "benchmark":
+            geography, month = table.columns.index("geography"), table.columns.index("month")
+            rows = [
+                row for row in table.rows
+                if row[geography] == "Quebec" and (start is None or row[month] >= start)
+            ]  # fmt: skip
+            kept.append(Table(table.name, table.columns, rows))
+        else:
+            kept.append(table)
+    return kept
+
+
 COMPARISON_COLUMNS = (
     "item_id", "item", "statcan_match", "month", "normalization_unit", "statcan_quebec",
     "statcan_status", "source", "store", "weeks", "store_average", "ratio",

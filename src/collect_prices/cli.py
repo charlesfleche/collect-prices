@@ -527,11 +527,11 @@ def _export(args: argparse.Namespace) -> int:
             for path in export.export_csv(tables, args.directory, args.csv_dialect):
                 print(path)
         elif args.export_command == "xlsx":
-            export.export_xlsx(tables, args.file)
+            export.export_xlsx(dataset.for_people(tables), args.file)
             print(args.file)
         else:
             assert api is not None
-            export.export_gsheet(tables, api)
+            export.export_gsheet(dataset.for_people(tables), api)
             print(f"https://docs.google.com/spreadsheets/d/{config.gsheet.spreadsheet_id}")
         success = True
     finally:

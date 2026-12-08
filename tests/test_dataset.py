@@ -352,3 +352,22 @@ def test_approx_matches_are_not_in_the_ranking_by_default() -> None:
         r["source"]: r for r in as_dicts(dataset.weekly_basket(found, basket_size=2, approx=True))
     }
     assert rows["b"]["items_priced"] == 2 and rows["b"]["compared"]
+
+
+def test_the_people_exports_keep_a_short_benchmark() -> None:
+    """Review testdrive N2: Quebec only, from 12 months before the first reading."""
+    columns = dataset.BENCHMARK_COLUMNS
+
+    def row(geo: str, month: str) -> tuple:
+        values = dict.fromkeys(columns)
+        values.update(geography=geo, month=month)
+        return tuple(values[c] for c in columns)
+
+    bench = dataset.Table("benchmark", columns, [
+        row("Quebec", "2025-11"), row("Quebec", "2025-12"), row("Canada", "2026-01"),
+        row("Quebec", "2026-11"),
+    ])  # fmt: skip
+    found = dataset.history([reading("a", "i0", "1.00")])  # 2026-12-02
+    trimmed = dataset.for_people([found, bench])
+    assert [r[columns.index("month")] for r in trimmed[1].rows] == ["2025-12", "2026-11"]
+    assert trimmed[0] is found and len(bench.rows) == 4

@@ -195,4 +195,4 @@ File: `src/collect_prices/dataset.py:441-468` (`benchmark`).
 
 The `benchmark` sheet has 18,408 rows: every StatCan month since the start of the table, for Quebec and for Canada, for every item. Its XML is 11 MB before compression. All the other sheets together have fewer than 200 rows. Keep the months since the first observation, minus 12 months, and only Quebec, in the xlsx file. Keep the full table in the CSV export. The file then drops to about 50 KB and opens at once on a phone.
 
-Developer answer:
+Developer answer: Fixed. `export xlsx` and `export gsheet` now keep only the Quebec rows of `benchmark`, from 12 months before the first observation (`dataset.for_people`). The CSV export keeps the full StatCan table. `benchmark_comparison` is unchanged.

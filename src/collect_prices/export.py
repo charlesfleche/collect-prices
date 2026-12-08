@@ -2,7 +2,9 @@
 
 Each export holds the same tables (``dataset.all_tables``): ``latest_prices``,
 ``observations``, ``basket_weekly`` (the NNFB), ``basket_weekly_extended`` (the NNFB
-and the extra items), ``benchmark`` and ``benchmark_comparison``.
+and the extra items), ``benchmark`` and ``benchmark_comparison``. The xlsx file and
+the Google Sheet get ``dataset.for_people``: a shorter ``benchmark`` (Quebec, from 12
+months before the first observation). The CSV files keep the full table.
 
 - XLSX, the format for people: one sheet per table with readable column names, real
   numbers and dates, and a ``read_me`` sheet that explains the columns (optional
