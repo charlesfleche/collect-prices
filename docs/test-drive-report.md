@@ -11,7 +11,7 @@ The collector runs on srv1 from the `collect_prices` role of ansible-automation.
 - Role: `roles/collect_prices/` in the worktree `/home/charles/src/ansible-automation-collect-prices`, branch `collect-prices`, based on `origin/master`. The branch is not pushed, because ansible-automation is a public repository.
 - The branch changes two files outside the role folder. `playbook.yml` gets one play with the tag `collect_prices`, which is skipped when `deployment_is_dev`. `inventory/groups.yml` gets one group, `collect_prices: hosts: srv1`.
 - Molecule: a role-scoped scenario in `roles/collect_prices/molecule/default/` with its own VM, `cp-srv1`. It passes. It never touches the existing VMs (pi1, srv1, vps2, b74) or their network.
-- Converges on srv1: Monday 22:59 (5 requests per run), Tuesday 01:00 (normal budgets, `keep_raw`), Tuesday 07:30 (post-incident rules), Tuesday 13:00 (report fixes).
+- Converges on srv1: Monday 22:59 (5 requests per run), Tuesday 01:00 (normal budgets, `keep_raw`), Tuesday 07:30 (post-incident rules), Tuesday 13:00 (report fixes), Tuesday 14:50 (last review fixes).
 - Command to deploy, from the worktree:
 
 ```sh
@@ -67,11 +67,13 @@ All requests went from srv1 (EBOX line). Each request has a log row in the datab
 
 ## Network outage of srv1
 
-On Tuesday from about 12:45 to 12:55, srv1 did not answer ping or SSH over Wireguard. The Wireguard handshake stayed recent, srv1 did not reboot, and its load was low. The cause is probably the EBOX line or the tunnel, not the collector.
+On Tuesday from about 12:45 to 14:30, srv1's network flapped. srv1 often did not answer ping or SSH over Wireguard, but the Wireguard handshake stayed recent. srv1 did not reboot, and its load was low. The cause is probably the EBOX line or the tunnel, not the collector.
+
+One converge at 14:40 was cut in the middle. The role had already stopped the timers, so collection stayed paused from about 14:40 to 14:50, until a second converge finished. The developer is changing the role in the worktree so that a lost connection cannot leave the timers stopped. That change is not deployed yet.
 
 ## What the report shows today
 
-The report pages are standalone HTML with inline SVG. A copy generated on Tuesday is in the scratchpad of the session, not in the repository. With 10 to 12 items per store, the 70 % coverage ranking is not possible. A new "Common items" table compares the stores on the items that all of them priced, with a store-against-store matrix. On Tuesday at 13:00, it compares only the two IGA stores (11 items, 52,14 $ each). Maxi and Provigo have 2 readings so far, and the table leaves out Metro and Super C while their breaker is open.
+The report pages are standalone HTML with inline SVG. A copy generated on Tuesday is in the scratchpad of the session, not in the repository. With 10 to 12 items per store, the 70 % coverage ranking is not possible. A new "Common items" table compares the stores on the items that all of them priced, with a store-against-store matrix. On Tuesday at 14:50, it compares only the two IGA stores (11 items, 52,14 $ each). Maxi and Provigo have 2 readings so far, and the table leaves out Metro and Super C while their breaker is open. Approximate matches, such as Avril's organic products, are left out of all comparisons. The Excel export is now 68 KB, because it keeps only the Quebec StatCan rows that matter.
 
 Maxi, Provigo and Avril read only one new match per run, because the scheduler spreads the week's work over the remaining runs. All their matched items are read by Sunday.
 

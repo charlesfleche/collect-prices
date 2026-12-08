@@ -60,3 +60,7 @@ srv1 has no web server, so the report stays in `/var/lib/collect-prices` on srv1
 ### 9. Visibility of the collect-prices repository
 
 You allowed making the GitHub repository public. It was not needed, so it is still private.
+
+### 10. Network of srv1
+
+On Tuesday afternoon, srv1 often did not answer over Wireguard for almost two hours, while its tunnel handshake stayed recent. The collector does not need a stable link to work, but deployments do. Do you know of a problem with that line? If it happens again, the collector keeps running, and only the converges and the checks fail.
