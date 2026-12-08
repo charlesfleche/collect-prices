@@ -67,7 +67,7 @@ Failure scenario: a person with only the `ansible-automation` checkout runs `uv 
 
 Suggested fix: in development, if the dist directory is missing, skip the role with a clear message (`ansible.builtin.meta: end_host` after a `debug`, only when `deployment_is_dev`). In production, the assert stays. Another option: say it in the role README, and the owner accepts it.
 
-Developer answer:
+Developer answer: Fixed in ansible-automation (commit below): in playbook.yml the collect_prices role has `when: not deployment_is_dev | bool`, with a comment. So the converge of molecule/default skips it on its srv1 VM and needs no collect-prices build. The role's own scenario applies the role directly, so it is unaffected.
 
 ---
 
@@ -79,7 +79,7 @@ File: `README.md` of the role, "First deployment", step 2, and `defaults/main.ym
 
 Does the owner accept a `host_vars` entry? If not, put the store list in `defaults/main.yml`, as the si role did. The store ids and the API keys are public. For the smoke run, pass `-e collect_prices_requests_per_run=5` on the command line once. Then nothing outside the folder changes.
 
-Developer answer:
+Developer answer: Fixed in 0ca323e of ansible-automation: the store list is in defaults/main.yml, and the README gives the smoke converge with `-e collect_prices_requests_per_run=5`. Nothing goes to host_vars.
 
 ---
 
@@ -95,7 +95,7 @@ On `origin/master`, a blocked site, a tripped breaker, a `wrong_store` incident 
 
 If the owner agrees, option 2 is enough for the first weeks. Please write the choice in the role README.
 
-Developer answer:
+Developer answer: For the owner: written in docs/owner-questions.md, question 1.
 
 ---
 
@@ -105,7 +105,7 @@ Files: `tasks/main.yml:181-187`, `README.md` of the role ("Backups").
 
 srv1 is not in `backup_sources`, so the snippet is skipped. The daily copy stays on the disk of srv1 only. srv1 holds the borg repositories of the other hosts, but nothing copies its own data to pi1. The README says this clearly. But a failed disk then loses the whole price history, and that history cannot be collected again. Adding srv1 to `backup_sources` is outside the role folder and changes the backups of the whole host. Does the owner accept the risk for now? Today, a weekly `scp` of `/var/lib/private/collect-prices/backup/collect-prices.sqlite` to another machine costs nothing.
 
-Developer answer:
+Developer answer: For the owner: written in docs/owner-questions.md, question 2.
 
 ---
 
@@ -118,4 +118,4 @@ Files: `tasks/main.yml:47-61` and `:85-92`, `deploy/build.sh`, `molecule/default
 - The old wheels stay in `/opt/collect-prices/dist`. The si role removed them.
 - The verify file sends a fake alert with `collect-prices-notify@`. It does not test the whole path: a collect that exits with status 3, then `OnFailure`, then Slack. A collect with a manual source cannot open an alarm incident, so this is hard to test in a VM. The unit tests of `last_collect_alarms` cover the program side.
 
-Developer answer:
+Developer answer: Fixed: the role README says not to converge during a collect-prices-run command. A comment next to collect_prices_home says that build.sh writes that path. The role now removes the wheels of earlier builds. molecule.yml has a comment that the platform must never take a name of molecule/default. The full alarm path is not tested in the VM, as you say.
