@@ -81,6 +81,44 @@ def test_sale_and_sold_by_weight() -> None:
     assert info.size_text == "1 kg" and reading.note is not None
 
 
+def _real() -> dict:
+    return json.loads((REAL / "maxi" / "pcx-product-20137611_EA-store8662.json").read_bytes())
+
+
+def test_the_unit_price_that_the_website_shows_is_recorded() -> None:
+    _info, reading = ADAPTER.parse(PAGE, json.dumps(_real()).encode())
+    assert reading.unit_price_text == "0.23 $ /100 ml"  # 4.60 $ for 2 L
+    assert reading.unit_price is not None and reading.unit_price.price == Decimal("0.23")
+    assert reading.note is None
+    data = _real()
+    data["packageSize"] = "4 l"
+    _info, reading = ADAPTER.parse(PAGE, json.dumps(data).encode())
+    assert reading.note is not None and "check the size" in reading.note
+
+
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [({"unit": "lb"}, "unknown unit"), ({"quantity": 2}, "for 2 ch")],
+)
+def test_unknown_price_units_are_refused(change: dict, error: str) -> None:
+    """Review m8 S3: a price per pound is never read as the price of the package."""
+    data = _real()
+    data["offers"][0]["price"] |= change
+    with pytest.raises(Unparsable, match=error):
+        ADAPTER.parse(PAGE, json.dumps(data).encode())
+
+
+def test_member_price_and_deposit_are_kept_apart() -> None:
+    data = _real()
+    data["offers"][0]["memberOnlyPrice"] = {"value": 3.99, "type": "MEMBER"}
+    data["offers"][0]["deposit"] = {"value": 0.10}
+    _info, reading = ADAPTER.parse(PAGE, json.dumps(data).encode())
+    assert reading.shelf_price == Decimal("4.6") and not reading.on_sale
+    assert reading.member_price == Decimal("3.99")
+    assert reading.deposit == Decimal("0.10")
+    assert reading.note == "member price 3.99 $; deposit 0.1 $ not included"
+
+
 @pytest.mark.parametrize("body", [b"{}", b"not json", b'{"offers": []}'])
 def test_unparsable(body: bytes) -> None:
     with pytest.raises(Unparsable):

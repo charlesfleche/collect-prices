@@ -29,9 +29,9 @@ from collect_prices.config import ConfigError, SourceConfig
 from collect_prices.http import PoliteClient, SourceSpec
 from collect_prices.sources.base import Unparsable
 from collect_prices.sources.candidates import Candidate
-from collect_prices.sources.records import ProductInfo, Reading
+from collect_prices.sources.records import ProductInfo, Reading, unit_price_note
 from collect_prices.sources.web import WebAdapter
-from collect_prices.units import UnitParseError, parse_size
+from collect_prices.units import UnitParseError, UnitPrice, parse_size, parse_unit_price
 
 API = "https://api.pcexpress.ca/pcx-bff/api/v1"
 BANNERS = {"maxi": "www.maxi.ca", "provigo": "www.provigo.ca"}
@@ -84,6 +84,35 @@ def store_evidence(data: Any, path: str = "") -> dict[str, str]:
         for index, value in enumerate(data):
             found.update(store_evidence(value, f"{path}[{index}]"))
     return found
+
+
+# price.unit of an offer: "ch" (chacun) is one package, "kg" is sold by weight.
+# Anything else is refused rather than read as a package (review m8 S3).
+KNOWN_UNITS = frozenset({"ch", "kg"})
+
+
+def _comparison(prices: Any, kind: Any) -> tuple[UnitPrice | None, str | None]:
+    """The unit price that the website shows (``comparisonPrices``), of the same type
+    as the price (REGULAR or SPECIAL) when there is one."""
+    if not isinstance(prices, list):
+        return None, None
+    usable = [p for p in prices if isinstance(p, dict) and p.get("value") and p.get("unit")]
+    usable.sort(key=lambda p: p.get("type") != kind)
+    for item in usable:
+        text = f"{item['value']} $ /{item.get('quantity') or 1} {item['unit']}"
+        try:
+            return parse_unit_price(text), text
+        except UnitParseError:
+            continue
+    return None, None
+
+
+def _deposit(value: Any) -> Decimal | None:
+    if isinstance(value, dict):
+        value = value.get("value")
+    if value in (None, "", 0):
+        return None
+    return _decimal(value, "deposit")
 
 
 class PcExpressAdapter(WebAdapter):
@@ -162,29 +191,50 @@ class PcExpressAdapter(WebAdapter):
         code, name = data.get("code"), data.get("name")
         if not isinstance(code, str) or not isinstance(name, str):
             raise Unparsable("no product code or name")
+        unit, quantity = price.get("unit"), price.get("quantity", 1)
+        if unit not in KNOWN_UNITS:
+            raise Unparsable(f"price for an unknown unit: {unit!r}")
+        if quantity not in (1, None):
+            raise Unparsable(f"price for {quantity} {unit}, not for one")
         shelf = _decimal(price.get("value"), "price")
         size_text = data.get("packageSize")
-        note = None
-        if price.get("unit") == "kg":
+        notes = []
+        if unit == "kg":
             # Sold by weight: the price is per kilogram.
-            size_text, note = "1 kg", "price per kg (sold by weight)"
+            size_text = "1 kg"
+            notes.append("price per kg (sold by weight)")
         size = None
         if isinstance(size_text, str):
             try:
                 size = parse_size(size_text)
             except UnitParseError:
-                size = None
+                notes.append(f"size {size_text!r} not understood: no price per unit")
         was = offer.get("wasPrice") or {}
         on_sale = price.get("type") == "SPECIAL"
         regular = _decimal(was["value"], "regular price") if was.get("value") else None
+        member = offer.get("memberOnlyPrice") or {}
+        member_price = None
+        if isinstance(member, dict) and member.get("value"):
+            member_price = _decimal(member["value"], "member price")
+            notes.insert(0, f"member price {member_price} $")
+        deposit = _deposit(offer.get("deposit"))
+        if deposit is not None:
+            notes.append(f"deposit {deposit} $ not included")
+        unit_price, unit_text = _comparison(offer.get("comparisonPrices"), price.get("type"))
+        if (check := unit_price_note(shelf, size, unit_price)) is not None:
+            notes.append(check)
         info = ProductInfo(code, name, data.get("brand"), url, size_text, size)
         reading = Reading(
             shelf_price=shelf,
             shelf_price_text=str(price.get("value")),
             regular_price=regular,
             on_sale=on_sale,
+            unit_price=unit_price,
+            unit_price_text=unit_text,
             in_stock=offer.get("stockStatus") == "OK" if offer.get("stockStatus") else None,
-            note=note,
+            note="; ".join(notes) or None,
+            member_price=member_price,
+            deposit=deposit,
         )
         return info, reading
 
