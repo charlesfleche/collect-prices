@@ -54,7 +54,7 @@ The `kind` column says what happened:
 
 ## The breaker tripped
 
-Symptom: ntfy notifies a failed collect, or `source_state.breaker` of a source is `open`, and an incident of kind `breaker`, `blocked` or `challenge` is open.
+Symptom: `source_state.breaker` of a source is `open`, and an incident of kind `breaker`, `blocked` or `challenge` is open.
 
 What the collector does by itself: the breaker stays open until the end of the ISO week. All the other tasks of the source that week are skipped. At the start of the next week, the breaker closes for one try. If it trips again that week, the source is disabled until you reset it.
 
