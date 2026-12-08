@@ -62,6 +62,12 @@ def test_the_discovery_budget_and_the_daily_cap(tmp_path: Path) -> None:
     conn = db.open_database(config.database)
     done = conn.execute("SELECT count(*) FROM discovery_searches").fetchone()[0]
     assert done == 30
+    terms = discovery.search_terms(IGA)
+    for item, query in conn.execute("SELECT item_id, query FROM discovery_searches"):
+        assert query == terms.get(item, query)  # the query of search_terms.csv (Q1)
+    assert any(
+        item in terms for item, _q in conn.execute("SELECT item_id, query FROM discovery_searches")
+    )
     items = conn.execute("SELECT count(*) FROM basket_items WHERE active = 1").fetchone()[0]
     assert len(discovery.pending_items(conn, IGA)) == items - 30
     conn.close()
@@ -92,3 +98,13 @@ def test_the_price_run_comes_first(tmp_path: Path) -> None:
     [(_key, result)] = operations.run_search(config, env, "iga_mullins")
     assert result.searched == 0 and result.stopped_by == "budget"
     assert web.requests == []
+
+
+def test_search_terms_of_the_banner_come_first(tmp_path: Path) -> None:
+    """Review m8 Q1: one query per item, the banner's own row before a * row."""
+    terms = discovery.search_terms(IGA)
+    assert terms["milk_2pct"] == "lait 2 % partiellement écrémé 4 L"
+    assert terms["green_beans_frozen"] == "haricots verts surgelés"
+    metro = SourceConfig("metro_verdun", True, adapter="metro", banner="Metro")
+    assert discovery.search_terms(metro)["milk_2pct"] != terms["milk_2pct"]
+    assert discovery.search_terms(IGA, tmp_path / "none.csv") == {}

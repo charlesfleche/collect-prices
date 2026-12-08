@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Protocol
 
 from collect_prices import db
-from collect_prices.config import Config, SourceConfig
+from collect_prices.config import Config, SourceConfig, packaged_file
 from collect_prices.http import (
     Blocked,
     BudgetExhausted,
@@ -59,7 +59,40 @@ def banner_key(source: SourceConfig) -> str:
     >>> banner_key(SourceConfig("superc_atwater", True, adapter="metro", banner="Super C"))
     'metro-super-c'
     """
-    return f"{source.adapter}-{re.sub(r'[^a-z0-9]+', '-', source.banner.lower()).strip('-')}"
+    return f"{source.adapter}-{_slug(source.banner)}"
+
+
+SEARCH_TERMS = packaged_file("search_terms.csv")
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
+def search_terms(source: SourceConfig, path: Path = SEARCH_TERMS) -> dict[str, str]:
+    """The query of each item for the banner of the source, from the optional file
+    ``data/reference/search_terms.csv`` (item_id, banner or ``*``, query).
+
+    A row of the banner (its name or its adapter, such as ``iga``) comes before a
+    ``*`` row; among rows of the same kind, the first one. Only one query per item
+    is used: one search per item and banner (politeness 10.4). An item without a
+    row is searched by its French name (review m8 Q1).
+    """
+    if not path.is_file():
+        return {}
+    names = {_slug(source.banner), _slug(source.adapter)}
+    chosen: dict[str, tuple[int, str]] = {}
+    with path.open(encoding="utf-8-sig", newline="") as file:
+        for row in csv.DictReader(file):
+            item, banner, query = (
+                (row.get(key) or "").strip() for key in ("item_id", "banner", "query")
+            )
+            if not item or not query:
+                continue
+            rank = 0 if _slug(banner) in names else 1 if banner == "*" else None
+            if rank is not None and (item not in chosen or rank < chosen[item][0]):
+                chosen[item] = (rank, query)
+    return {item: query for item, (_rank, query) in chosen.items()}
 
 
 def pending_items(
@@ -107,8 +140,10 @@ def run_discovery(
     spec = adapter.spec_for(source)
     host = sorted(spec.hosts)[0]  # the budget is per site group, the same for each host
     todo = pending_items(conn, source, items)
+    terms = search_terms(source)
     result = DiscoveryResult(left=len(todo))
-    for item_id, name in todo:
+    for item_id, french_name in todo:
+        name = terms.get(item_id, french_name)
         if client.search_budget_left(host, config.discovery) <= 0:
             result.stopped_by = "budget"
             break
