@@ -441,6 +441,12 @@ The developer must be able to test every rule in this file without a network and
   - Resource blocking (section 14.4) and the session time limit (14.6).
   - Raw file retention, metrics file written atomically.
 
+### 12.1 Incident log
+
+Each real request that the project sent by mistake gets one entry here. It stays here, also after the fix.
+
+- 2026-12-07, metro.ca robots.txt. A test of the curl_cffi backend, not committed, built a client without its fake transport. It sent 3 to 6 real `GET https://www.metro.ca/robots.txt` requests from the workstation of the developer, over a VPN. No product page was requested. The breaker tripped in the test database only. Fixes: c9e085c (the Python socket and DNS guard), 6bf97bc (the guard on the curl_cffi session, and the tests without a network in the pre-commit hook). Review: `docs/reviews/m8-politeness.md`, S2.
+
 ## 13. Sources
 
 ### 13.1 Avril (HTTP)
