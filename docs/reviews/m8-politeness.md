@@ -24,7 +24,7 @@ Scenario: section 3.4 asks for a profile not older than about 6 months. curl_cff
 
 Fix: set `impersonate = "chrome151"` or `"chrome152"` in the example and on `pi` before the first Metro request. Do not use a `_macos` profile, because the Linux values replace the platform anyway. Add a test that `config.example.toml` names a profile that the installed curl_cffi knows.
 
-Developer answer:
+Developer answer: fixed in 77a4fa8. `config.example.toml` uses `chrome152`. A test checks that the installed curl_cffi knows the profile of the example, that it is not a `_macos` profile, and that it is at most two releases older than the newest Chrome profile. The loopback test now uses `chrome152`, and it checks that no macOS or Windows value is left in any header. The owner must set `impersonate = "chrome152"` on `pi` before the first Metro request.
 
 ## Should fix
 
@@ -34,7 +34,7 @@ Scenario: the echo server shows that curl_cffi adds the navigation headers of th
 
 Fix: give the headers of a same-origin `fetch` to a request with `X-Requested-With` or a non-HTML `Accept`. Remove `Sec-Fetch-User` and `Upgrade-Insecure-Requests` for it. curl_cffi removes a header that has the value `None`. Add a test on the loopback echo server.
 
-Developer answer:
+Developer answer: fixed in 373de94. `script_headers` in `http/curl.py` gives a `POST`, a request with `X-Requested-With`, or a request with a non-HTML `Accept` the headers of a `fetch`: `Sec-Fetch-Mode: cors`, `Sec-Fetch-Dest: empty`, and `Sec-Fetch-Site` from `Origin` or `Referer` (`same-origin`, `same-site` or `cross-site`). It sets `Sec-Fetch-User` and `Upgrade-Insecure-Requests` to `None`, so curl_cffi drops them. A page `GET` keeps the navigation headers. Two tests on a loopback server check what real curl_cffi sends for a `GET` and for the store `POST`.
 
 ### S2. The test guard does not cover curl_cffi (tests/conftest.py:31)
 
@@ -42,7 +42,7 @@ Scenario: the guard replaces `socket.socket.connect` and `socket.getaddrinfo` in
 
 Fix: in `conftest.py`, also replace `collect_prices.http.curl._real_session` with a session that refuses any URL whose host is not `127.0.0.1`, `::1` or `localhost`. The one test that needs real curl_cffi on a loopback server can ask for it by a fixture. As a second layer, run the test suite in the pre-commit hook without a network (`unshare -rn` or `systemd-run -p PrivateNetwork=yes`) where the machine allows it.
 
-Developer answer:
+Developer answer: fixed in 6bf97bc. `conftest.py` wraps the real curl_cffi session: it refuses any URL whose host is not `127.0.0.1`, `::1` or `localhost`. `CurlFetcher` now looks up `_real_session` at each call, so the wrapper applies to every test, and the loopback tests still work. A test checks that a request to `www.metro.ca` fails through curl_cffi. The pre-commit hook runs the tests with `unshare -rn` and only the loopback interface where the machine allows it. Otherwise it prints a line and runs them as before.
 
 ### S3. The candidates files have no fixed mode (src/collect_prices/discovery.py:162)
 
@@ -50,7 +50,7 @@ Scenario: `<state_dir>/candidates/<banner>.csv` is written with the default umas
 
 Fix: create the directory with mode `0700`, as for `cookies/`.
 
-Developer answer:
+Developer answer: the candidates are no longer files (11ce052, reviewer S4). They are in the `match_candidates` table of the database. c113f63 gave the directory mode `0700` before that, and that code is now gone. The state directory still holds only the cookie jars (mode `0700` and `0600`).
 
 ## Questions
 
@@ -58,13 +58,13 @@ Developer answer:
 
 The first Metro run sends `GET` page, `POST` store, `GET` page again, for each of the two hosts. With `requests_per_run = 5`, the run reads one product on one host and stops in the middle of the second switch. Is the budget check made before the `POST`, so that the run never ends between the `POST` and the second `GET`? If not, the store is set but no price is read, which is acceptable but wastes 2 requests.
 
-Developer answer:
+Developer answer: it was not checked before; it is now (e6a9a22). Before the store `POST`, the Metro adapter checks that the group has at least 2 requests left: the `POST` and the second `GET`. Otherwise it raises `BudgetExhausted`, the task stays pending, and the next run sets the store. A test covers it. The first `GET` of the page is still spent, and its page is not used.
 
 ### Q2. PC Express key in the configuration
 
 The `x-apikey` is the public key of the website's script and is not logged (checked: `SourceSpec.headers` never goes to a log or to the database). When the website changes its key, the API answers 401 or 403, and the breaker trips for the week (`TRIP_STATUSES`). Is there a log line that says "check the API key" so that the owner does not wait a week to learn it?
 
-Developer answer:
+Developer answer: added in c113f63. A 401 or 403 still trips the breaker. When the request carried `x-apikey` or `x-algolia-api-key`, the log also says `check the API key source=<key>`, with the status and the name of the header, never its value. The owner compares the key of the configuration with the key of the website's script, then runs `source reset`. A test checks the line and that the key is not in the log.
 
 ## Checked, no finding
 
