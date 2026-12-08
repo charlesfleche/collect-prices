@@ -180,11 +180,6 @@ def _add_match(commands: argparse._SubParsersAction) -> None:
     suggest_parser.add_argument(
         "--limit", type=int, default=3, help="URLs per basket item (default: 3)"
     )
-    suggest_parser.add_argument(
-        "--force",
-        action="store_true",
-        help="fetch the sitemap again before 30 days (after a configuration fix); asks for yes",
-    )
     suggest_parser.set_defaults(handler=_match_suggest)
     search_parser = match_commands.add_parser(
         "search",
@@ -665,16 +660,8 @@ def _match_export(args: argparse.Namespace) -> int:
 
 
 def _match_suggest(args: argparse.Namespace) -> int:
-    if args.force:
-        answer = _ask(
-            "The sitemap rule is one fetch per 30 days per site (docs/politeness.md 10.1)."
-            " Fetch it again now? Type yes: "
-        )
-        if answer.strip().lower() != "yes":
-            print("Nothing fetched.")
-            return EXIT_OK
     found = suggest.match_suggest(
-        _config(args), args.source, operations.Environment(), limit=args.limit, force=args.force
+        _config(args), args.source, operations.Environment(), limit=args.limit
     )
     print(suggest.format_suggestions(found))
     log.info(

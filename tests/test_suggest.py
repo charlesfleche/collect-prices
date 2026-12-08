@@ -12,6 +12,7 @@ from fakes import FakeClock, FakeWeb, robots
 from collect_prices import db, operations, suggest
 from collect_prices.basket import load_basket
 from collect_prices.config import DEFAULT_BASKET_CSV, Config, NetworkConfig, SourceConfig
+from collect_prices.http import RequestFailed
 
 SITEMAP = "https://avril.ca/sitemaps/sitemap_ca_fr.xml"
 ROBOTS = (
@@ -106,7 +107,7 @@ def test_suggest_reads_the_french_sitemap_once(
 def test_a_failed_attempt_counts_for_the_30_day_rule(
     config: Config, env: operations.Environment, web: FakeWeb, answer: httpx.Response, error: str
 ) -> None:
-    """Politeness review m3 S1: no new download on the next command."""
+    """Politeness review m3 S1: no new download on the next command (7 days)."""
     web.routes[SITEMAP] = answer
     with pytest.raises(Exception):  # noqa: B017 - each failure has its own type
         suggest.match_suggest(config, "avril", env, limit=2)
@@ -121,10 +122,26 @@ def test_a_failed_attempt_counts_for_the_30_day_rule(
     assert error in stored[0][1]
 
 
-def test_force_fetches_again(config: Config, env: operations.Environment, web: FakeWeb) -> None:
+def test_the_next_fetch_waits_30_days_after_a_success_and_7_after_a_failure(
+    config: Config, env: operations.Environment, web: FakeWeb, clock: FakeClock
+) -> None:
+    """Politeness 10.1 as amended after smoke test 1, B7."""
     suggest.match_suggest(config, "avril", env, limit=2)
-    suggest.match_suggest(config, "avril", env, limit=2, force=True)
+    clock.advance(29 * 86400)
+    suggest.match_suggest(config, "avril", env, limit=2)
+    assert web.urls().count(SITEMAP) == 1
+    clock.advance(86400)
+    web.routes[SITEMAP] = httpx.Response(500)
+    with pytest.raises(RequestFailed):
+        suggest.match_suggest(config, "avril", env, limit=2)
     assert web.urls().count(SITEMAP) == 2
+    clock.advance(6 * 86400)
+    suggest.match_suggest(config, "avril", env, limit=2)  # the old list, no request
+    assert web.urls().count(SITEMAP) == 2
+    clock.advance(86400)
+    web.routes[SITEMAP] = httpx.Response(200, content=sitemap(PAGES))
+    suggest.match_suggest(config, "avril", env, limit=2)
+    assert web.urls().count(SITEMAP) == 3
 
 
 def test_matched_items_get_no_suggestion(
@@ -150,16 +167,39 @@ def test_gzip_sitemap(config: Config, env: operations.Environment, web: FakeWeb)
     assert suggest.match_suggest(config, "avril", env, limit=1)
 
 
-def test_sitemap_index_is_not_followed(
+def test_one_level_of_sitemap_index_is_followed(
     config: Config, env: operations.Environment, web: FakeWeb
 ) -> None:
-    child = "https://avril.ca/sitemaps/sitemap_ca_fr_1.xml"
-    web.routes[SITEMAP] = httpx.Response(200, content=sitemap([child], index=True))
-    with pytest.raises(suggest.SitemapError, match="sitemap index"):
-        suggest.match_suggest(config, "avril", env, limit=1)
-    assert child not in web.urls()
+    """Smoke test 1, B7: Avril's sitemap is an index of 2 sitemaps."""
+    children = [f"https://avril.ca/sitemaps/sitemap_ca_fr-2-{n}.xml" for n in (1, 2)]
+    web.routes[SITEMAP] = httpx.Response(200, content=sitemap(children, index=True))
+    web.routes[children[0]] = httpx.Response(200, content=sitemap(PAGES[:2]))
+    web.routes[children[1]] = httpx.Response(200, content=sitemap(PAGES[2:]))
+    found = suggest.match_suggest(config, "avril", env, limit=3)
+    assert found
+    assert [url for url in web.urls() if "sitemap" in url] == [SITEMAP, *children]
     conn = db.open_database(config.database)
-    assert conn.execute("SELECT count(*) FROM sitemap_fetches").fetchone()[0] == 1
+    assert conn.execute("SELECT url_count, error FROM sitemap_fetches").fetchone()[:] == (4, None)
+    assert conn.execute("SELECT count(*) FROM sitemap_urls").fetchone()[0] == 4
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_a_deep_or_large_index_is_refused(
+    config: Config, env: operations.Environment, web: FakeWeb, nested: bool
+) -> None:
+    if nested:
+        children = ["https://avril.ca/sitemaps/a.xml"]
+        web.routes[children[0]] = httpx.Response(
+            200, content=sitemap(["https://avril.ca/sitemaps/b.xml"], index=True)
+        )
+    else:
+        children = [f"https://avril.ca/sitemaps/{n}.xml" for n in range(11)]
+    web.routes[SITEMAP] = httpx.Response(200, content=sitemap(children, index=True))
+    with pytest.raises(suggest.SitemapError, match="index too" if nested else "more than 10"):
+        suggest.match_suggest(config, "avril", env, limit=1)
+    assert "https://avril.ca/sitemaps/b.xml" not in web.urls()
+    conn = db.open_database(config.database)
+    assert conn.execute("SELECT error FROM sitemap_fetches").fetchone()[0]
     assert conn.execute("SELECT status FROM runs").fetchone()[0] == "failed"
 
 

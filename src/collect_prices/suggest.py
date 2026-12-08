@@ -22,7 +22,7 @@ from xml.etree import ElementTree
 from collect_prices import db, runs
 from collect_prices.config import Config, require_file
 from collect_prices.errors import CollectPricesError, UsageError
-from collect_prices.http import PoliteClient
+from collect_prices.http import PoliteClient, SourceSpec
 from collect_prices.operations import Environment
 from collect_prices.sources import ADAPTERS
 from collect_prices.sources.web import WebAdapter
@@ -30,7 +30,9 @@ from collect_prices.textnorm import normalize_text
 
 log = logging.getLogger(__name__)
 
-SITEMAP_INTERVAL = timedelta(days=30)
+SITEMAP_INTERVAL = timedelta(days=30)  # after a successful parse (politeness 10.1)
+FAILED_SITEMAP_INTERVAL = timedelta(days=7)  # after a failed attempt
+MAX_CHILD_SITEMAPS = 10
 SITEMAP_ACCEPT = "application/xml,text/xml;q=0.9,*/*;q=0.5"
 MAX_SITEMAP_BYTES = 50 * 1024 * 1024  # the sitemaps.org limit, uncompressed
 _STOP_WORDS = frozenset(
@@ -86,11 +88,18 @@ def parse_sitemap(body: bytes) -> tuple[list[str], list[str]]:
     return locs, []
 
 
-def _last_fetch(conn: sqlite3.Connection, source: str) -> datetime | None:
+def _next_fetch(conn: sqlite3.Connection, source: str) -> datetime | None:
+    """When the next sitemap fetch may happen: 30 days after a successful parse, 7
+    days after a failed attempt (politeness 10.1). None: never fetched."""
     row = conn.execute(
-        "SELECT max(fetched_at) FROM sitemap_fetches WHERE source = ?", (source,)
+        """SELECT fetched_at, error FROM sitemap_fetches WHERE source = ?
+           ORDER BY fetched_at DESC, id DESC LIMIT 1""",
+        (source,),
     ).fetchone()
-    return None if row[0] is None else db.parse_timestamp(row[0])
+    if row is None:
+        return None
+    wait = SITEMAP_INTERVAL if row["error"] is None else FAILED_SITEMAP_INTERVAL
+    return db.parse_timestamp(row["fetched_at"]) + wait
 
 
 def _attempt_error(conn: sqlite3.Connection, attempt: int, error: str) -> None:
@@ -109,7 +118,8 @@ def _choose_sitemap(adapter: WebAdapter, listed: list[str]) -> str | None:
 def fetch_sitemap(
     conn: sqlite3.Connection, client: PoliteClient, adapter: WebAdapter, source: str
 ) -> int:
-    """robots.txt (cached for 24 h), then one sitemap request. Return the URL count."""
+    """robots.txt (cached for 24 h), then the sitemap, and the children of a sitemap
+    index, one level only (politeness 10.1). Return the URL count."""
     spec = adapter.spec(source)
     host = sorted(adapter.hosts)[0]
     listed = client.robots_policy(spec, host).sitemaps
@@ -120,9 +130,8 @@ def fetch_sitemap(
             f"robots.txt of {host} lists no sitemap on the hosts of {source}:"
             f" find the product URLs by hand and write them in the matches file"
         )
-    # The attempt counts for the 30-day rule before the request, so a failure
-    # (error, block, body too large, invalid XML) never leads to a new attempt on the
-    # next command (politeness 10.1).
+    # The attempt is recorded before the first request, as a failure, so a crash or
+    # an error (block, body too large, invalid XML) waits 7 days (politeness 10.1).
     stamp = db.format_timestamp(now)
     attempt = conn.execute(
         "INSERT INTO sitemap_fetches (source, url, fetched_at, url_count, error)"
@@ -130,15 +139,19 @@ def fetch_sitemap(
         (source, url, stamp),
     ).fetchone()[0]
     try:
-        response = client.get(spec, url, accept=SITEMAP_ACCEPT, conditional=False)
-    except Exception as error:
-        _attempt_error(conn, attempt, f"{type(error).__name__}: {error}")
-        raise
-    if not 200 <= response.status < 300:
-        _attempt_error(conn, attempt, f"status {response.status}")
-        raise SitemapError(f"{url} answered {response.status}")
-    try:
-        pages, children = parse_sitemap(response.body)
+        pages, children = _read_sitemap(client, spec, url)
+        if len(children) > MAX_CHILD_SITEMAPS:
+            raise SitemapError(
+                f"{url} is a sitemap index of {len(children)} sitemaps, more than"
+                f" {MAX_CHILD_SITEMAPS}: check it by hand first"
+            )
+        for child in children:
+            if urlsplit(child).hostname not in adapter.hosts:
+                raise SitemapError(f"child sitemap {child} is not on a host of {source}")
+            more, grandchildren = _read_sitemap(client, spec, child)
+            if grandchildren:
+                raise SitemapError(f"{child} is a sitemap index too: not followed")
+            pages.extend(more)
     except Exception as error:
         _attempt_error(conn, attempt, f"{type(error).__name__}: {error}")
         raise
@@ -154,15 +167,16 @@ def fetch_sitemap(
                 "INSERT INTO sitemap_urls (source, url, fetched_at) VALUES (?, ?, ?)",
                 [(source, page, stamp) for page in products],
             )
-    if children:
-        # One request per discovery: the child sitemaps are not fetched.
-        raise SitemapError(
-            f"{url} is a sitemap index of {len(children)} sitemaps, not fetched"
-            f" (one request per 30 days): {', '.join(children[:5])}"
-        )
-    log.info("sitemap source=%s url=%s pages=%d products=%d", source, url, len(pages),
-             len(products))  # fmt: skip
+    log.info("sitemap source=%s url=%s children=%d pages=%d products=%d", source, url,
+             len(children), len(pages), len(products))  # fmt: skip
     return len(products)
+
+
+def _read_sitemap(client: PoliteClient, spec: SourceSpec, url: str) -> tuple[list[str], list[str]]:
+    response = client.get(spec, url, accept=SITEMAP_ACCEPT, conditional=False)
+    if not 200 <= response.status < 300:
+        raise SitemapError(f"{url} answered {response.status}")
+    return parse_sitemap(response.body)
 
 
 def suggestions(conn: sqlite3.Connection, source: str, *, limit: int) -> list[Suggestion]:
@@ -206,13 +220,9 @@ def match_suggest(
     env: Environment,
     *,
     limit: int,
-    force: bool = False,
 ) -> list[Suggestion]:
-    """Suggestions from the stored sitemap; fetch it if the last attempt is 30 days old.
-
-    ``force`` fetches it now: after a fix of the configuration, when the person
-    confirmed it (the CLI asks for a "yes").
-    """
+    """Suggestions from the stored sitemap; fetch it when the wait of politeness 10.1
+    is over: 30 days after a successful parse, 7 days after a failure. No override."""
     require_file(config, "match suggest")
     source = config.sources.get(source_key)
     if source is None or not source.enabled:
@@ -226,15 +236,14 @@ def match_suggest(
     with runs.process_lock(config.state_dir):
         conn = db.open_database(config.database)
         try:
-            last = _last_fetch(conn, source_key)
-            now = env.clock.now()
-            if force or last is None or now - last >= SITEMAP_INTERVAL:
+            ready = _next_fetch(conn, source_key)
+            if ready is None or env.clock.now() >= ready:
                 _fetch_in_run(conn, config, adapter, source_key, env)
             else:
                 log.info(
-                    "sitemap source=%s cached from %s (at most one fetch per 30 days)",
+                    "sitemap source=%s: next fetch at %s (politeness 10.1)",
                     source_key,
-                    db.format_timestamp(last),
+                    db.format_timestamp(ready),
                 )
             return suggestions(conn, source_key, limit=limit)
         finally:
