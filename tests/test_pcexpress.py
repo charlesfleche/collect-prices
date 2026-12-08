@@ -1,13 +1,25 @@
 """The PC Express adapter (Maxi and Provigo) against real API answers of 2026-12-06."""
 
 import json
+import random
+import sqlite3
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
+import httpx
 import pytest
+from fakes import FakeClock
 
-from collect_prices.config import ConfigError, SourceConfig
+from collect_prices import db, operations
+from collect_prices.basket import load_basket
+from collect_prices.config import (
+    DEFAULT_BASKET_CSV,
+    Config,
+    ConfigError,
+    NetworkConfig,
+    SourceConfig,
+)
 from collect_prices.http import site_group
 from collect_prices.sources import ADAPTERS
 from collect_prices.sources.base import Unparsable
@@ -130,3 +142,60 @@ def test_options_are_checked() -> None:
         ADAPTER.spec_for(SourceConfig("m", True, {"site_banner": "maxi"}, store_id="1"))
     with pytest.raises(ConfigError, match="site_banner"):
         ADAPTER.spec_for(SourceConfig("m", True, {"api_key": "k"}, store_id="1"))
+
+
+HEADER = "item_id,url,source_product_id,product_name,confidence,accepted_by,accepted_at,note\n"
+
+
+def _collect_with(tmp_path: Path, answer: httpx.Response | None) -> tuple[sqlite3.Connection, list]:
+    """Three Maxi matches; the API answers 404 for the first product, ``answer`` for
+    the others (smoke test 1, B10)."""
+    items = [row.split(",")[0] for row in
+             DEFAULT_BASKET_CSV.read_text(encoding="utf-8").splitlines()[1:4]]  # fmt: skip
+    matches = tmp_path / "matches"
+    matches.mkdir()
+    codes = ["20000001_EA", "20000002_EA", "20000003_EA"]
+    rows = [f"{item},https://www.maxi.ca/fr/x/p/{code},{code},,exact,me,2026-12-07,\n"
+            for item, code in zip(items, codes, strict=True)]  # fmt: skip
+    (matches / "maxi_verdun.csv").write_text(HEADER + "".join(rows), encoding="utf-8")
+    config = Config(
+        tmp_path / "state", tmp_path / "state" / "db.sqlite", DEFAULT_BASKET_CSV,
+        NetworkConfig(), matches_dir=matches, timer_starts=(), sources={MAXI.key: MAXI},
+    )  # fmt: skip
+    conn = db.open_database(config.database)
+    load_basket(conn, DEFAULT_BASKET_CSV)
+    conn.close()
+    sent: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request.url.path)
+        if request.url.path.endswith(codes[0]) or answer is None:
+            return httpx.Response(404, json={"errors": [{"message": "not found"}]})
+        return answer
+
+    env = operations.Environment(
+        FakeClock(), random.Random(1), httpx.MockTransport(handler), hostname="pi"
+    )
+    operations.collect(config, env)
+    return db.open_database(config.database), sent
+
+
+def test_every_product_gone_is_a_wrong_store(tmp_path: Path) -> None:
+    conn, sent = _collect_with(tmp_path, None)
+    assert len(sent) == 2  # the first product, then one other: not 3 or 83
+    kinds = [row[0] for row in conn.execute("SELECT kind FROM incidents")]
+    assert kinds == ["wrong_store"]
+    states = dict(conn.execute("SELECT state, count(*) FROM tasks GROUP BY state").fetchall())
+    assert states == {"pending": 3}  # nothing marked gone
+    conn.close()
+
+
+def test_one_gone_product_at_a_good_store_stays_gone(tmp_path: Path) -> None:
+    body = (REAL / "maxi" / "pcx-product-20021564_EA-store8662.json").read_bytes()
+    conn, sent = _collect_with(tmp_path, httpx.Response(200, content=body))
+    # The fake answer is another product ("identity"), but no wrong store.
+    assert "wrong_store" not in [row[0] for row in conn.execute("SELECT kind FROM incidents")]
+    assert len(sent) == 4  # one more request, once per run, at the first 404
+    states = dict(conn.execute("SELECT state, count(*) FROM tasks GROUP BY state").fetchall())
+    assert states == {"gone": 3}  # one 404, two "identity" (the fake answer)
+    conn.close()

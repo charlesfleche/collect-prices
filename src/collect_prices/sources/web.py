@@ -104,6 +104,9 @@ class WebAdapter(ABC):
         response = self.fetch(context, spec, page_url)
         now = client.clock.now()
         if response.status in {404, 410}:
+            if not gone.store_checked:
+                gone.store_checked = True
+                self.check_store_on_gone(context, spec, task)  # may stop the source
             gone.add(context, task)
             _check_gone_twice(context, task, response.status)
             return "gone"
@@ -159,6 +162,11 @@ class WebAdapter(ABC):
             finish_task(conn, task, "done", now)
         return None
 
+    def check_store_on_gone(self, context: SourceContext, spec: SourceSpec, task: Task) -> None:
+        """The first gone product of a run: an adapter whose site answers 404 for an
+        unknown store checks the store here (smoke test 1, B10). Default: nothing."""
+        return
+
     def _same_product(self, conn: sqlite3.Connection, task: Task, final_url: str) -> bool:
         """A redirect to a new URL of the same product (a renamed slug) is accepted."""
         if not self.is_product_url(final_url):
@@ -182,6 +190,7 @@ MANY_GONE = 5
 @dataclass(slots=True)
 class _GoneCount:
     in_row: int = 0
+    store_checked: bool = False  # once per run of the source (smoke test 1, B10)
 
     def add(self, context: SourceContext, task: Task) -> None:
         self.in_row += 1

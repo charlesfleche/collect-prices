@@ -19,19 +19,24 @@ The matches give the product page of the website (``https://www.maxi.ca/fr/lait-
 """
 
 import json
+import logging
 from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, ClassVar
 from urllib.parse import urlencode, urlsplit
 
+from collect_prices import db
 from collect_prices.config import ConfigError, SourceConfig
-from collect_prices.http import PoliteClient, SourceSpec
-from collect_prices.sources.base import Unparsable
+from collect_prices.http import HostStopped, PoliteClient, SourceSpec
+from collect_prices.scheduler import Task, match_candidates
+from collect_prices.sources.base import SourceContext, Unparsable
 from collect_prices.sources.candidates import Candidate
 from collect_prices.sources.records import ProductInfo, Reading, unit_price_note
 from collect_prices.sources.web import WebAdapter
 from collect_prices.units import UnitParseError, UnitPrice, parse_size, parse_unit_price
+
+log = logging.getLogger(__name__)
 
 API = "https://api.pcexpress.ca/pcx-bff/api/v1"
 BANNERS = {"maxi": "www.maxi.ca", "provigo": "www.provigo.ca"}
@@ -167,6 +172,42 @@ class PcExpressAdapter(WebAdapter):
             "banner": banner,
         }
         return f"{API}/products/{code}?{urlencode(query)}"
+
+    def check_store_on_gone(self, context: SourceContext, spec: SourceSpec, task: Task) -> None:
+        """The API answers 404 for an unknown store, as for a gone product (smoke test
+        1, B10). At the first 404 of a run, ask once for a product known at the store:
+        the last one read there, else another match. A second 404 makes a
+        ``wrong_store`` incident and stops the source, instead of 83 gone products."""
+        conn, source = context.conn, context.source
+        row = conn.execute(
+            """SELECT p.url FROM observations o JOIN products p ON p.id = o.product_id
+               WHERE p.source_id = ? AND o.store_id = ? AND p.id != ? AND p.url IS NOT NULL
+               ORDER BY o.observed_at DESC LIMIT 1""",
+            (context.source_id, source.store_id, task.product_id),
+        ).fetchone()
+        if row is None:
+            others = [url for pid, url in match_candidates(conn, source.key)
+                      if pid != task.product_id]  # fmt: skip
+            if not others:
+                return
+            known = others[0]
+        else:
+            known = row[0]
+        response = self.fetch(
+            context, spec, self.page_url(source, known, context.client.clock.now())
+        )
+        if response.status not in {404, 410}:
+            return
+        reason = (f"store {source.store_id}: {known} is also gone; check the store_id"
+                  " with `probe --check-store`")  # fmt: skip
+        conn.execute(
+            """INSERT INTO incidents (at, run_id, source, host, url, kind, status, signature)
+               VALUES (?, ?, ?, ?, ?, 'wrong_store', ?, ?)""",
+            (db.format_timestamp(context.client.clock.now()), context.run_id, source.key,
+             urlsplit(response.url).hostname, task.url, response.status, reason),
+        )  # fmt: skip
+        log.error("incident source=%s kind=wrong_store %s", source.key, reason)
+        raise HostStopped(f"{source.key}: {reason}")
 
     def parse_page(self, store: SourceConfig, url: str, body: bytes) -> tuple[ProductInfo, Reading]:
         info, reading = self.parse(url, body)

@@ -48,6 +48,7 @@ The `kind` column says what happened:
 | `gone` | The product page answered 404 or 410 two weeks in a row. | Find the new page of the product, or remove the match. |
 | `moved`, `identity` | The page now redirects to another product, or shows another product. | Check the URL in your browser. Correct the matches file. |
 | `many_gone` | 5 product pages of the source are gone in one run. The source stopped for that run. | The site probably changed its URLs. Run `match suggest` after 30 days, or find the new URLs by hand. |
+| `wrong_store` | Metro or Super C still shows another store after the store change. Or, for Maxi and Provigo, a product answered 404 and a product known at the store answered 404 too. The source stopped for that run. | Run `probe --check-store SOURCE --product URL` and correct `store_id`. |
 | `clock_skew` | The clock of the server and the `Date` header of the site differ by a lot. | Check `timedatectl`. |
 
 `signature` holds the reason or the matched challenge text. `raw_path` is the saved body of the answer, a gzip file. Read it with `sudo zcat <raw_path> | less`.
