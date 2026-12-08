@@ -30,9 +30,9 @@ from collect_prices.config import ConfigError, SourceConfig
 from collect_prices.http import BudgetExhausted, HostStopped, PoliteClient, Response, SourceSpec
 from collect_prices.sources.base import SourceContext, Unparsable
 from collect_prices.sources.candidates import Candidate
-from collect_prices.sources.records import ProductInfo, Reading
+from collect_prices.sources.records import ProductInfo, Reading, unit_price_note
 from collect_prices.sources.web import WebAdapter
-from collect_prices.units import UnitParseError, parse_size
+from collect_prices.units import UnitParseError, UnitPrice, parse_size, parse_unit_price
 
 log = logging.getLogger(__name__)
 
@@ -46,8 +46,68 @@ _MAIN_PRICE = re.compile(r'data-main-price="([0-9.]+)"')
 _BEFORE = re.compile(
     r'<div class="pricing__before-price">.*?<span>\s*([0-9][0-9 \xa0]*,[0-9]{2})\s*\$', re.S
 )
-_SALE_CLASS = re.compile(r'<div class="pricing__sale-price ([^"]*)"')
 _UNTIL = re.compile(r'<div class="pricing__until-date">\s*<div>([^<]+)</div>')
+
+
+_MEMBER = re.compile(
+    r'<div class="pricing__sale-price member-price">.*?<span>\s*([0-9][0-9 \xa0]*,[0-9]{2})\s*\$',
+    re.S,
+)
+_SALE_UNIT = re.compile(r'<div class="pricing__sale-price[^"]*">.*?<abbr title="([^"]*)"', re.S)
+_SECONDARY = re.compile(
+    r'<div class="pricing__secondary-price(?: promo-price)?">\s*<span>([^<]*)'
+    r"<abbr[^>]*>([^<]*)</abbr>",
+    re.S,
+)
+# The container deposit after the size: "2 L, Cons. 0,10 $/emb." (review m8 S3).
+_DEPOSIT = re.compile(r",?\s*Cons\.\s*([0-9]+,[0-9]{2})\s*\$\s*/\s*emb\.?\s*$")
+# The sale units of a price that the adapter knows: one item.
+KNOWN_SALE_UNITS = frozenset({"Chacun"})
+
+
+@dataclass(frozen=True, slots=True)
+class _Prices:
+    regular: Decimal | None
+    member: Decimal | None
+    until: str | None
+    unit_price: UnitPrice | None
+    unit_price_text: str | None
+
+
+def _read_prices(before: str, after: str) -> _Prices:
+    """The price blocks of the product, in order: a member price and a regular price
+    come before ``data-main-price``; the sale unit, the unit price and the end date
+    of a sale come after it (review m8 S2)."""
+    after = after[:3000]
+    unit = _SALE_UNIT.search(after)
+    if unit is not None and unit[1] not in KNOWN_SALE_UNITS:
+        raise Unparsable(f"price for an unknown sale unit: {unit[1]!r}")
+    regular = member = None
+    if (match := _BEFORE.search(before)) is not None:
+        regular = _money(match[1], "regular price")
+    if (match := _MEMBER.search(before)) is not None:
+        member = _money(match[1], "member price")
+    until = _UNTIL.search(after)
+    unit_price = text = None
+    if (match := _SECONDARY.search(after)) is not None:
+        text = " ".join(html.unescape(match[1] + match[2]).split())
+        try:
+            unit_price = parse_unit_price(text)
+        except UnitParseError:
+            unit_price = None
+    until_text = None if until is None else html.unescape(until[1]).strip()
+    return _Prices(regular, member, until_text, unit_price, text if unit_price else None)
+
+
+def _split_deposit(text: str) -> tuple[str, Decimal | None]:
+    """
+    >>> _split_deposit("2 L, Cons. 0,10\xa0$/emb.")
+    ('2 L', Decimal('0.10'))
+    """
+    match = _DEPOSIT.search(text.replace("\xa0", " "))
+    if match is None:
+        return text, None
+    return text.replace("\xa0", " ")[: match.start()].strip(), _money(match[1], "deposit")
 
 
 def store_of(body: bytes) -> str | None:
@@ -161,38 +221,42 @@ class MetroAdapter(WebAdapter):
         price_match = _MAIN_PRICE.search(page, start)
         if not codes or price_match is None:
             raise Unparsable("no product code or no data-main-price")
-        price = _money(price_match[1].replace(".", ","), "data-main-price")
-        block = page[start : price_match.start()]
-        after = page[price_match.start() : price_match.start() + 3000]
-        sale_class = _SALE_CLASS.search(after)
-        classes = sale_class[1].split() if sale_class else []
-        regular = None
-        if (before := _BEFORE.search(block)) is not None:
-            regular = _money(before[1], "regular price")
-        on_sale = "promo-price" in classes or regular is not None
-        until = _UNTIL.search(after)
-        note = None
-        if "member-price" in classes:
-            note = "member price"
-        if until is not None:
-            note = "; ".join(filter(None, [note, html.unescape(until[1]).strip()]))
-        size_text, size = None, None
+        if 'data-is-weighted="true"' in head[-3000:]:
+            # No real page of a product sold by weight yet (review m8 N2).
+            raise Unparsable("sold by weight: this price layout is not known yet")
+        prices = _read_prices(page[start : price_match.start()], page[price_match.start() :])
+        size_text, size, deposit, notes = None, None, None, []
         if (weight := _WEIGHT.search(page, start)) is not None and weight[1]:
-            size_text = html.unescape(weight[1])
+            size_text, deposit = _split_deposit(html.unescape(weight[1]))
             try:
                 size = parse_size(size_text)
             except UnitParseError:
-                size = None
+                notes.append(f"size {size_text!r} not understood: no price per unit")
+        shelf = _money(price_match[1].replace(".", ","), "data-main-price")
+        if prices.member is not None:
+            notes.insert(0, f"member price {prices.member} $")
+        if prices.until is not None:
+            notes.append(prices.until)
+        if deposit is not None:
+            notes.append(f"deposit {deposit} $ not included")
+        if (check := unit_price_note(shelf, size, prices.unit_price)) is not None:
+            notes.append(check)
         name = html.unescape(name_match[1])
         brand = html.unescape(brands[-1]) if brands else None
         info = ProductInfo(codes[-1], name, brand, url, size_text, size)
         reading = Reading(
-            shelf_price=price,
+            shelf_price=shelf,
             shelf_price_text=price_match[1],
-            regular_price=regular,
-            on_sale=on_sale,
-            note=note,
+            regular_price=prices.regular,
+            # A promo-price class alone is not a sale: the non-member price after a
+            # member price has it too (review m8 S2).
+            on_sale=prices.regular is not None or prices.until is not None,
+            unit_price=prices.unit_price,
+            unit_price_text=prices.unit_price_text,
+            note="; ".join(notes) or None,
             store_id=store_of(body),
+            member_price=prices.member,
+            deposit=deposit,
         )
         return info, reading
 
@@ -238,6 +302,7 @@ def parse_search(body: bytes, origin: str) -> list[Candidate]:
             code[1], html.unescape(name[1]) if name else "",
             origin + (link[1] if link else f"/p/{code[1]}"),
             html.unescape(brand[1]) if brand else None,
-            html.unescape(size[1]) if size else None, price[1] if price else None,
+            _split_deposit(html.unescape(size[1]))[0] if size else None,
+            price[1] if price else None,
         )  # fmt: skip
     return list(found.values())

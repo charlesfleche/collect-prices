@@ -64,6 +64,23 @@ class StoreChanged(ValueError):
     """The configuration gives another store to a source key that has observations."""
 
 
+# A shown unit price that differs more than this from the computed one gets a note.
+UNIT_PRICE_TOLERANCE = Decimal("0.05")
+
+
+def unit_price_note(shelf: Decimal, size: Quantity | None, shown: UnitPrice | None) -> str | None:
+    """A note when the unit price that the store shows does not agree with the shelf
+    price and the size: the size is probably wrong (review m8 S3)."""
+    if size is None or shown is None or shown.price <= 0:
+        return None
+    if size.dimension is not shown.basis.dimension:
+        return None
+    computed = shelf * shown.basis.amount / size.amount
+    if abs(computed - shown.price) / shown.price <= UNIT_PRICE_TOLERANCE:
+        return None
+    return f"unit price shown {shown.price} $ but {computed:.3f} $ computed: check the size"
+
+
 def ensure_source(conn: sqlite3.Connection, source: SourceConfig) -> int:
     """Insert or update the ``sources`` row of a configured source; return its id.
 

@@ -1,5 +1,6 @@
 """Metro and Super C against real pages of 2026-12-07 (tests/fixtures/real/)."""
 
+import re
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -52,6 +53,72 @@ def test_a_page_of_another_store_is_refused() -> None:
     MetroAdapter().parse_page(source, URL, SUPERC)
     with pytest.raises(Unparsable, match="store 100, not 572"):
         MetroAdapter().parse_page(source, URL, METRO)
+
+
+MEMBER_BLOCK = b"""<div class="pricing__sale-price member-price">
+            <img src="/images/shared/small/icons/logo-moi-ellipsis-purple.svg" alt=""/>
+            <span>4,99 $</span>
+            <span>&nbsp;<abbr title="Chacun">ch.</abbr></span>
+        </div>
+        <div class="pricing__secondary-price member-price">
+            <span>0,25 $ /100<abbr title="Milliliter">ml</abbr></span>
+        </div>
+    <div data-main-price="6.99">"""
+
+
+def _no_sale(page: bytes) -> bytes:
+    """The real page without its regular price and its end date: no sale."""
+    page = re.sub(rb'<div class="pricing__before-price">.*?</div>', b"", page, count=1, flags=re.S)
+    return re.sub(rb'<div class="pricing__until-date">.*?</div>\s*</div>', b"", page, count=1,
+                  flags=re.S)  # fmt: skip
+
+
+def test_the_unit_price_that_the_store_shows_is_recorded() -> None:
+    _info, reading = MetroAdapter().parse(URL, SUPERC)
+    assert reading.unit_price_text == "0,49 $ /100ml"
+    assert reading.unit_price is not None and reading.unit_price.price == Decimal("0.49")
+    assert reading.note is not None and "computed" not in reading.note
+    wrong = SUPERC.replace(b'<div class="pi--weight">1,42 L', b'<div class="pi--weight">2 L')
+    _info, reading = MetroAdapter().parse(URL, wrong)
+    assert reading.note is not None and "check the size" in reading.note
+
+
+def test_a_page_without_a_sale() -> None:
+    _info, reading = MetroAdapter().parse(URL, _no_sale(SUPERC))
+    assert reading.shelf_price == Decimal("6.99")
+    assert not reading.on_sale and reading.regular_price is None and reading.note is None
+
+
+def test_a_member_price_is_kept_apart_and_is_not_a_sale() -> None:
+    """Review m8 S2: the member block of the real search page, on the product page."""
+    page = _no_sale(SUPERC).replace(b'<div data-main-price="6.99">', MEMBER_BLOCK)
+    _info, reading = MetroAdapter().parse(URL, page)
+    assert reading.shelf_price == Decimal("6.99")  # the price for everyone
+    assert reading.member_price == Decimal("4.99")
+    assert not reading.on_sale and reading.regular_price is None
+    assert reading.note == "member price 4.99 $"
+    assert reading.unit_price_text == "0,49 $ /100ml"  # not the member one
+
+
+def test_the_deposit_is_split_from_the_size() -> None:
+    page = SUPERC.replace(b">1,42 L</div>", b">2 L, Cons. 0,10&nbsp;$/emb.</div>")
+    info, reading = MetroAdapter().parse(URL, page)
+    assert info.size_text == "2 L" and info.size is not None
+    assert reading.deposit == Decimal("0.10")
+    assert reading.shelf_price == Decimal("6.99")
+    assert reading.note is not None and "deposit 0.10 $ not included" in reading.note
+
+
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        ((b'data-is-weighted="false"', b'data-is-weighted="true"'), "sold by weight"),
+        ((b'<abbr title="Chacun">', b'<abbr title="Kilogramme">'), "unknown sale unit"),
+    ],
+)
+def test_unknown_sale_units_are_refused(change: tuple[bytes, bytes], error: str) -> None:
+    with pytest.raises(Unparsable, match=error):
+        MetroAdapter().parse(URL, SUPERC.replace(*change))
 
 
 def test_unparsable() -> None:
