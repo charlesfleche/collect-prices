@@ -407,6 +407,8 @@ def weekly_basket(
     basket_size: int,
     min_coverage: Decimal = DEFAULT_MIN_COVERAGE,
     name: str = "basket_weekly",
+    *,
+    approx: bool = False,
 ) -> Table:
     """The basket cost of each store for each ISO week with readings.
 
@@ -416,6 +418,8 @@ def weekly_basket(
     """
     costs: dict[tuple[str, str], dict[str, Decimal]] = defaultdict(dict)
     stores: dict[str, str] = {}
+    if not approx:  # review testdrive S4: an organic product is not the ordinary one
+        all_readings = [r for r in all_readings if r.confidence == "exact"]
     for (week, source, item), chosen in weekly_choices(all_readings).items():
         if chosen.item_cost is not None and chosen.available:  # S3: not out of stock
             costs[(week, source)][item] = chosen.item_cost
@@ -631,9 +635,15 @@ def all_tables(conn: sqlite3.Connection, settings: ReportConfig | None = None) -
         latest_prices(found),
         history(found),
         # The NNFB is the main comparison; the extended basket adds the extra items.
-        weekly_basket(nnfb, sizes.get("nnfb", 0), settings.min_coverage),
         weekly_basket(
-            found, sum(sizes.values()), settings.min_coverage, name="basket_weekly_extended"
+            nnfb, sizes.get("nnfb", 0), settings.min_coverage, approx=settings.compare_approx
+        ),
+        weekly_basket(
+            found,
+            sum(sizes.values()),
+            settings.min_coverage,
+            name="basket_weekly_extended",
+            approx=settings.compare_approx,
         ),
         bench,
         benchmark_comparison(found, bench),

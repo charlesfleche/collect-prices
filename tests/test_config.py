@@ -226,3 +226,15 @@ def test_example_profiles_are_known_and_recent() -> None:
         assert not profile.endswith("_macos")
         newest = max(int(p[6:]) for p in known if p[6:].isdigit() and p.startswith("chrome"))
         assert newest - int(profile[6:]) <= 2  # about 6 months of Chrome releases
+
+
+def test_report_comparison_settings(tmp_path: Path) -> None:
+    """Review testdrive S2 and S4."""
+    path = tmp_path / "config.toml"
+    path.write_text("[report]\nmin_lowest_stores = 4\ncompare_approx = true\n")
+    report = load_config(path, environ={}).report
+    assert (report.min_lowest_stores, report.compare_approx) == (4, True)
+    assert load_config(environ={}).report.compare_approx is False
+    path.write_text('[report]\ncompare_approx = "yes"\n')
+    with pytest.raises(ConfigError, match="compare_approx"):
+        load_config(path, environ={})

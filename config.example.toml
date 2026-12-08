@@ -254,6 +254,9 @@ min_coverage = 0.7
 # "lowest" is marked only if at least this many banners have a current price for
 # the item. Stores of one banner count once (the IGA stores share their prices).
 # min_lowest_stores = 3
+# Approximate matches (such as an organic product for an ordinary item) are left
+# out of the ranking, of "lowest" and of the common items, and listed apart.
+# compare_approx = false
 # Basket items priced per unit that the stores sell by the piece: a product of
 # these items without a size counts as 1 unit. Another item without a size counts
 # as 1 unit only if the store shows its unit price per unit.

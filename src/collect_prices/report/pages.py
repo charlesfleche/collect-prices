@@ -230,7 +230,7 @@ def _comparison(ctx: Context, extended: bool) -> list[str]:
     items = [item for item in data.items if extended or item.basket == "nnfb"]
     names = {item.item_id for item in items}
     found = [r for r in data.readings if r.item_id in names]
-    weekly = weekly_basket(found, len(items), ctx.min_coverage)
+    weekly = weekly_basket(found, len(items), ctx.min_coverage, approx=ctx.settings.compare_approx)
     rows = [dict(zip(weekly.columns, row, strict=True)) for row in weekly.rows]
     body = []
     current = ctx.current_week
@@ -359,7 +359,10 @@ def _common_items(ctx: Context) -> list[str]:
     ranking, and alone when the ranking is not possible."""
     t, n, data = ctx.text, ctx.numbers, ctx.data
     days = ctx.settings.max_age_days
-    common = common_items(data.readings, [s.key for s in data.stores], local(ctx.now).date(), days)
+    common = common_items(
+        data.readings, [s.key for s in data.stores], local(ctx.now).date(), days,
+        approx=ctx.settings.compare_approx,
+    )  # fmt: skip
     body = [f"<h2>{escape(t['common_title'])}</h2>"]
     if not common.stores:
         body.append(f"<p>{escape(t['common_none'].format(items=MIN_COMMON_ITEMS))}</p>")
@@ -398,6 +401,35 @@ def _common_items(ctx: Context) -> list[str]:
     if left_out:
         body.append(f"<p>{escape(t['common_left_out'])}</p><ul>{''.join(left_out)}</ul>")
     body.extend(_pair_matrix(ctx, common))
+    body.extend(_approx_apart(ctx))
+    return body
+
+
+def _approx_apart(ctx: Context) -> list[str]:
+    """The approximate matches, listed apart from the comparisons (review testdrive
+    S4): an organic product is not the ordinary item of the basket."""
+    if ctx.settings.compare_approx:
+        return []
+    t, n = ctx.text, ctx.numbers
+    names = {item.item_id: item.name for item in ctx.data.items}
+    by_store: dict[str, list[Reading]] = defaultdict(list)
+    for (source, _item), reading in sorted(latest_choices(ctx.data.readings).items()):
+        if reading.confidence != "exact" and not ctx.is_old(reading):
+            by_store[source].append(reading)
+    if not by_store:
+        return []
+    body = [f"<h3>{escape(t['approx_title'])}</h3><p>{escape(t['approx_note'])}</p>"]
+    for key, found in sorted(by_store.items()):
+        listed = ", ".join(
+            f"{french(names.get(r.item_id, r.item_id))}: {french(r.product)}"
+            f" ({n.money(r.shelf_price)})"
+            for r in found
+        )
+        body.append(
+            f"<details><summary>{ctx.store_label(key)} \N{EN DASH}"
+            f" {escape(t['approx_count'].format(count=len(found)))}</summary>"
+            f"<p>{listed}</p></details>"
+        )
     return body
 
 
@@ -473,6 +505,7 @@ def _lowest(
         if (found := latest.get((s.key, item.item_id))) is not None
         and found.normalized_price is not None
         and found.available
+        and (found.confidence == "exact" or ctx.settings.compare_approx)  # S4
         and not ctx.is_old(found)
     ]
     banners = len({found.banner for found in competing})

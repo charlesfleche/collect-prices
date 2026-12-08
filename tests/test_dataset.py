@@ -340,3 +340,15 @@ def test_common_items_leave_out_the_store_with_the_fewest() -> None:
     assert ("c", "a") not in common.pairs  # 2 items: too few for a cell
     fewer = dataset.common_items(found, ["a", "b"], today, 5, min_items=7)
     assert (fewer.stores, fewer.items, fewer.dropped) == ([], [], {"a": 6, "b": 6})
+
+
+def test_approx_matches_are_not_in_the_ranking_by_default() -> None:
+    """Review testdrive S4: organic eggs at Avril are not the ordinary eggs."""
+    found = [reading("a", f"i{n}", "2.00") for n in range(2)]
+    found += [reading("b", "i0", "2.00"), reading("b", "i1", "9.00", confidence="approx")]
+    rows = {r["source"]: r for r in as_dicts(dataset.weekly_basket(found, basket_size=2))}
+    assert rows["b"]["items_priced"] == 1 and not rows["b"]["compared"]
+    rows = {
+        r["source"]: r for r in as_dicts(dataset.weekly_basket(found, basket_size=2, approx=True))
+    }
+    assert rows["b"]["items_priced"] == 2 and rows["b"]["compared"]

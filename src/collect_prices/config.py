@@ -230,6 +230,9 @@ class ReportConfig:
     # "lowest" only among at least this many banners with a current price (review
     # testdrive S2): two IGA stores and one other store made a "lowest" of 7 stores.
     min_lowest_stores: int = 3
+    # Approximate matches (an organic product for an ordinary item) in the cross-store
+    # comparisons: the ranking, "lowest" and the common items (review testdrive S4).
+    compare_approx: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -381,7 +384,7 @@ def _parse_report(table: Mapping[str, Any]) -> ReportConfig:
     _check_keys(
         table,
         {"number_format", "language", "min_coverage", "min_index_items", "max_age_days",
-         "sold_by_the_piece", "min_lowest_stores"},
+         "sold_by_the_piece", "min_lowest_stores", "compare_approx"},
         "report.",
     )  # fmt: skip
     number_format = _string(table, "number_format", "report.", default="fr-CA")
@@ -403,12 +406,16 @@ def _parse_report(table: Mapping[str, Any]) -> ReportConfig:
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise ConfigError(f"report.{key} must be a whole number of at least 1")
         counts[key] = value
+    compare_approx = table.get("compare_approx", False)
+    if not isinstance(compare_approx, bool):
+        raise ConfigError("report.compare_approx must be true or false")
     pieces = table.get("sold_by_the_piece", sorted(DEFAULT_SOLD_BY_THE_PIECE))
     if not isinstance(pieces, list) or not all(isinstance(p, str) for p in pieces):
         raise ConfigError("report.sold_by_the_piece must be a list of basket item ids")
     return ReportConfig(
         number_format, language, Decimal(str(coverage)), counts["min_index_items"],
         counts["max_age_days"], frozenset(pieces), counts["min_lowest_stores"],
+        compare_approx,
     )  # fmt: skip
 
 

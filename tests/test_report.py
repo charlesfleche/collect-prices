@@ -250,3 +250,10 @@ def test_stopped_stores_and_shared_prices_are_explained(tmp_path: Path) -> None:
         " stores. This is not an error.</p>"
     ]
     assert pages._same_prices(ctx, {"demo_a": Decimal(5), "demo_b": Decimal(6)}) == []
+
+
+def test_approx_matches_are_listed_apart(demo_pages: dict[str, str]) -> None:
+    """Review testdrive S4."""
+    html = demo_pages["index.html"]
+    assert "Approximate matches, not compared" in html
+    assert html.index("Approximate matches") > html.index("Common items")

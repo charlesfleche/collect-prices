@@ -145,7 +145,7 @@ Failure scenario: when Avril reaches the coverage threshold, it ranks as the mos
 
 Suggested fix: set the confidence `substitute` for these matches (the basket item asks for an ordinary product). Leave substitutes out of the ranking and out of the comparison of A4. Show Avril in its own section, "Organic and specialty store, not compared". Remove the gluten-free bread and the basmati rice, or keep them only as substitutes.
 
-Developer answer:
+Developer answer: Fixed. With the new `[report] compare_approx = false` (the default), `approx` matches stay out of the ranking (also in the xlsx and CSV basket tables), out of "lowest" and out of the common items. The basket page lists them per store under "Approximate matches, not compared". All 11 Avril matches are `approx`, so Avril is no longer compared. I did not add a `substitute` confidence: `approx` already means "not the ordinary product", and the items page shows it with the "substitute" badge. The gluten-free bread and the basmati rice stay as `approx` matches. A person can remove them with `match remove`.
 
 ---
 

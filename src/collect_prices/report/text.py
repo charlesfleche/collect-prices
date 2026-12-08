@@ -81,6 +81,13 @@ LABELS: Mapping[str, Mapping[str, str]] = {
             " that the row store is 5 % more expensive."
         ),
         "items_short": "items",
+        "approx_title": "Approximate matches, not compared",
+        "approx_note": (
+            "These products are not the ordinary product of the basket item, for example"
+            " an organic product. The ranking, the common items and the mark “lowest”"
+            " leave them out."
+        ),
+        "approx_count": "{count} items",
         "state": "State",
         "state_running": "running",
         "source_state": "Source state",
