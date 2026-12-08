@@ -137,6 +137,14 @@ def test_unknown_sale_units_are_refused(change: tuple[bytes, bytes], error: str)
         MetroAdapter().parse(URL, SUPERC.replace(*change))
 
 
+@pytest.mark.parametrize("title", ["chaque", "Chaque", "unit&#233;"])
+def test_other_words_for_one_item_are_known(title: str) -> None:
+    """Matching phase B13: a Metro cheddar priced "chaque"."""
+    page = SUPERC.replace(b'<abbr title="Chacun">', f'<abbr title="{title}">'.encode())
+    _info, reading = MetroAdapter().parse(URL, page)
+    assert reading.shelf_price > 0
+
+
 def test_unparsable() -> None:
     with pytest.raises(Unparsable):
         MetroAdapter().parse(URL, b"<html><title>Vous y etes presque</title></html>")

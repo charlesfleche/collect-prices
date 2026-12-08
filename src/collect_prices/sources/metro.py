@@ -67,10 +67,11 @@ _SECONDARY = re.compile(
 )
 # The container deposit after the size: "2 L, Cons. 0,10 $/emb." (review m8 S3).
 _DEPOSIT = re.compile(r",?\s*Cons\.\s*([0-9]+,[0-9]{2})\s*\$\s*/\s*emb\.?\s*$")
-# The sale units of a price that the adapter knows: one item.
-KNOWN_SALE_UNITS = frozenset({"Chacun"})
+# The sale units of a price that the adapter knows: one item. The pages write
+# "Chacun" or "chaque" (a cheddar, matching phase B13); compared in lower case.
+KNOWN_SALE_UNITS = frozenset({"chacun", "chaque", "unité", "l'unité"})
 # A product sold by weight shows "env. ch.": about this much for one piece.
-WEIGHTED_SALE_UNITS = frozenset({"environ", "Chacun"})
+WEIGHTED_SALE_UNITS = frozenset({"environ"})
 _SALE_UNITS = re.compile(r'<div class="pricing__sale-price[^"]*">(.*?)</div>', re.S)
 _ABBR_TITLE = re.compile(r'<abbr title="([^"]*)"')
 _UNIT_VALUE = re.compile(r'<span class="unit-factor">([0-9]+)</span>\s*(?:&nbsp;)?\s*(k?g)')
@@ -92,12 +93,19 @@ def _read_prices(before: str, after: str, *, weighted: bool = False) -> _Prices:
     after = after[:3000]
     if weighted:
         block = _SALE_UNITS.search(after)
-        titles = set() if block is None else set(_ABBR_TITLE.findall(block[1]))
-        if titles != WEIGHTED_SALE_UNITS:
+        titles = (
+            set()
+            if block is None
+            else {html.unescape(t).lower() for t in _ABBR_TITLE.findall(block[1])}
+        )
+        if (
+            not titles >= WEIGHTED_SALE_UNITS
+            or not titles - WEIGHTED_SALE_UNITS <= KNOWN_SALE_UNITS
+        ):
             raise Unparsable(f"sold by weight with unknown sale units: {sorted(titles)}")
     else:
         unit = _SALE_UNIT.search(after)
-        if unit is not None and unit[1] not in KNOWN_SALE_UNITS:
+        if unit is not None and html.unescape(unit[1]).lower() not in KNOWN_SALE_UNITS:
             raise Unparsable(f"price for an unknown sale unit: {unit[1]!r}")
     regular = member = None
     if (match := _BEFORE.search(before)) is not None:
