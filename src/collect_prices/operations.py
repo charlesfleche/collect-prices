@@ -97,7 +97,7 @@ def collect(config: Config, env: Environment, *, dry_run: bool = False) -> int:
 
 
 # Incidents that need a person: a block or a stop of a source (review si-role S2).
-ALARM_KINDS = ("breaker", "blocked", "challenge", "wrong_store", "many_gone")
+ALARM_KINDS = ("breaker", "blocked", "challenge", "wrong_store", "many_gone", "timeouts")
 
 
 def last_collect_alarms(config: Config) -> list[str]:

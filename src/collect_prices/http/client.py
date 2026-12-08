@@ -79,6 +79,11 @@ UNREADABLE_RETRY_AFTER = 86400
 BACKOFF_BASE = 60
 BACKOFF_CAP = 900
 FAILURE_STREAK_LIMIT = 3
+# Two timeouts in a row in a group, within this time, stop it for TIMEOUT_PAUSE
+# (politeness 8.1): often the first sign of a block (incident of 2026-12-08).
+TIMEOUT_WINDOW = timedelta(hours=1)
+TIMEOUT_PAUSE = timedelta(hours=6)
+_TIMEOUTS = frozenset({"timeout", "total_timeout"})
 UNPARSABLE_STREAK_LIMIT = 3
 ROBOTS_STALE_GRACE = timedelta(days=7)
 # probe and match suggest fetch robots.txt at most once per 30 days per host (4).
@@ -261,7 +266,6 @@ class PoliteClient:
         # delays never depend on the wall clock (section 5).
         self._last_end: dict[str, float] = {}
         self._last_end_any: float | None = None
-        self._failure_streak: dict[str, int] = {}
         self._stopped: dict[str, str] = {}
         self._blocked: set[str] = set()
         self._robots_incident_reported: set[str] = set()
@@ -756,10 +760,10 @@ class PoliteClient:
                     is_robots=is_robots,
                 )
             except RequestFailed as error:
-                self._note_failure(host, str(error))  # too_large, decoding, interrupted
+                self._note_failure(source, url, str(error))  # too_large, decoding...
                 raise
             except _Transient as error:
-                stopped = self._note_failure(host, error.kind)
+                stopped = self._note_failure(source, url, error.kind)
                 if attempt >= retries:
                     raise RequestFailed(f"{error.kind} for {mask_url(url)}") from None
                 if stopped:
@@ -786,7 +790,7 @@ class PoliteClient:
                 if wait is not None and wait > MAX_SHORT_RETRY_AFTER:
                     self._set_not_before(_host(url), wait)
                     self._stop_host(host, f"Retry-After of {wait:.0f} s")
-                stopped = self._note_failure(host, f"status {response.status}")
+                stopped = self._note_failure(source, url, f"status {response.status}")
                 limit = min(retries, 1) if response.status == 408 else retries
                 if attempt >= limit:
                     return response
@@ -804,9 +808,13 @@ class PoliteClient:
                 continue
 
             if response.status >= 400 and response.status not in GONE_STATUSES:
-                self._note_failure(host, f"status {response.status}")  # 500, 400, 406...
+                self._note_failure(source, url, f"status {response.status}")  # 500, 400...
             elif response.status < 300 or response.status in {304, *GONE_STATUSES}:
-                self._failure_streak[host] = 0
+                self._conn.execute(
+                    "UPDATE group_state SET failure_streak = 0, last_timeout_at = NULL"
+                    " WHERE site_group = ?",
+                    (host,),
+                )
             return response
 
     def _send_once(
@@ -1040,21 +1048,42 @@ class PoliteClient:
         log.warning("host-stopped host=%s group=%s reason=%s", host, group, reason)
         raise HostStopped(f"{group}: {reason}")
 
-    def _note_failure(self, host: str, kind: str) -> bool:
+    def _note_failure(self, source: SourceSpec, url: str, kind: str) -> bool:
         """Count a failed request: a network error, a timeout, any 5xx, a 4xx that does
         not trip the breaker (except 404 and 410), a body too large or that does not
-        decode. Each retry counts. After 3 in a row, stop the host for the run (8.1).
+        decode. Each retry counts. After 3 in a row, stop the group for the run (8.1).
+        The streak is stored per group, so it goes on from one command to the next.
+        Two timeouts in a row within an hour stop the group for 6 hours.
 
-        Return True if the host is now stopped. The current request still ends as it
-        would (failed after its retries); the next request to the host is refused.
+        Return True if the group is now stopped. The current request still ends as it
+        would (failed after its retries); the next request to the group is refused.
         """
-        streak = self._failure_streak.get(host, 0) + 1
-        self._failure_streak[host] = streak
-        if streak >= FAILURE_STREAK_LIMIT and host not in self._stopped:
+        group = site_group(_host(url))
+        now = self._clock.now()
+        self._group_row(group)
+        streak, last_timeout = self._conn.execute(
+            "SELECT failure_streak + 1, last_timeout_at FROM group_state WHERE site_group = ?",
+            (group,),
+        ).fetchone()
+        timeout = kind in _TIMEOUTS
+        self._conn.execute(
+            "UPDATE group_state SET failure_streak = ?, last_timeout_at = ? WHERE site_group = ?",
+            (streak, format_timestamp(now) if timeout else None, group),
+        )
+        previous = _parse_time(last_timeout)
+        if timeout and previous is not None and now - previous <= TIMEOUT_WINDOW:
+            self._set_not_before(_host(url), TIMEOUT_PAUSE.total_seconds())
+            reason = (
+                f"2 timeouts in a row: no request before {format_timestamp(now + TIMEOUT_PAUSE)}"
+            )
+            self._incident(source.key, _host(url), url, "timeouts", signature=reason)
+            self._stopped.setdefault(group, reason)
+            log.warning("host-stopped group=%s reason=%s", group, reason)
+        if streak >= FAILURE_STREAK_LIMIT and group not in self._stopped:
             reason = f"{streak} failed requests in a row (last: {kind})"
-            self._stopped[host] = reason
-            log.warning("host-stopped host=%s reason=%s", host, reason)
-        return host in self._stopped
+            self._stopped[group] = reason
+            log.warning("host-stopped group=%s reason=%s", group, reason)
+        return group in self._stopped
 
     def _record_start(
         self,

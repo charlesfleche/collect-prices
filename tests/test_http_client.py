@@ -803,6 +803,66 @@ def test_success_404_and_410_reset_the_failure_streak(env: Env) -> None:
     assert env.web.urls() == [ROBOTS, *pages]  # never three failures in a row
 
 
+def test_the_failure_streak_goes_on_across_commands(env: Env) -> None:
+    """Politeness 8.1 after the incident of 2026-12-08: each manual command is a new
+    run, so the streak is stored per group."""
+    pages = [f"https://avril.ca/fr/p{n}.html" for n in range(4)]
+    env.web.routes.update({page: html(status_code=500) for page in pages})
+    for page in pages[:2]:  # two commands, one failure each
+        with env.client(max_retries=0) as client, pytest.raises(RequestFailed):
+            client.get(AVRIL, page)
+    with env.client(max_retries=0) as client:
+        with pytest.raises(RequestFailed):
+            client.get(AVRIL, pages[2])  # the third failure in a row stops the group
+        with pytest.raises(HostStopped):
+            client.get(AVRIL, PAGE)
+    with env.client(max_retries=0) as client:
+        with pytest.raises(RequestFailed):
+            client.get(AVRIL, pages[3])  # one try: the streak goes on at 4
+        with pytest.raises(HostStopped):
+            client.get(AVRIL, PAGE)
+    env.web.routes[PAGE] = html()
+    with env.client(max_retries=0) as client:  # a new command tries once more
+        assert client.get(AVRIL, PAGE).status == 200
+    assert env.conn.execute("SELECT failure_streak FROM group_state").fetchone()[0] == 0
+
+
+def _timeout(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectTimeout("slow")
+
+
+def test_two_timeouts_in_a_row_stop_the_group_for_6_hours(env: Env) -> None:
+    """Incident of 2026-12-08: two connect timeouts, from two commands, were the
+    first sign of the block."""
+    env.web.routes[PAGE] = _timeout
+    with env.client(max_retries=0) as client, pytest.raises(RequestFailed):
+        client.get(AVRIL, PAGE)  # robots.txt, then the first timeout
+    with env.client(max_retries=0) as client, pytest.raises(RequestFailed):
+        client.get(AVRIL, PAGE)  # the second, in another command
+    assert env.count("incidents", "kind = 'timeouts'") == 1
+    env.clock.advance(5 * 3600)
+    with env.client() as client, pytest.raises(HostStopped):
+        client.get(AVRIL, PAGE2)
+    assert env.web.urls() == [ROBOTS, PAGE, PAGE]
+    env.clock.advance(3600)
+    with env.client() as client:
+        assert client.get(AVRIL, PAGE2).status == 200
+
+
+def test_timeouts_far_apart_or_with_an_answer_between_do_not_stop(env: Env) -> None:
+    env.web.routes[PAGE] = _timeout
+    with env.client(max_retries=0) as client, pytest.raises(RequestFailed):
+        client.get(AVRIL, PAGE)
+    env.clock.advance(3601)
+    with env.client(max_retries=0) as client, pytest.raises(RequestFailed):
+        client.get(AVRIL, PAGE)  # more than an hour after the first
+    with env.client(max_retries=0) as client:
+        client.get(AVRIL, PAGE2)  # an answer: the next timeout starts again
+    with env.client(max_retries=0) as client, pytest.raises(RequestFailed):
+        client.get(AVRIL, PAGE)
+    assert env.count("incidents", "kind = 'timeouts'") == 0
+
+
 def test_body_failures_count_in_the_streak(env: Env) -> None:
     env.configure(max_body_bytes=1024)
     pages = [f"https://avril.ca/fr/p{n}.html" for n in range(4)]

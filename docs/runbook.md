@@ -31,7 +31,7 @@ The report page "Sources and data quality" (`/var/lib/collect-prices-report/qual
 
 ## Read the incidents
 
-`collect` exits with status 3 when its run opened an incident of kind `breaker`, `blocked`, `challenge`, `wrong_store` or `many_gone`. These need a person. The status fails the systemd unit, so its failure notification goes out. The journal has one `needs a person` line per incident.
+`collect` exits with status 3 when its run opened an incident of kind `breaker`, `blocked`, `challenge`, `wrong_store`, `many_gone` or `timeouts`. These need a person. The status fails the systemd unit, so its failure notification goes out. The journal has one `needs a person` line per incident.
 
 The open incidents of all the sources:
 
@@ -49,6 +49,7 @@ The `kind` column says what happened:
 | `unparsable` | A page did not give one product with one price. One open incident per page. The task waits for the next week. Three unparsable pages in a row trip the breaker. | Read "Check a real page against the parser". |
 | `gone` | The product page answered 404 or 410 two weeks in a row. | Find the new page of the product, or remove the match. |
 | `moved`, `identity` | The page now redirects to another product, or shows another product. | Check the URL in your browser. Correct the matches file. |
+| `timeouts` | Two requests of the group in a row, within one hour, ended in a timeout. The group sends nothing for 6 hours. | It is often the first sign of a block. Run no manual command for the group. Read the incident and the next collect. |
 | `many_gone` | 5 product pages of the source are gone in one run. The source stopped for that run. | The site probably changed its URLs. Run `match suggest` after 30 days, or find the new URLs by hand. |
 | `wrong_store` | Metro or Super C still shows another store after the store change. Or, for Maxi and Provigo, a product answered 404 and a product known at the store answered 404 too. The source stopped for that run. | Run `probe --check-store SOURCE --product URL` and correct `store_id`. |
 | `clock_skew` | The clock of the server and the `Date` header of the site differ by a lot. | Check `timedatectl`. |
