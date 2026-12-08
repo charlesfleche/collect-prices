@@ -156,7 +156,7 @@ def test_one_request_reads_a_batch(tmp_path: Path, caplog: pytest.LogCaptureFixt
     (matches / "iga_mullins.csv").write_text(HEADER + "".join(rows), encoding="utf-8")
     config = Config(
         tmp_path / "state", tmp_path / "state" / "db.sqlite", DEFAULT_BASKET_CSV,
-        NetworkConfig(), matches_dir=matches, timer_starts=(),
+        NetworkConfig(requests_per_hour=20), matches_dir=matches, timer_starts=(),
         sources={"iga_mullins": SourceConfig(
             "iga_mullins", True, OPTIONS, adapter="iga", store_id="8639")},
     )  # fmt: skip

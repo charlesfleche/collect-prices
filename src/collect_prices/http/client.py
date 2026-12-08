@@ -448,47 +448,70 @@ class PoliteClient:
         return moment
 
     def budget_left(self, host: str) -> int:
-        """Requests left for the site group of ``host`` in this run, today and this week
-        (the smallest). All the hosts of a company share it (politeness 2.1)."""
+        """Requests left for the site group of ``host`` (the smallest of its budgets).
+        All the hosts of a company share it (politeness 2.1), and every command counts:
+        timer runs and manual commands alike, from the request log.
+
+        The budgets: this run; the last hour; today and the last 24 hours; this ISO
+        week and the last 7 days. The rolling windows exist because a burst of
+        manual commands across local midnight passed both calendar days and caused
+        the Cloudflare challenge of 2026-12-08 (politeness 2.2 and 5)."""
         now = self._clock.now()
-        run_count, day_count, week_count = self._conn.execute(
+        week = min(week_start(now), now - timedelta(days=7))
+        run, hour, day, last_24h, iso_week_count, last_7d = self._conn.execute(
             """SELECT
                  count(*) FILTER (WHERE run_id = ?),
+                 count(*) FILTER (WHERE started_at > ?),
                  count(*) FILTER (WHERE started_at >= ?),
-                 count(*)
+                 count(*) FILTER (WHERE started_at > ?),
+                 count(*) FILTER (WHERE started_at >= ?),
+                 count(*) FILTER (WHERE started_at > ?)
                FROM http_requests WHERE site_group = ? AND started_at >= ?""",
             (
                 self._run_id,
+                format_timestamp(now - timedelta(hours=1)),
                 format_timestamp(day_start(now)),
-                site_group(host),
+                format_timestamp(now - timedelta(hours=24)),
                 format_timestamp(week_start(now)),
+                format_timestamp(now - timedelta(days=7)),
+                site_group(host),
+                format_timestamp(week),
             ),
         ).fetchone()
         return min(
-            self._net.requests_per_run - run_count,
-            self._net.requests_per_day - day_count,
-            self._net.requests_per_week - week_count,
+            self._net.requests_per_run - run,
+            self._net.requests_per_hour - hour,
+            self._net.requests_per_day - max(day, last_24h),
+            self._net.requests_per_week - max(iso_week_count, last_7d),
         )
 
     def search_budget_left(self, host: str, limits: DiscoveryConfig) -> int:
         """Searches left for the group of ``host`` under the discovery budget (10.4):
         per run, day and week, and the cap on all the requests of the group today."""
         now = self._clock.now()
-        run, day, week, everything = self._conn.execute(
+        # The day is the calendar day or the last 24 hours, whichever has more.
+        since = min(day_start(now), now - timedelta(hours=24))
+        run, day, last_24h, week, everything, everything_24h = self._conn.execute(
             """SELECT
                  count(*) FILTER (WHERE purpose = 'search' AND run_id = ?),
                  count(*) FILTER (WHERE purpose = 'search' AND started_at >= ?),
-                 count(*) FILTER (WHERE purpose = 'search'),
-                 count(*) FILTER (WHERE started_at >= ?)
+                 count(*) FILTER (WHERE purpose = 'search' AND started_at > ?),
+                 count(*) FILTER (WHERE purpose = 'search' AND started_at >= ?),
+                 count(*) FILTER (WHERE started_at >= ?),
+                 count(*) FILTER (WHERE started_at > ?)
                FROM http_requests WHERE site_group = ? AND started_at >= ?""",
             (
                 self._run_id,
                 format_timestamp(day_start(now)),
-                format_timestamp(day_start(now)),
-                site_group(host),
+                format_timestamp(now - timedelta(hours=24)),
                 format_timestamp(week_start(now)),
+                format_timestamp(day_start(now)),
+                format_timestamp(now - timedelta(hours=24)),
+                site_group(host),
+                format_timestamp(min(since, week_start(now))),
             ),
         ).fetchone()
+        day, everything = max(day, last_24h), max(everything, everything_24h)
         return min(
             limits.searches_per_run - run,
             limits.searches_per_day - day,

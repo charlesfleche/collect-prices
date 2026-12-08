@@ -111,6 +111,8 @@ class NetworkConfig:
     min_delay_seconds: float = _limit(45, 10)
     jitter_seconds: float = _limit(30, 0, 600)
     requests_per_run: int = _limit(15, 1, 60)
+    # Per rolling hour, all commands together (incident of 2026-12-08).
+    requests_per_hour: int = _limit(10, 1, 20)
     requests_per_day: int = _limit(40, 1, 200)
     requests_per_week: int = _limit(250, 1, 1000)
     connect_timeout_seconds: float = _limit(10, 1, 30)

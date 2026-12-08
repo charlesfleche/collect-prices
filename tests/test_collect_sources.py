@@ -398,7 +398,8 @@ def test_two_stores_of_one_banner_share_the_run_budget(
     stores = {
         f"avril_{store}": SourceConfig(f"avril_{store}", True, adapter="avril") for store in "ab"
     }
-    config = replace(config, sources=stores, timer_starts=())
+    config = replace(config, sources=stores, timer_starts=(),
+                     network=replace(NETWORK, requests_per_hour=20))  # fmt: skip
     operations.collect(config, env)
     first = [u for u in web.urls() if "/fr/a-" in u]
     second = [u for u in web.urls() if "/fr/b-" in u]

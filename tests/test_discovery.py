@@ -41,7 +41,8 @@ def test_real_search_answers() -> None:
 def _setup(tmp_path: Path) -> Config:
     config = Config(
         tmp_path / "state", tmp_path / "state" / "db.sqlite", DEFAULT_BASKET_CSV,
-        NetworkConfig(), sources={"iga_mullins": IGA}, file=tmp_path / "config.toml",
+        NetworkConfig(requests_per_hour=20), sources={"iga_mullins": IGA},
+        file=tmp_path / "config.toml",
     )  # fmt: skip
     conn = db.open_database(config.database)
     load_basket(conn, DEFAULT_BASKET_CSV)

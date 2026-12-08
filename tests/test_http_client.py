@@ -356,6 +356,50 @@ def test_week_budget(env: Env) -> None:
         client.get(AVRIL, PAGE)
 
 
+def test_hour_cap_counts_every_command(env: Env) -> None:
+    """Incident of 2026-12-08: each manual command is a new run, so only a cap per
+    rolling hour across runs limits a series of commands."""
+    env.configure(requests_per_hour=3)
+    for page in (PAGE, PAGE2):  # two commands: robots.txt and PAGE, then PAGE2
+        with env.client() as client:
+            client.get(AVRIL, page)
+    with env.client() as client, pytest.raises(BudgetExhausted):
+        client.get(AVRIL, PAGE)  # robots.txt was the first; the hour is still full
+    assert len(env.web.requests) == 3
+    env.clock.advance(3600)
+    with env.client() as client:
+        client.get(AVRIL, PAGE)
+
+
+def test_day_budget_also_counts_the_last_24_hours(env: Env) -> None:
+    """A burst across local midnight passed both calendar days (2026-12-08)."""
+    env.configure(requests_per_day=3)
+    env.clock.advance(13 * 3600)  # 23:00 in Montreal
+    with env.client() as client:
+        client.get(AVRIL, PAGE)
+        client.get(AVRIL, PAGE2)  # 3 requests with robots.txt
+    env.clock.advance(2 * 3600)  # 01:00, a new calendar day
+    with env.client() as client, pytest.raises(BudgetExhausted):
+        client.get(AVRIL, PAGE)
+    env.clock.advance(22 * 3600)  # 23:00: more than 24 hours after the burst
+    with env.client() as client:
+        client.get(AVRIL, PAGE)
+
+
+def test_week_budget_also_counts_the_last_7_days(env: Env) -> None:
+    env.configure(requests_per_week=3, requests_per_day=200)
+    env.clock.advance(6 * 86400)  # Sunday
+    with env.client() as client:
+        client.get(AVRIL, PAGE)
+        client.get(AVRIL, PAGE2)
+    env.clock.advance(86400)  # Monday: a new ISO week, but the same 7 days
+    with env.client() as client, pytest.raises(BudgetExhausted):
+        client.get(AVRIL, PAGE)
+    env.clock.advance(6 * 86400 + 3600)
+    with env.client() as client:
+        client.get(AVRIL, PAGE)
+
+
 def test_retries_count_against_budget(env: Env) -> None:
     env.configure(requests_per_run=3)
     env.web.routes[PAGE] = [html(status_code=503), html(status_code=503), html()]
@@ -749,6 +793,7 @@ def test_repeated_failures_stop_the_host(env: Env, status: int) -> None:
 
 def test_success_404_and_410_reset_the_failure_streak(env: Env) -> None:
     answers = [500, 500, 404, 500, 500, 410, 500, 500, 200, 500, 500]
+    env.configure(requests_per_hour=20)
     pages = [f"https://avril.ca/fr/p{n}.html" for n in range(len(answers))]
     env.web.routes.update({p: html(status_code=s) for p, s in zip(pages, answers, strict=True)})
     with env.client() as client:

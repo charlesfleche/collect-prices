@@ -47,8 +47,9 @@
 # min_delay_seconds = 45          # between two requests to one host; at least 10
 # jitter_seconds = 30             # uniform random 0..jitter added to the delay
 # requests_per_run = 15           # per host; at most 60
-# requests_per_day = 40           # per host, America/Montreal day; at most 200
-# requests_per_week = 250         # per host, ISO week; at most 1000
+# requests_per_hour = 10          # per group, rolling hour, all commands; at most 20
+# requests_per_day = 40           # per group, America/Montreal day and rolling 24 h; at most 200
+# requests_per_week = 250         # per group, ISO week and rolling 7 days; at most 1000
 # connect_timeout_seconds = 10    # at most 30
 # read_timeout_seconds = 30       # at most 60
 # total_timeout_seconds = 60      # for one request; at most 120
