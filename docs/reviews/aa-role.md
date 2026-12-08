@@ -67,7 +67,7 @@ Failure scenario: a person with only the `ansible-automation` checkout runs `uv 
 
 Suggested fix: in development, if the dist directory is missing, skip the role with a clear message (`ansible.builtin.meta: end_host` after a `debug`, only when `deployment_is_dev`). In production, the assert stays. Another option: say it in the role README, and the owner accepts it.
 
-Developer answer: Fixed in ansible-automation (commit below): in playbook.yml the collect_prices role has `when: not deployment_is_dev | bool`, with a comment. So the converge of molecule/default skips it on its srv1 VM and needs no collect-prices build. The role's own scenario applies the role directly, so it is unaffected.
+Developer answer: Fixed in de6a5e4 of ansible-automation: in playbook.yml the collect_prices role has `when: not deployment_is_dev | bool`, with a comment. So the converge of molecule/default skips it on its srv1 VM and needs no collect-prices build. The role's own scenario applies the role directly, so it is unaffected.
 
 ---
 
@@ -118,4 +118,4 @@ Files: `tasks/main.yml:47-61` and `:85-92`, `deploy/build.sh`, `molecule/default
 - The old wheels stay in `/opt/collect-prices/dist`. The si role removed them.
 - The verify file sends a fake alert with `collect-prices-notify@`. It does not test the whole path: a collect that exits with status 3, then `OnFailure`, then Slack. A collect with a manual source cannot open an alarm incident, so this is hard to test in a VM. The unit tests of `last_collect_alarms` cover the program side.
 
-Developer answer: Fixed: the role README says not to converge during a collect-prices-run command. A comment next to collect_prices_home says that build.sh writes that path. The role now removes the wheels of earlier builds. molecule.yml has a comment that the platform must never take a name of molecule/default. The full alarm path is not tested in the VM, as you say.
+Developer answer: Fixed in de6a5e4: the role README says not to converge during a collect-prices-run command. A comment next to collect_prices_home says that build.sh writes that path. The role now removes the wheels of earlier builds. molecule.yml has a comment that the platform must never take a name of molecule/default. The full alarm path is not tested in the VM, as you say.
