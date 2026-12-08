@@ -27,7 +27,7 @@ from urllib.parse import urlencode, urlsplit
 
 from collect_prices import db
 from collect_prices.config import ConfigError, SourceConfig
-from collect_prices.http import HostStopped, PoliteClient, Response, SourceSpec
+from collect_prices.http import BudgetExhausted, HostStopped, PoliteClient, Response, SourceSpec
 from collect_prices.sources.base import SourceContext, Unparsable
 from collect_prices.sources.candidates import Candidate
 from collect_prices.sources.records import ProductInfo, Reading
@@ -108,6 +108,10 @@ class MetroAdapter(WebAdapter):
         key = (context.run_id, host)
         if key in self._store.tried:
             self._wrong_store(context, url, shown, wanted)
+        if client.budget_left(host) < 2:
+            # The POST and the second GET go together: never set the store without
+            # reading the page after it (politeness review m8 Q1).
+            raise BudgetExhausted(f"{host}: no budget left to set the store and read again")
         self._store.tried.add(key)
         log.warning("store source=%s shown=%s wanted=%s: setting it", spec.key, shown, wanted)
         origin = f"https://{host}"

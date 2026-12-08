@@ -10,7 +10,7 @@ from fakes import FakeClock
 
 from collect_prices import db
 from collect_prices.config import SourceConfig
-from collect_prices.http import HostStopped, Response, SourceSpec, site_group
+from collect_prices.http import BudgetExhausted, HostStopped, Response, SourceSpec, site_group
 from collect_prices.sources.base import Unparsable
 from collect_prices.sources.metro import MetroAdapter, store_of
 
@@ -64,6 +64,10 @@ class FakeClient:
         self.pages = pages
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
         self.clock = FakeClock()
+        self.left = 10
+
+    def budget_left(self, host: str) -> int:
+        return self.left - len(self.calls)
 
     def get(self, spec: SourceSpec, url: str, **kwargs: Any) -> Response:
         self.calls.append(("GET", url, kwargs))
@@ -98,6 +102,18 @@ def test_the_store_is_set_once_when_the_page_shows_another() -> None:
     assert post[1] == "https://www.superc.ca/stores/my-store/572"
     assert post[2]["headers"]["X-Requested-With"] == "XMLHttpRequest"
     assert post[2]["headers"]["Referer"] == URL
+
+
+def test_no_store_post_without_budget_for_the_page_after_it() -> None:
+    """Politeness review m8 Q1: the POST and the second GET go together."""
+    other = SUPERC.replace(b"userStoreId = 572", b"userStoreId = 6171")
+    client = FakeClient([other])
+    client.left = 2  # one used by the first GET, one left
+    adapter = MetroAdapter()
+    context = _context(client)
+    with pytest.raises(BudgetExhausted):
+        adapter.fetch(context, adapter.spec_for(context.source), URL)
+    assert [call[0] for call in client.calls] == ["GET"]
 
 
 def test_a_store_still_wrong_stops_the_source() -> None:
