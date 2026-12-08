@@ -11,6 +11,7 @@ shows, so the cookie jar keeps the store of the weekly run.
 
 import json
 from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import Any
 
 from collect_prices.config import SourceConfig
@@ -61,6 +62,9 @@ class Checked:
     reading: Reading | None
     found_at: str | None = None  # the time of the search of a stored candidate
     price_text: str | None = None  # the price that the search showed
+    # The run of the read and its time: match accept keeps the price (testdrive S1).
+    run_id: int | None = None
+    read_at: datetime | None = None
 
 
 def from_candidate(row: Any) -> Checked:

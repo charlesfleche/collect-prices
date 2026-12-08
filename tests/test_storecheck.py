@@ -13,6 +13,7 @@ from collect_prices.basket import load_basket
 from collect_prices.config import DEFAULT_BASKET_CSV, Config, NetworkConfig, SourceConfig
 from collect_prices.errors import UsageError
 from collect_prices.sources.iga import QUERIES
+from collect_prices.sources.metro import MetroAdapter
 
 REAL = Path(__file__).parent / "fixtures" / "real"
 MAXI_PAGE = "https://www.maxi.ca/fr/lait-2/p/20137611_EA"
@@ -210,4 +211,38 @@ def test_a_recent_candidate_is_accepted_without_a_request(tmp_path: Path) -> Non
     with pytest.raises(UsageError, match="not sold at store 8639"):
         operations.run_accept(config, env, confirm=confirm, candidate=ids[1], by="me")
     assert len(web.requests) == 1
+    conn.close()
+
+
+def test_accept_keeps_the_price_it_read(tmp_path: Path) -> None:
+    """Review testdrive S1: the read of match accept is an observation, and the task
+    of the week is done, so the collect does not read the product again."""
+    source = SourceConfig("metro_verdun", False, adapter="metro", store_id="51")
+    body = (REAL / "metro" / "product-4139-weighted-apple-store51.html").read_bytes()
+    routes = {
+        "https://www.metro.ca/robots.txt": robots(),
+        APPLE: httpx.Response(200, headers={"content-type": "text/html"}, content=body),
+    }
+    done, _web, config = _accept(tmp_path, source, routes, ("apples_fresh", source.key, APPLE))
+    assert done is not None
+    conn = db.open_database(config.database)
+    [obs] = conn.execute(
+        """SELECT o.shelf_price_cents, o.store_id, r.command FROM observations o
+           JOIN runs r ON r.id = o.run_id"""
+    ).fetchall()
+    assert obs["store_id"] == "51" and obs["command"] == "match-accept"
+    assert obs["shelf_price_cents"] > 0
+    [task] = conn.execute("SELECT state, url, iso_week FROM tasks").fetchall()
+    assert (task["state"], task["url"], task["iso_week"]) == ("done", APPLE, "2026-W50")
+    conn.close()
+
+
+def test_accept_keeps_no_price_of_another_store(tmp_path: Path) -> None:
+    body = (REAL / "metro" / "product-4139-weighted-apple-store51.html").read_bytes()
+    info, reading = MetroAdapter().parse(APPLE, body)
+    assert reading.store_id == "51"
+    checked = storecheck.Checked(APPLE, info, reading, run_id=1, read_at=FakeClock().now())
+    source = SourceConfig("metro_verdun", False, adapter="metro", store_id="99")
+    conn = db.open_database(tmp_path / "db.sqlite")
+    assert not operations._keep_reading(conn, source, checked)
     conn.close()

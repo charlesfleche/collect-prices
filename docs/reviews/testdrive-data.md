@@ -103,7 +103,7 @@ Failure scenario: today, Maxi has 2 readings in W50, but the matching phase read
 
 Suggested fix: when `match accept` fetches and parses a product, record the observation, and mark the task of the current week as done. Then the collect does not ask again until next week.
 
-Developer answer:
+Developer answer: Fixed. When `match accept` reads a product and a person accepts it, the price becomes an observation of the match-accept run, at the time of the read. The task of the week becomes done ("read by match accept"), so the collect does not read it again this week. If the answer names another store than the source, nothing is kept. For a candidate of a recent search, 000f981 already sends no request, so there is no price to keep.
 
 ---
 

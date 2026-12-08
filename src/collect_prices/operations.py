@@ -10,7 +10,7 @@ import platform
 import random
 import sqlite3
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
 from collect_prices import (
@@ -28,6 +28,7 @@ from collect_prices import (
 from collect_prices.config import Config, SourceConfig, require_file
 from collect_prices.errors import UsageError
 from collect_prices.http import Clock, PoliteClient, SystemClock, Transport, raw, site_group
+from collect_prices.http.clock import iso_week
 from collect_prices.sources import records
 
 log = logging.getLogger(__name__)
@@ -440,16 +441,57 @@ def run_accept(
                 return None
             now = env.clock.now()
             if candidate is not None:
-                return matching.accept_candidate(
+                done = matching.accept_candidate(
                     conn, config, candidate, now, source_key=source.key, by=by,
                     confidence=confidence, url=checked.url,
                 )  # fmt: skip
-            return matching.accept_product(
-                conn, config, item, source.key, checked.url, now=now, product_id=wanted,
-                by=by, confidence=confidence, product_name=checked.info.name,
-            )  # fmt: skip
+            else:
+                done = matching.accept_product(
+                    conn, config, item, source.key, checked.url, now=now, product_id=wanted,
+                    by=by, confidence=confidence, product_name=checked.info.name,
+                )  # fmt: skip
+            _keep_reading(conn, source, checked)
+            return done
         finally:
             conn.close()
+
+
+def _keep_reading(
+    conn: sqlite3.Connection, source: SourceConfig, checked: storecheck.Checked
+) -> bool:
+    """Record the price that ``match accept`` read as an observation, and the task of
+    the week as done, so the collect does not read the product again this week
+    (review testdrive S1). Not if the answer names another store than the source."""
+    reading, read_at = checked.reading, checked.read_at
+    if reading is None or read_at is None or checked.run_id is None:
+        return False
+    if source.store_id and reading.store_id and reading.store_id != source.store_id:
+        log.warning("accept-reading-not-kept source=%s store=%s", source.key, reading.store_id)
+        return False
+    row = conn.execute(
+        """SELECT p.id, p.url FROM products p JOIN sources s ON s.id = p.source_id
+           WHERE s.key = ? AND p.source_product_id = ?""",
+        (source.key, checked.info.source_product_id),
+    ).fetchone()
+    if row is None:
+        return False
+    stamp = db.format_timestamp(read_at)
+    with db.transaction(conn):
+        records.update_product(conn, row["id"], checked.info, read_at)
+        records.record_observation(
+            conn, run_id=checked.run_id, product_id=row["id"], observed_at=read_at,
+            reading=reading, size_text=checked.info.size_text, size=checked.info.size,
+        )  # fmt: skip
+        conn.execute(
+            """INSERT INTO tasks (source, iso_week, product_id, url, state, reason, updated_at)
+               VALUES (?, ?, ?, ?, 'done', 'read by match accept', ?)
+               ON CONFLICT (source, iso_week, url) DO UPDATE SET state = 'done',
+                 reason = excluded.reason, updated_at = excluded.updated_at
+               WHERE state = 'pending'""",
+            (source.key, iso_week(read_at), row["id"], row["url"] or checked.url, stamp),
+        )
+    log.info("accept-reading-kept source=%s product=%s", source.key, row["id"])
+    return True
 
 
 # A candidate younger than this is accepted from the stored search result, without
@@ -489,7 +531,7 @@ def _check_product(
             context = sources.SourceContext(conn, config, source, source_id, run_id, client)
             checked = storecheck.read_product(context, adapter, url, product_id)
         success = True
-        return checked
+        return replace(checked, run_id=run_id, read_at=env.clock.now())
     except BaseException as error:
         error_text = _error_text(error)
         raise
