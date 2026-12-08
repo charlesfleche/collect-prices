@@ -140,8 +140,9 @@ def test_a_size_not_understood_gives_a_reason() -> None:
     assert reading.note is not None and "not understood" in reading.note
 
 
-def test_one_request_reads_a_batch(tmp_path: Path) -> None:
+def test_one_request_reads_a_batch(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     """13.8: one POST for up to 20 products; the batch finishes their tasks."""
+    caplog.set_level("INFO")
     hits = SEARCH["results"][0]["hits"][:3]
     items = [row.split(",")[0] for row in
              DEFAULT_BASKET_CSV.read_text(encoding="utf-8").splitlines()[1:4]]  # fmt: skip
@@ -170,6 +171,10 @@ def test_one_request_reads_a_batch(tmp_path: Path) -> None:
     purposes = conn.execute("SELECT purpose, count(*) FROM http_requests GROUP BY purpose")
     # One price request; then, when enabled, the searches, 10 per run (politeness 10.4).
     assert dict(purposes.fetchall()) == {"price": 1, "search": 10}
+    # Smoke test 1, B6: the Algolia queries are POST requests, in the table and the log.
+    methods = conn.execute("SELECT DISTINCT method FROM http_requests").fetchall()
+    assert [row[0] for row in methods] == ["POST"]
+    assert "request method=POST host=" in caplog.text
     conn.close()
     conn = db.open_database(config.database)
     assert conn.execute("SELECT count(*) FROM match_candidates").fetchone()[0] > 0

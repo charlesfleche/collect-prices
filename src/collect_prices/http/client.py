@@ -805,8 +805,9 @@ class PoliteClient:
         # The row exists before the request goes out: a crash over-counts, never
         # under-counts (politeness 11.2).
         row_id = self._record_start(
-            source, url, started_at=started_at, attempt=attempt, slept=slept, is_robots=is_robots
-        )
+            source, url, started_at=started_at, attempt=attempt, slept=slept,
+            is_robots=is_robots, method=method,
+        )  # fmt: skip
 
         result = Transfer()
         try:
@@ -832,6 +833,7 @@ class PoliteClient:
                 attempt=attempt,
                 slept=slept,
                 headers=headers,
+                method=method,
             )
 
         if error_kind in _TRANSIENT_ERRORS:
@@ -1029,13 +1031,14 @@ class PoliteClient:
         attempt: int,
         slept: float,
         is_robots: bool,
+        method: str = "GET",
     ) -> int:
         """Write the request row ("in_flight") and the host's last request time."""
         host = _host(url)
         row_id = self._conn.execute(
             """INSERT INTO http_requests (run_id, source, host, site_group, url, started_at,
-               error_kind, attempt, slept_ms, is_robots, purpose)
-               VALUES (?, ?, ?, ?, ?, ?, 'in_flight', ?, ?, ?, ?) RETURNING id""",
+               error_kind, attempt, slept_ms, is_robots, purpose, method)
+               VALUES (?, ?, ?, ?, ?, ?, 'in_flight', ?, ?, ?, ?, ?) RETURNING id""",
             (
                 self._run_id,
                 source.key,
@@ -1047,6 +1050,7 @@ class PoliteClient:
                 round(slept * 1000),
                 int(is_robots),
                 self.purpose,
+                method,
             ),
         ).fetchone()[0]
         self._set_last_end(host, started_at, self._clock.monotonic())
@@ -1076,6 +1080,7 @@ class PoliteClient:
         attempt: int,
         slept: float,
         headers: Mapping[str, str],
+        method: str = "GET",
     ) -> None:
         host = _host(url)
         conditional = "If-None-Match" in headers or "If-Modified-Since" in headers
@@ -1087,8 +1092,9 @@ class PoliteClient:
         )
         self._set_last_end(host, ended_at, self._clock.monotonic())
         log.info(
-            "request method=GET host=%s path=%s status=%s bytes=%d ms=%d attempt=%d"
+            "request method=%s host=%s path=%s status=%s bytes=%d ms=%d attempt=%d"
             " slept_ms=%d cache=%s",
+            method,
             host,
             mask_url(urlunsplit(urlsplit(url)._replace(scheme="", netloc=""))),
             status if error_kind is None else error_kind,
