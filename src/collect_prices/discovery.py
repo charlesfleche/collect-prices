@@ -17,7 +17,8 @@ import csv
 import logging
 import re
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 
@@ -31,6 +32,7 @@ from collect_prices.http import (
     RequestFailed,
     SourceSpec,
 )
+from collect_prices.http.clock import week_start
 from collect_prices.sources.base import Unparsable
 from collect_prices.sources.candidates import Candidate
 
@@ -51,6 +53,10 @@ class DiscoveryResult:
     failed: int = 0
     left: int = 0
     stopped_by: str | None = None
+    # Items answered by a search of the same query this ISO week: no request.
+    reused: int = 0
+    # Items that --again did not search: their query was searched this ISO week.
+    kept: list[str] = field(default_factory=list)
 
 
 def banner_key(source: SourceConfig) -> str:
@@ -115,13 +121,67 @@ def pending_items(
     return [(row[0], row[1]) for row in rows if items is None or row[0] in items]
 
 
-def forget(conn: sqlite3.Connection, source: SourceConfig, items: set[str]) -> None:
-    """Search these items again at the next discovery (a person asked for it)."""
+def forget(
+    conn: sqlite3.Connection, source: SourceConfig, items: set[str], now: datetime
+) -> list[str]:
+    """Search these items again at the next discovery (a person asked for it), unless
+    the same query was searched for the banner in this ISO week (politeness 10.4,
+    incident of 2026-12-08). Return the items kept as they are."""
+    banner, terms = banner_key(source), search_terms(source)
+    names = dict(conn.execute("SELECT item_id, name_fr FROM basket_items"))
+    kept = []
     with db.transaction(conn):
-        conn.executemany(
-            "DELETE FROM discovery_searches WHERE source = ? AND item_id = ?",
-            [(banner_key(source), item) for item in sorted(items)],
+        for item in sorted(items):
+            query = terms.get(item, names.get(item, ""))
+            if _searched_this_week(conn, banner, query, now) is not None:
+                kept.append(item)
+                continue
+            conn.execute(
+                "DELETE FROM discovery_searches WHERE source = ? AND item_id = ?", (banner, item)
+            )
+    return kept
+
+
+def _searched_this_week(
+    conn: sqlite3.Connection, banner: str, query: str, now: datetime
+) -> sqlite3.Row | None:
+    """The last search of ``query`` for the banner in the ISO week of ``now``."""
+    return conn.execute(
+        """SELECT item_id, status FROM discovery_searches
+           WHERE source = ? AND query = ? AND searched_at >= ?
+           ORDER BY searched_at DESC LIMIT 1""",
+        (banner, query, db.format_timestamp(week_start(now))),
+    ).fetchone()
+
+
+def _reuse(
+    conn: sqlite3.Connection, client: PoliteClient, source: SourceConfig, *,
+    item_id: str, query: str, earlier: str,
+) -> int:  # fmt: skip
+    """Give ``item_id`` the candidates of an earlier search of the same query, with
+    their first ``found_at``: the stored result answers a repeat (10.4)."""
+    banner = banner_key(source)
+    with db.transaction(conn):
+        conn.execute(
+            "DELETE FROM match_candidates WHERE banner = ? AND item_id = ? AND status = 'open'",
+            (banner, item_id),
         )
+        count = conn.execute(
+            """INSERT INTO match_candidates (source, banner, item_id, query,
+                 source_product_id, name, url, brand, size_text, price_text, found_at)
+               SELECT source, banner, ?, query, source_product_id, name, url, brand,
+                 size_text, price_text, found_at
+               FROM match_candidates WHERE banner = ? AND item_id = ? AND query = ?
+               ON CONFLICT (banner, item_id, source_product_id) DO NOTHING""",
+            (item_id, banner, earlier, query),
+        ).rowcount
+        conn.execute(
+            """INSERT OR REPLACE INTO discovery_searches
+               (source, item_id, query, searched_at, status, candidates)
+               VALUES (?, ?, ?, ?, 'ok', ?)""",
+            (banner, item_id, query, db.format_timestamp(client.clock.now()), count),
+        )
+    return count
 
 
 def run_discovery(
@@ -143,6 +203,18 @@ def run_discovery(
     result = DiscoveryResult(left=len(todo))
     for item_id, french_name in todo:
         name = terms.get(item_id, french_name)
+        earlier = _searched_this_week(conn, banner_key(source), name, client.clock.now())
+        if earlier is not None:
+            # The same query this ISO week: never a second request (10.4).
+            if earlier["status"] == "ok":
+                count = _reuse(
+                    conn, client, source, item_id=item_id, query=name, earlier=earlier["item_id"]
+                )
+                result.reused += 1
+                result.left -= 1
+                log.info("search-reused source=%s item=%s from=%s candidates=%d",
+                         source.key, item_id, earlier["item_id"], count)  # fmt: skip
+            continue
         if client.search_budget_left(host, config.discovery) <= 0:
             result.stopped_by = "budget"
             break

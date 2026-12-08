@@ -87,7 +87,7 @@ Do these steps in order, after the first deployment. Each step sends few request
    sudo collect-prices-run match search --source maxi_verdun
    ```
 
-   Each item is searched once per banner. `--item ITEM` limits the search to that item, and skips it if it was already searched. To search an item again, add `--again`:
+   Each item is searched once per banner. `--item ITEM` limits the search to that item, and skips it if it was already searched. To search an item again, add `--again`. A query that was searched in the current ISO week is not searched again before Monday, also with `--again`:
 
    ```sh
    sudo collect-prices-run match search --source maxi_verdun --item milk_2pct --again

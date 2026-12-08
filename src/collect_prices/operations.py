@@ -206,9 +206,9 @@ def _discover(
             if key in seen or other:
                 continue
             seen.add(key)
-            if items and again:
-                discovery.forget(conn, source, items)
+            kept = discovery.forget(conn, source, items, env.clock.now()) if items and again else []
             result = discovery.run_discovery(conn, config, client, source, adapter, items=items)  # ty: ignore[invalid-argument-type]
+            result.kept = kept
             log.info(
                 "discovery source=%s searched=%d failed=%d left=%d stopped_by=%s",
                 source.key, result.searched, result.failed, result.left, result.stopped_by,

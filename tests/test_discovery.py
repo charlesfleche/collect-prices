@@ -5,6 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import httpx
+import pytest
 from fakes import FakeClock, FakeWeb
 
 from collect_prices import db, discovery, matching, operations
@@ -93,7 +94,14 @@ def test_the_discovery_budget_and_the_daily_cap(tmp_path: Path) -> None:
     # Without --again, an item already searched is skipped (matching phase).
     [(_key, skipped)] = operations.run_search(config, env, "iga_mullins", {last["item_id"]})
     assert skipped.searched == 0
-    # A new search of an item replaces its open candidates and keeps the decisions.
+    # --again does not repeat a query of this ISO week (incident of 2026-12-08).
+    [(_key, kept)] = operations.run_search(
+        config, env, "iga_mullins", {last["item_id"]}, again=True
+    )
+    assert (kept.searched, kept.kept) == (0, [last["item_id"]])
+    # In the next week, a new search of an item replaces its open candidates and
+    # keeps the decisions.
+    clock.advance(7 * 86400)
     [(_key, again)] = operations.run_search(
         config, env, "iga_mullins", {last["item_id"]}, again=True
     )
@@ -153,3 +161,35 @@ def test_collect_searches_only_when_discovery_is_enabled(tmp_path: Path, capsys)
     assert "discovery iga_mullins: up to 3 searches" in capsys.readouterr().out
     operations.collect(config, env)
     assert len(web.requests) == 3
+
+
+def test_a_query_of_this_week_is_answered_from_the_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Politeness 10.4 after the incident of 2026-12-08: two items with the same query
+    cost one search; the second gets the stored candidates."""
+    config = _setup(tmp_path)
+    clock = FakeClock()
+    answer = (REAL / "iga/algolia-search-lait-2-store8639.json").read_bytes()
+    web = FakeWeb(clock, {iga.QUERIES: httpx.Response(200, content=answer)})
+    env = operations.Environment(clock, random.Random(1), web.transport)
+    monkeypatch.setattr(discovery, "search_terms", lambda source: {})  # the French names
+    conn = db.open_database(config.database)
+    first, second = [
+        item
+        for (item,) in conn.execute(
+            "SELECT item_id FROM basket_items WHERE active = 1 ORDER BY item_id LIMIT 2"
+        )
+    ]
+    [(_key, done)] = operations.run_search(config, env, "iga_mullins", {first})
+    assert done.searched == 1
+    query = conn.execute("SELECT query FROM discovery_searches").fetchone()[0]
+    conn.execute("UPDATE basket_items SET name_fr = ? WHERE item_id = ?", (query, second))
+    conn.commit()
+    [(_key, reused)] = operations.run_search(config, env, "iga_mullins", {second})
+    assert (reused.searched, reused.reused) == (0, 1)
+    assert len(web.requests) == 1
+    count = "SELECT count(*) FROM match_candidates WHERE item_id = ?"
+    assert conn.execute(count, (second,)).fetchone()[0] == 20
+    assert conn.execute(count, (first,)).fetchone()[0] == 20
+    conn.close()

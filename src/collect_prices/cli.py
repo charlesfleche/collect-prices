@@ -577,8 +577,12 @@ def _match_search(args: argparse.Namespace) -> int:
     for key, result in operations.run_search(config, env, args.source, items, again=args.again):
         print(
             f"{key}: {result.searched} searched, {result.failed} failed, {result.left} left"
+            + (f", {result.reused} from a search of this week" if result.reused else "")
             + (f" (stopped: {result.stopped_by})" if result.stopped_by else "")
         )
+        if result.kept:
+            print(f"not searched again: {', '.join(result.kept)}: the same query was"
+                  " searched this ISO week (docs/politeness.md 10.4)")  # fmt: skip
     print(f"Candidates: collect-prices match list --candidates --source {args.source}")
     return EXIT_OK
 
