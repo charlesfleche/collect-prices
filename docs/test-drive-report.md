@@ -69,7 +69,7 @@ All requests went from srv1 (EBOX line). Each request has a log row in the datab
 
 On Tuesday from about 12:45 to 14:30, srv1's network flapped. srv1 often did not answer ping or SSH over Wireguard, but the Wireguard handshake stayed recent. srv1 did not reboot, and its load was low. The cause is probably the EBOX line or the tunnel, not the collector.
 
-One converge at 14:40 was cut in the middle. The role had already stopped the timers, so collection stayed paused from about 14:40 to 14:50, until a second converge finished. The developer is changing the role in the worktree so that a lost connection cannot leave the timers stopped. That change is not deployed yet.
+One converge at 14:40 was cut in the middle. The role had already stopped the timers, so collection stayed paused from about 14:40 to 14:50, until a second converge finished. The role now arms a transient systemd timer on the host before it stops the timers, and the last task disarms it. If a converge is cut, the guard starts the timers again after 30 minutes. This change is in worktree commit a4629f6, passes Molecule, and runs on srv1 since 15:00.
 
 ## What the report shows today
 
