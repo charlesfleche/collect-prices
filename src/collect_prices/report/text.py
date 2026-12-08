@@ -45,7 +45,9 @@ LABELS: Mapping[str, Mapping[str, str]] = {
         "partial_title": "Stores with a partial basket, not ranked",
         "partial_note": (
             "These stores priced less than {coverage} % of the basket this week. Their"
-            " cost covers only the items they priced, so it is not comparable."
+            " cost covers only the items they priced, so the costs of two stores are not"
+            " comparable, and the page draws no bars for them. See the common items"
+            " below."
         ),
         "partial_cost": "Cost of the priced items",
         "no_data": "No prices yet.",
@@ -79,6 +81,9 @@ LABELS: Mapping[str, Mapping[str, str]] = {
             " that the row store is 5 % more expensive."
         ),
         "items_short": "items",
+        "state": "State",
+        "state_running": "running",
+        "source_state": "Source state",
         "blocked_by": "(its site group is blocked after a trip of {source})",
         "state_open": ("stopped by the breaker since {since}, until Monday {until}"),
         "state_disabled": ("stopped by the breaker since {since}, until a person resets it"),

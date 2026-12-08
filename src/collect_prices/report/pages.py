@@ -287,6 +287,7 @@ def _comparison(ctx: Context, extended: bool) -> list[str]:
                     ],
                 )
             )  # fmt: skip
+            body.extend(_same_prices(ctx, {r["source"]: r["comparable_cost"] for r in compared}))
         if partial:
             body.append(f"<h3>{escape(t['partial_title'])}</h3>")
             body.append(f"<p>{escape(t['partial_note'].format(coverage=threshold))}</p>")
@@ -301,6 +302,9 @@ def _comparison(ctx: Context, extended: bool) -> list[str]:
                     ],
                 )
             )  # fmt: skip
+            body.extend(
+                _same_prices(ctx, {r["source"]: r["cost_of_priced_items"] for r in partial})
+            )
     return body
 
 
@@ -331,6 +335,7 @@ def index_page(ctx: Context) -> str:
                 seen or "\N{EM DASH}",
                 days,
                 str(len(this_week_items[store.key])),
+                escape(ctx.stopped(store.key) or t["state_running"]),
             ]
         )
     body.append(
@@ -340,6 +345,7 @@ def index_page(ctx: Context) -> str:
                 (t["last_reading"], False),
                 (t["days_ago"], True),
                 (t["readings_week"].format(week=current), True),
+                (t["state"], False),
             ],
             fresh_rows,
         )
@@ -376,7 +382,7 @@ def _common_items(ctx: Context) -> list[str]:
              (t["common_more"], True)],
             rows,
         ))  # fmt: skip
-        body.extend(_same_prices(ctx, common))
+        body.extend(_same_prices(ctx, common.costs))
         listed = ", ".join(french(names.get(i, i)) for i in common.items)
         body.append(f"<p><small>{escape(t['common_items'])} {listed}</small></p>")
     left_out = []
@@ -395,15 +401,15 @@ def _common_items(ctx: Context) -> list[str]:
     return body
 
 
-def _same_prices(ctx: Context, common: CommonItems) -> list[str]:
-    """A note under stores of one banner with the same prices: IGA shows one online
+def _same_prices(ctx: Context, costs: Mapping[str, Decimal | None]) -> list[str]:
+    """A note under stores of one banner with the same cost: IGA shows one online
     price for its stores (review testdrive A2, S6)."""
     by_banner: dict[str, list[str]] = defaultdict(list)
-    for key in common.stores:
+    for key in costs:
         by_banner[ctx.store(key).banner].append(key)
     notes = []
     for banner, keys in sorted(by_banner.items()):
-        if len(keys) > 1 and len({common.costs[k] for k in keys}) == 1:
+        if len(keys) > 1 and len({costs[k] for k in keys}) == 1:
             notes.append(ctx.text["same_prices"].format(banner=banner, stores=len(keys)))
     return [f"<p>{escape(note)}</p>" for note in notes]
 
@@ -751,6 +757,16 @@ def quality_page(ctx: Context) -> str:
                     str(r["errors_count"]),
                 ]
                 for r in data.runs
+            ],
+        )
+    )
+    body.append(f"<h2>{escape(t['source_state'])}</h2>")
+    body.append(
+        _table(
+            [(t["store"], False), (t["state"], False)],
+            [
+                [ctx.store_label(s.key), escape(ctx.stopped(s.key) or t["state_running"])]
+                for s in data.stores
             ],
         )
     )

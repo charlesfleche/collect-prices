@@ -175,7 +175,7 @@ Problem:
 
 Suggested fix: add a "Source state" table to the quality page and to the freshness table: running, stopped by the breaker until a date, or disabled, per source, from `source_state` and the group breaker. Add a note under the IGA rows: "IGA shows one online price for both stores". Do not draw bars for partial costs. A table with the number of items is enough.
 
-Developer answer:
+Developer answer: Fixed. The quality page has a "Source state" table, and the freshness table has a "State" column: running, or "stopped by the breaker since DATE, until Monday DATE" (or "until a person resets it"). A store stopped by the trip of another source of its site group says so, which covers Metro after the Super C trip. Under the ranking, the partial table and the common items, stores of one banner with the same cost get the note "IGA shows one online price for its stores. This is not an error". The page drew bars only for the ranked stores, never for partial costs. The note of the partial table now says that these costs are not comparable and that no bars are drawn.
 
 ---
 

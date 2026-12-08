@@ -16,8 +16,9 @@ import pytest
 from collect_prices import dataset, db
 from collect_prices.cli import EXIT_OK, main
 from collect_prices.config import ReportConfig
-from collect_prices.report import demo, svg, write_report
-from collect_prices.report.text import Numbers
+from collect_prices.report import demo, pages, svg, write_report
+from collect_prices.report.pages import Context
+from collect_prices.report.text import Numbers, labels
 
 GOLDEN = Path(__file__).parent / "golden"
 DEMO_COPY = Path(__file__).parent.parent / "docs" / "demo-report"
@@ -224,3 +225,28 @@ def test_common_items_and_stopped_stores(tmp_path: Path) -> None:
     assert "This is not the basket." in html
     assert "Store against store" in html
     assert "stopped by the breaker since 2026-12-05, until Monday 2026-12-07" in html
+
+
+def test_stopped_stores_and_shared_prices_are_explained(tmp_path: Path) -> None:
+    """Review testdrive S6: the state of each source, and the IGA stores that show
+    the same online prices."""
+    conn = demo.demo_database()
+    with db.transaction(conn):
+        conn.execute(
+            """INSERT INTO source_state (source, breaker, reason, opened_at, opened_week)
+               VALUES ('demo_c', 'disabled', 'two weeks', '2026-11-30T17:00:00Z', '2026-W49')"""
+        )
+        conn.execute("UPDATE sources SET banner = 'IGA' WHERE key IN ('demo_a', 'demo_b')")
+    data = dataset.report_data(conn)
+    write_report(data, tmp_path, demo.DEMO_NOW, ReportConfig(), demo=True)
+    for page in ("index.html", "quality.html"):
+        html = (tmp_path / page).read_text(encoding="utf-8")
+        assert "stopped by the breaker since 2026-11-30, until a person resets it" in html
+        assert ">running<" in html
+    ctx = Context(data, demo.DEMO_NOW, labels("en"), Numbers("fr-CA"))
+    notes = pages._same_prices(ctx, {"demo_a": Decimal(5), "demo_b": Decimal(5)})
+    assert notes == [
+        "<p>The 2 IGA stores have the same prices: IGA shows one online price for its"
+        " stores. This is not an error.</p>"
+    ]
+    assert pages._same_prices(ctx, {"demo_a": Decimal(5), "demo_b": Decimal(6)}) == []
