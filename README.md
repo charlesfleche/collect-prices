@@ -51,7 +51,7 @@ The server builds nothing, and it cannot read this private repository. You build
 
 1. On your machine, run `deploy/build.sh`. It writes the wheel and `requirements.txt` to `dist/`. `requirements.txt` pins the dependencies of `uv.lock` and the wheel itself, with their hashes. The role reads `../collect-prices/dist` from the directory of the playbook, so keep the two repositories side by side.
 2. In `ansible-automation/roles/collect_prices`, run `uv run molecule test`. It uses a VM of its own, `cp-srv1`, with only a manual store, so no request leaves it.
-3. Deploy: `uv run ansible-playbook playbook.yml --limit srv1 --tags collect_prices`. For the first deployment, set `collect_prices_requests_per_run: 5`.
+3. Deploy: `uv run ansible-playbook playbook.yml --limit srv1 --tags collect_prices`. For the smoke run of the first deployment, add `-e collect_prices_requests_per_run=5`. The next converge without it writes 15 again.
 
 On `srv1`, the role installs the program in `/opt/collect-prices/venv`, and the configuration in `/etc/collect-prices/config.toml`. The services run as a systemd dynamic user, `collect-prices`. The database is `/var/lib/collect-prices/collect-prices.sqlite`.
 
@@ -59,7 +59,7 @@ On `srv1`, the role installs the program in `/opt/collect-prices/venv`, and the 
 - `collect-prices-export.timer` starts at 03:41. It copies the database for the backups, writes the report and the xlsx file to `/var/lib/collect-prices-report`, and posts a summary to Slack.
 - `collect-prices-run` runs any other command as the service, with the same database: `sudo collect-prices-run <command>`.
 
-`deploy/` keeps a generic version of the role, the units and a Caddy example, for another host. It uses a dynamic user, `/opt/collect-prices/venv` and `/var/www/collect-prices` instead. Only one machine may collect: the household line has one IP address for all its machines (`docs/politeness.md`, section 5).
+`deploy/` keeps only `build.sh`. Only one machine may collect, because each machine sends its own requests (`docs/politeness.md`, section 5).
 
 ## First run on the server
 
