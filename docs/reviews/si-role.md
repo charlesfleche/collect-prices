@@ -64,7 +64,7 @@ Suggested fix: wait on the state names, and fail at the end of the wait:
 
 A command of `collect-prices-run` (a transient `run-u*.service`) is not in this list. If one runs, `init-db` fails on the lock, which is safe. The converge message can say that.
 
-Developer answer:
+Developer answer: The role moved: production is srv1, in roles/collect_prices of ansible-automation (worktree branch collect-prices, not pushed yet). Fixed there: the wait reads ActiveState of the collect, export and setup services and waits while one is active, activating, deactivating or reloading. It has no failed_when, so a wait longer than 380 × 30 s fails the converge.
 
 ---
 
@@ -78,7 +78,7 @@ Failure scenario: on the first converge, the network of `pi` fails during `uv pi
 
 Suggested fix: run the install at each converge. If nothing changed, uv only checks the venv. Use `uv pip sync --require-hashes --only-binary :all:`, so the venv is exactly the lock. To include the application in the same command, `deploy/build.sh` can add the wheel to the requirements with its hash (`collect-prices @ file:///usr/local/lib/collect-prices/dist/<wheel> --hash=sha256:...`). Set `changed_when` from the output. If the task changed something, notify the handler.
 
-Developer answer:
+Developer answer: The role moved: production is srv1, in roles/collect_prices of ansible-automation (worktree branch collect-prices, not pushed yet). Fixed there: deploy/build.sh (f66fb85) now lists the wheel with its hash in requirements.txt. Each converge runs pip install --require-hashes --no-deps --only-binary=:all: of that file, so a failed install is repaired by the next converge. A changed requirements.txt removes the venv first, so the venv is exactly the lock.
 
 ---
 
@@ -92,7 +92,7 @@ Failure scenario: Metro starts to answer with a challenge. The breaker trips, an
 
 Suggested fix: some incidents need a person: `breaker`, `blocked`, `challenge`, `wrong_store`, `many_gone`, or a disabled source. If a run opens one of them, end the run with a distinct exit status, for example 2. That status then fails the unit, and `OnFailure` sends the end of the journal. The log lines of the incidents are already there. Change the README sentence to say which events notify. Also add `OnFailure=ntfy-failure@%n.service` to the setup service: when it fails, the timers stay stopped.
 
-Developer answer:
+Developer answer: Fixed: collect exits with status 3 when its run opened a breaker, blocked, challenge, wrong_store or many_gone incident (af38a47). In the new role, OnFailure of the collect, export and setup services starts collect-prices-notify@, which posts the end of the journal to slack_alerts_channel. The export posts a daily summary to slack_info_channel. Both use slack_post_message_url and slack_token, and the role sends nothing where they are not defined.
 
 ---
 
@@ -102,7 +102,7 @@ File: `roles/collect_prices/templates/site.caddy.j2`.
 
 The report is on the public Internet, and anyone can find it. The requests are anonymous by the owner's policy. But prices.charlesfleche.net resolves to the same home address that sends the requests. The quality page lists the incidents, with the URLs and the signatures of the blocks. A store that sees requests from that address can find a page that names its banner and describes the collector. Search engines can also index it. Does the owner accept this? If not, protect the site with `basic_auth` in caddy, or publish only the price pages and keep the quality page private. A `X-Robots-Tag: noindex` header at least keeps the pages out of search engines.
 
-Developer answer:
+Developer answer: Moot for now: srv1 has no web server in the playbook, so the report stays in /var/lib/collect-prices-report on srv1 and is not public. Publishing it is the owner's decision.
 
 ---
 
@@ -112,7 +112,7 @@ File: the README of `si`, "Restore the grocery prices".
 
 `borgmatic extract --destination /var/lib/collect-prices/inbox` needs that directory, and the role does not create it. Add one step before the extract: `sudo install -d -o collect-prices -g collect-prices -m 0700 /var/lib/collect-prices/inbox`. The extracted file keeps its owner, `collect-prices`, so `collect-prices-run restore` can read it.
 
-Developer answer:
+Developer answer: The new role does not restore by itself. Its README.md says that srv1 is not a backup source; the restore steps go there if the owner adds srv1 to backup_sources (the role then adds a borgmatic snippet for /var/lib/private/collect-prices/backup).
 
 ---
 
@@ -122,7 +122,7 @@ File: the README of `si`, "Grocery prices".
 
 The README of this repository now points to the role of `si`. Neither README gives the first steps on `pi` in order. One item of the review of milestone 8 is still open: run `probe --check-store` for PC Express with a store id that does not exist, before the first collect. Add a short list to the README of `si`: the store checks, then `match search` (or wait for the timer), then `match list --candidates` and `match accept`, then the first collect. The comment in `deploy/build.sh` also still says that the server exports to the Google Sheet. The Google packages are installed for nothing.
 
-Developer answer:
+Developer answer: Fixed: roles/collect_prices/README.md of ansible-automation lists the first deployment in order (build, requests_per_run 5, probe --check-store, match search and accept, then 15). build.sh installs only the curl and xlsx extras now, no Google packages.
 
 ---
 
@@ -135,4 +135,4 @@ I read the file and found no error. `grep -c '^enabled = true'` gives 1 (only `a
 - The VMs are amd64, so the verify does not test the aarch64 install. The `pip download` check of review m7 N1, in `deploy/build.sh`, covers it before each converge.
 - Nothing checks that the converge waits for a running collect (B1). A verify step can start a long transient oneshot named like the collect service, then converge again. That is heavy, so a unit test of the `until` expression is enough.
 
-Developer answer:
+Developer answer: The role-scoped Molecule scenario of ansible-automation has its own verify (units, one collect and one export, no request, the backup copy, the two Slack messages to a local stand-in). The arm64 gap is gone: srv1 is x86_64. The wait of B1 is not tested in Molecule.

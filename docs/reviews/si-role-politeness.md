@@ -24,7 +24,7 @@ Scenario: the `[network]` table has only `keep_raw`. The owner wants a first run
 
 Fix: add a variable `collect_prices_requests_per_run` (default 15) and render it as `requests_per_run` in `[network]`. For the first converge on `pi`, set it to 5. Set it back to 15 after the owner reads the first run.
 
-Developer answer:
+Developer answer: Fixed in the new role: collect_prices_requests_per_run (default 15) renders [network] requests_per_run. The README of the role says to set 5 for the first converge.
 
 ### S2. `run_on` is the name of each host that gets the role (roles/collect_prices/templates/config.toml.j2:20)
 
@@ -32,7 +32,7 @@ Scenario: today only `pi` gets the role. If a person adds pi1 or srv1 to `server
 
 Fix: add a variable `collect_prices_run_on: pi` and render it for every group, not `inventory_hostname`. Also add an assert that the converge host is `collect_prices_run_on`, or that the person set a different value for that host on purpose.
 
-Developer answer:
+Developer answer: Fixed in the new role: collect_prices_run_on: srv1 renders run_on in every [groups.*] table, and an assert refuses a production converge of another host. In development, run_on is empty and only manual sources are enabled.
 
 ## Questions
 
@@ -40,7 +40,7 @@ Developer answer:
 
 `run_on` is `pi`, and the program compares it with `platform.node()`. Does `pi` return `pi`, not `pi.local` or `raspberrypi`? If the names differ, every group is skipped, which is safe but collects nothing. One `hostname` on `pi` answers it.
 
-Developer answer:
+Developer answer: Moot: production is srv1. The hostname role of ansible-automation sets the host name to the inventory name, srv1, which run_on uses.
 
 ## Nits
 
@@ -48,7 +48,7 @@ Developer answer:
 
 `collect-prices-run` has no `UMask=0077` and no memory limits. A file that a manual command creates is still private, because the directory is `0700`. Add `-p UMask=0077` and the memory limits of the service, so that a manual `collect` or `match search` is the same as a timer run.
 
-Developer answer:
+Developer answer: Fixed in the new role: collect-prices-run sets UMask=0077 and the memory, CPU, tasks, nice and IO limits of the collect service.
 
 ## Incident record
 
