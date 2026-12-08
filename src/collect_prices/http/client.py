@@ -58,6 +58,9 @@ from collect_prices.http.robots import Access, RobotsPolicy, decode_robots
 
 log = logging.getLogger(__name__)
 
+# The request headers that carry the public API key of a site's script.
+API_KEY_HEADERS = frozenset({"x-apikey", "x-algolia-api-key"})
+
 HTML_ACCEPT = "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5"
 TRIP_STATUSES = frozenset({401, 403, 407, 418, 429, 451})
 RETRY_STATUSES = frozenset({502, 503, 504})
@@ -1195,6 +1198,17 @@ class PoliteClient:
             signature,
             state,
         )
+        keys = {name.lower() for name, _value in source.headers} & API_KEY_HEADERS
+        if status in {401, 403} and keys:
+            # The site may have changed the public key of its script (politeness
+            # review m8 Q2): the owner should not wait a week to learn it.
+            log.error(
+                "check the API key source=%s: %s %s can mean that the site changed its key;"
+                " compare it with the key of the website's script, then run source reset",
+                source.key,
+                status,
+                ", ".join(sorted(keys)),
+            )
         raise Blocked(f"source {source.key} blocked: {signature} on {mask_url(url)}")
 
     def _incident(

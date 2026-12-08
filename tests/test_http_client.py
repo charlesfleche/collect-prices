@@ -526,6 +526,16 @@ def test_body_too_large_fails_without_retry(env: Env) -> None:
 # -------------------------------------------------------------------- breaker
 
 
+def test_a_refused_api_key_says_to_check_it(env: Env, caplog: pytest.LogCaptureFixture) -> None:
+    """Politeness review m8 Q2: a 401 or 403 with an API key in the request."""
+    api = SourceSpec("avril", frozenset({"avril.ca"}), headers=(("x-apikey", "s3cret"),))
+    env.web.routes[PAGE] = html("<p>no</p>", status_code=401)
+    with env.client() as client, pytest.raises(Blocked):
+        client.get(api, PAGE)
+    assert "check the API key source=avril" in caplog.text
+    assert "x-apikey" in caplog.text and "s3cret" not in caplog.text
+
+
 @pytest.mark.parametrize("status", [401, 403, 407, 418, 429, 451])
 def test_blocking_status_trips_the_breaker(env: Env, status: int) -> None:
     env.web.routes[PAGE] = html("<p>no</p>", status_code=status, headers={"retry-after": "60"})

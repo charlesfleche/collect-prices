@@ -159,7 +159,9 @@ def _write_candidates(
     state_dir: Path, source: SourceConfig, item_id: str, found: list[Candidate]
 ) -> None:
     path = candidates_file(state_dir, source)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    # 0700 as for cookies/: the same state directory (politeness review m8 S3).
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.parent.chmod(0o700)
     new = not path.exists()
     with path.open("a", encoding="utf-8", newline="") as file:
         writer = csv.DictWriter(file, fieldnames=COLUMNS)

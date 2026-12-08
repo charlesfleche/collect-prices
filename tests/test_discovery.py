@@ -67,6 +67,7 @@ def test_the_discovery_budget_and_the_daily_cap(tmp_path: Path) -> None:
     conn.close()
     path = discovery.candidates_file(config.state_dir, IGA)
     assert path.name == "iga-iga.csv"
+    assert path.parent.stat().st_mode & 0o777 == 0o700  # as cookies/ (politeness m8 S3)
     # The loader skips the candidate rows until a person accepts them.
     found = matches.read_matches(
         path, needs_url=False, is_product_url=lambda _u: True, product_id_from_url=str
