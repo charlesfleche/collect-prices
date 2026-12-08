@@ -92,6 +92,20 @@ def build_parser() -> argparse.ArgumentParser:
     probe_parser.add_argument(
         "--force", action="store_true", help="probe a host probed less than 30 days ago"
     )
+    probe_parser.add_argument(
+        "--check-store", metavar="SOURCE",
+        help="instead of the sites, request one product of SOURCE (--product) and print the"
+        " store that the answer names (review m8 B1)",
+    )  # fmt: skip
+    probe_parser.add_argument(
+        "--product", metavar="ID",
+        help="with --check-store: the product page URL (Metro, Super C, Maxi, Provigo) or the"
+        " article number (IGA)",
+    )  # fmt: skip
+    probe_parser.add_argument(
+        "--store", metavar="ID",
+        help="with --check-store: ask for this store id instead of the configured one",
+    )  # fmt: skip
     probe_parser.set_defaults(handler=_probe)
 
     manual_import = commands.add_parser(
@@ -349,6 +363,17 @@ def _probe(args: argparse.Namespace) -> int:
         return EXIT_ERROR
     config = _config(args)
     require_file(config, "probe")
+    if args.check_store:
+        if not args.product or args.sites:
+            raise UsageError("--check-store needs --product and no SITE")
+        env = operations.Environment()
+        for line in operations.run_check_store(
+            config, env, args.check_store, args.product, args.store
+        ):
+            print(line)
+        return EXIT_OK
+    if args.product or args.store:
+        raise UsageError("--product and --store go with --check-store")
     results = operations.run_probe(config, operations.Environment(), args.sites, force=args.force)
     print(format_table(results))
     return EXIT_OK

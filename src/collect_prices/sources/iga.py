@@ -183,7 +183,7 @@ class IgaAdapter:
         if mine is None:
             raise ValueError(f"task {task.id} has no product")
         batch = {mine[0]: task.id, **{row[1]: row[0] for row in others}}
-        hits = self._query(context, spec, list(batch))
+        hits = self.query_products(context, spec, list(batch))
         store = self._options(context.source)[2]
         now = context.client.clock.now()
         found = None
@@ -207,7 +207,7 @@ class IgaAdapter:
         context.client.report_parsed(spec)
         return None
 
-    def _query(
+    def query_products(
         self, context: SourceContext, spec: SourceSpec, numbers: list[str]
     ) -> dict[str, dict[str, Any]]:
         _app, _key, store = self._options(context.source)

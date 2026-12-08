@@ -95,6 +95,22 @@ The tests of the parser use synthetic pages, because the developer cannot fetch 
 4. In the repository, put it in `tests/fixtures/avril/` with a name that says what it shows, for example `real-sale.html`. Write in `tests/fixtures/README.md` that it is a real page, its URL and its date. The repository is private: keep real pages out of public places.
 5. Add a test in `tests/test_avril.py` with the price, the size and the sale flag that you see on the site. Run `uv run pytest tests/test_avril.py`. If the test fails, the parser needs a fix: give the test to the developer.
 
+## Check which store a site prices at
+
+Symptom: you add a store, change a store id, or want to know what a site does with a store id that it does not know.
+
+Each observation records the store that the answer named (`observations.store_id`). The `probe --check-store` command sends one request for one product and prints the store that the answer names, the price, and what the collector would record. It counts in the budgets like any other request. It never sets the store of the Metro session.
+
+```sh
+sudo collect-prices-run probe --check-store maxi_verdun --product https://www.maxi.ca/fr/lait-2/p/20137611_EA
+sudo collect-prices-run probe --check-store maxi_verdun --product https://www.maxi.ca/fr/lait-2/p/20137611_EA --store 9999
+sudo collect-prices-run probe --check-store iga_mullins --product 576896
+```
+
+For IGA, the product is the article number. For the other sites, it is the product page. With `--store`, the request names that store instead of the configured one. If the answer for an unknown store still has a price, the site falls back to another store: write the result in `docs/research/server-probe.md`.
+
+A source key is one store. If you change the `store_id` of a source that has observations, the collector stops that source and logs "Give the new store a new source key". Add a new source with a new key instead.
+
 ## Backups
 
 All the data is in the state directory `/var/lib/collect-prices`: the database `collect-prices.sqlite`, its WAL files, the raw pages and the lock file. With `DynamicUser`, the real directory is `/var/lib/private/collect-prices`, and `/var/lib/collect-prices` is a link to it. The configuration comes from Ansible, and the program comes from the wheel, so they need no backup.

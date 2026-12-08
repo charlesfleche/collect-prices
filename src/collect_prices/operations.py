@@ -12,7 +12,17 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 
-from collect_prices import db, discovery, matches, metrics, probe, runs, scheduler, sources
+from collect_prices import (
+    db,
+    discovery,
+    matches,
+    metrics,
+    probe,
+    runs,
+    scheduler,
+    sources,
+    storecheck,
+)
 from collect_prices.config import Config, SourceConfig, require_file
 from collect_prices.errors import UsageError
 from collect_prices.http import Clock, PoliteClient, SystemClock, Transport, raw, site_group
@@ -331,6 +341,43 @@ def _print_plan(client: PoliteClient, job: scheduler.SourceJob, the_plan: schedu
         print(f"  earliest request to {host}: {earliest} (plus jitter)")
     for task in the_plan.tasks:
         print(f"  {task.url}")
+
+
+def run_check_store(
+    config: Config, env: Environment, key: str, product: str, store: str | None = None
+) -> list[str]:
+    """``probe --check-store``: one request for one product; the store of the answer."""
+    source = config.sources.get(key)
+    if source is None:
+        raise UsageError(f"no [sources.{key}] in the configuration")
+    adapter = sources.ADAPTERS.get(source.adapter)
+    if adapter is None or not adapter.uses_network:
+        raise UsageError(f"{key}: adapter {source.adapter} reads no website")
+    with runs.process_lock(config.state_dir):
+        conn = db.open_database(config.database)
+        started = env.clock.monotonic()
+        run_id = runs.start_run(conn, "check-store", env.clock.now())
+        success = False
+        error_text: str | None = None
+        try:
+            source_id = records.ensure_source(conn, source)  # the configured store
+            with PoliteClient(
+                conn, config, run_id, clock=env.clock, rng=env.rng, transport=env.transport,
+                max_retries=0,
+            ) as client:  # fmt: skip
+                checked = storecheck.with_store(source, store)
+                context = sources.SourceContext(conn, config, checked, source_id, run_id, client)
+                lines = storecheck.check_store(context, adapter, product)
+            success = True
+            return lines
+        except BaseException as error:
+            error_text = _error_text(error)
+            raise
+        finally:
+            status = "ok" if success else "failed"
+            runs.finish_run(conn, run_id, env.clock.now(), status=status, error_text=error_text)
+            _end_of_run(conn, config, run_id, env, started, success=success, write_metrics=False)
+            conn.close()
 
 
 def run_probe(
