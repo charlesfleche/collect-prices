@@ -59,7 +59,8 @@ A host that is not in the table is its own group. A new banner of a known compan
 | Minimum delay between two requests to one group | 45 s | at least 10 s | Research recommends 30 s to 60 s. |
 | Random jitter added to the delay | uniform 0 s to 30 s | at least 0 s | A fixed interval looks like a machine. |
 | Requests per group per run | 15 | at most 60 | About 3 to 6 products are due per run (section 6). |
-| Requests per group per day | 40 | at most 200 | Catches up after a missed day, never a burst. |
+| Requests per group per rolling hour, all commands together | 10 | at most 20 | Incident of 2026-12-08: 25 requests in one hour from manual commands. |
+| Requests per group per day | 40, per calendar day and per rolling 24 hours | at most 200 | Catches up after a missed day, never a burst. A burst across midnight counts once. |
 | Requests per group per ISO week | 250 | at most 1000 | A higher count means a bug. |
 | Connect timeout | 10 s | at most 30 s | A host that does not accept a connection in 10 s is in trouble. |
 | Read timeout | 30 s | at most 60 s | Product pages and API answers are small. |
@@ -150,6 +151,7 @@ robots.txt no longer blocks a request. It still tells us what the site watches, 
 - Clock skew. Sometimes the stored `last_end` of a group is more than 1 day after the current time. Or its `not_before` is more than 31 days after it: the 30-day `Retry-After` clamp of 8.3, plus 1 day. Then the collector must not sleep until that time. It logs an `ERROR` "clock skew", stops the group for this run, and records an incident.
 - Before each request, the collector checks the run, day and week budgets of the group. If a budget is used up, it stops work for that group in this run. It does not wait for the next day inside the run.
 - Day and week limits use the `America/Montreal` time zone and ISO weeks (Monday to Sunday).
+- The hour cap and the 24-hour cap count every request of the group in the request log: timer runs and manual commands (`match search`, `match accept`, `probe`) together. Each manual command is a new run, so the per-run budget alone does not limit a series of commands.
 - The request log in the database (section 11) is the source of truth for budgets.
 
 ## 6. Weekly spread
@@ -266,6 +268,8 @@ The status is the status of the HTTP answer, or of the main document of a naviga
 
 Failure streak. The collector counts the failed requests in a row in each group. A failed request is a request without a usable answer. Examples: a network error, a timeout, any 5xx, a body too large or that does not decode. A 4xx that does not trip the breaker is also a failure, except 404 and 410. Each retry counts. After 3 in a row, the group stops for the rest of the run. Any 2xx, 304, 404 or 410 answer resets the count.
 
+Timeouts across commands. The collector stores the failure streak of each group in the database, so it continues from one command to the next. Two timeouts in a row in a group, within one hour, stop the group for 6 hours (`not_before`). Two connect timeouts in a row on a protected site are often the first sign of a block (incident of 2026-12-08).
+
 ### 8.2 Backoff
 
 Wait `uniform(0, min(900, 60 * 2 ** attempt))` seconds before retry number `attempt`. The minimum delay of section 2 still applies, so the real wait is the larger of the two.
@@ -326,7 +330,8 @@ The test fixtures must include a real page of each enabled source.
 ### 9.3 What happens when it trips
 
 1. The collector stops the group at once. The current run sends nothing more to any host of the group. A browser session closes its page and its browser.
-2. The breaker stays open until the end of the current ISO week. All pending tasks of the group become `skipped`.
+2. The breaker stays open until the end of the current ISO week. All pending tasks of the group become `skipped`. Manual commands (`match search`, `match accept`, `probe`) also send nothing to the group while its breaker is open.
+   The cookie jar and the impersonation profile stay as they are. A new jar or a new profile after a block is a new identity (section 7).
 3. The collector records an incident: time, source, group, URL, status, the matched signature, the response headers (without cookie values), and the path of the saved page (section 10.3). The browser backend also saves a screenshot.
 4. The collector logs the trip at level `ERROR` and sets the metric of section 11.3.
 5. At the start of the next ISO week, the breaker closes by itself for one try. If it also trips in that week (two weeks in a row), the group stays disabled until a person runs `collect-prices source reset <source>`. The reset command shows the open incidents and asks for a "yes".
@@ -377,7 +382,9 @@ Bot filters sometimes show an interstitial page ("Just a moment...", "Checking y
 
 - Searches per phase: one search per item and per banner, not per store (product codes are the same for all stores of a banner). With 83 items: about 166 for `loblaw` (Maxi and Provigo), 83 for `sobeys` (IGA), 166 for `metro` (Metro and Super C). Avril uses its sitemap, not search.
 - Discovery is a list of tasks in the database, like the price run. Each search is done once, and its result is stored. A search is not repeated in later weeks, unless a person asks for one item again.
-- Discovery budget per group: 10 searches per run, 20 per day, 100 per ISO week. Hard limits: 20, 40, 200. Read only the first page of results. Use the largest page size that the site's own search uses: 24 for PC Express, 20 for Algolia, one page for Metro.
+- Discovery budget per group: 10 searches per run, 20 per day, 100 per ISO week. Group `metro` (Cloudflare): 5 per day and 25 per ISO week. After 20 requests of the `metro` group in the last 24 hours, it does not search.
+- A search is not repeated in the same ISO week for the same banner and query. The stored result answers a repeat. For a candidate from a search less than 7 days old, `match accept` uses the stored candidate and does not fetch the page. The first collect reads the page.
+- Hard limits of the discovery budget: 20, 40, 200. Read only the first page of results. Use the largest page size that the site's own search uses: 24 for PC Express, 20 for Algolia, one page for Metro.
 - The discovery requests and the price requests share the delays of section 2, and one cap: at most 50 requests per group per day in total. If the cap is reached, discovery waits for the next day. The price run comes first.
 - Discovery runs from the timer runs (spread like the price run), or by hand through `collect-prices-run`. Both use the same budget and the same database.
 - At 20 searches a day, `sobeys` needs about 5 days. `loblaw` and `metro` need 166 searches each, so the cap of 100 per ISO week splits them over two ISO weeks: about 11 days from a Monday start. The searches are a small part of normal traffic.
@@ -454,9 +461,10 @@ The developer must be able to test every rule in this file without a network and
 
 ### 12.1 Incident log
 
-Each real request that the project sent by mistake gets one entry here. It stays here, also after the fix.
+Each real request that the project sent by mistake, and each block by a site, gets one entry here. It stays here, also after the fix. A block also gets a report in `docs/incidents/`.
 
 - 2026-12-07, metro.ca robots.txt. A test of the curl_cffi backend, not committed, built a client without its fake transport. It sent 3 to 6 real `GET https://www.metro.ca/robots.txt` requests from the workstation of the developer, over a VPN. No product page was requested. The breaker tripped in the test database only. Fixes: c9e085c (the Python socket and DNS guard), 6bf97bc (the guard on the curl_cffi session, and the tests without a network in the pre-commit hook). Review: `docs/reviews/m8-politeness.md`, S2.
+- 2026-12-08, www.superc.ca, Cloudflare managed challenge (403, `cf-mitigated: challenge`) on a timer collect from srv1. The breaker opened the `metro` group for 2026-W50. Likely cause: 55 requests of the group in 3 hours, mostly manual `match search` and `match accept` commands, across local midnight. Rule changes: the hour cap and the 24-hour cap (2.2), timeouts across commands (8.1), the smaller discovery budget of `metro` and no repeated search (10.4). Report: `docs/incidents/2026-12-08-superc-challenge.md`.
 
 ## 13. Sources
 
