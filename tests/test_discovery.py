@@ -89,9 +89,13 @@ def test_the_discovery_budget_and_the_daily_cap(tmp_path: Path) -> None:
     assert (match["item_id"], match["accepted_by"]) == (first["item_id"], "charles")
     last = rows[-1]  # a candidate of another item
     assert matching.reject(conn, [last["id"]], clock.now()) == 1
+    # Without --again, an item already searched is skipped (matching phase).
+    [(_key, skipped)] = operations.run_search(config, env, "iga_mullins", {last["item_id"]})
+    assert skipped.searched == 0
     # A new search of an item replaces its open candidates and keeps the decisions.
-    discovery.forget(conn, IGA, {last["item_id"]})
-    [(_key, again)] = operations.run_search(config, env, "iga_mullins", {last["item_id"]})
+    [(_key, again)] = operations.run_search(
+        config, env, "iga_mullins", {last["item_id"]}, again=True
+    )
     assert again.searched == 1
     statuses = conn.execute(
         "SELECT status, count(*) FROM match_candidates WHERE item_id = ? GROUP BY status",

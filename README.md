@@ -87,6 +87,12 @@ Do these steps in order, after the first deployment. Each step sends few request
    sudo collect-prices-run match search --source maxi_verdun
    ```
 
+   Each item is searched once per banner. `--item ITEM` limits the search to that item, and skips it if it was already searched. To search an item again, add `--again`:
+
+   ```sh
+   sudo collect-prices-run match search --source maxi_verdun --item milk_2pct --again
+   ```
+
 4. Accept the matches. List the candidates of the search. Each row gives the item, its reference size and description, and the product name, size, price and page:
 
    ```sh

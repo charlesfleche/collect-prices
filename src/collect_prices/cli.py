@@ -190,8 +190,13 @@ def _add_match(commands: argparse._SubParsersAction) -> None:
     )
     search_parser.add_argument("--source", required=True, help="source key")
     search_parser.add_argument(
-        "--item", action="append", default=None, help="search this item again (repeatable)"
-    )
+        "--item", action="append", default=None,
+        help="search only this item (repeatable); an item already searched is skipped",
+    )  # fmt: skip
+    search_parser.add_argument(
+        "--again", action="store_true",
+        help="with --item: search the item again, even if it was already searched",
+    )  # fmt: skip
     search_parser.set_defaults(handler=_match_search)
     _add_match_decisions(match_commands)
 
@@ -565,8 +570,11 @@ def _demo_report(args: argparse.Namespace) -> int:
 
 def _match_search(args: argparse.Namespace) -> int:
     config = _config(args)
+    if args.again and not args.item:
+        raise UsageError("--again needs --item: name the items to search again")
     items = set(args.item) if args.item else None
-    for key, result in operations.run_search(config, operations.Environment(), args.source, items):
+    env = operations.Environment()
+    for key, result in operations.run_search(config, env, args.source, items, again=args.again):
         print(
             f"{key}: {result.searched} searched, {result.failed} failed, {result.left} left"
             + (f" (stopped: {result.stopped_by})" if result.stopped_by else "")
@@ -602,7 +610,7 @@ def _match_list(args: argparse.Namespace) -> int:
             if old.is_dir() and any(old.glob("*.csv")):
                 # Smoke test 1, B9: the files of before migration 0014 are not read.
                 log.warning("the old candidate files in %s are ignored since migration 14:"
-                            " run `match search --item ITEM` again for an item", old)  # fmt: skip
+                            " run `match search --item ITEM --again` for an item", old)  # fmt: skip
         else:
             _print_rows(matching.list_matches(conn, args.source, args.item))
     return EXIT_OK

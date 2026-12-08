@@ -183,9 +183,12 @@ def _discover(
     *,
     only: str | None = None,
     items: set[str] | None = None,
+    again: bool = False,
 ) -> list[tuple[str, discovery.DiscoveryResult]]:
     """The discovery searches of the sources whose adapter can search, one banner
-    once, on the machine of their group."""
+    once, on the machine of their group. ``items`` limits the searches to these
+    items. An item already searched for the banner is searched again only with
+    ``again``: the matching phase spent its budget on such repeats."""
     results = []
     with PoliteClient(
         conn, config, run_id, clock=env.clock, rng=env.rng, transport=env.transport,
@@ -203,7 +206,7 @@ def _discover(
             if key in seen or other:
                 continue
             seen.add(key)
-            if items:
+            if items and again:
                 discovery.forget(conn, source, items)
             result = discovery.run_discovery(conn, config, client, source, adapter, items=items)  # ty: ignore[invalid-argument-type]
             log.info(
@@ -215,7 +218,12 @@ def _discover(
 
 
 def run_search(
-    config: Config, env: Environment, key: str, items: set[str] | None = None
+    config: Config,
+    env: Environment,
+    key: str,
+    items: set[str] | None = None,
+    *,
+    again: bool = False,
 ) -> list[tuple[str, discovery.DiscoveryResult]]:
     """``match search``: the discovery searches of one source now, within the budget."""
     require_file(config, "match search")
@@ -228,7 +236,7 @@ def run_search(
             run_id = runs.start_run(conn, "match-search", env.clock.now())
             status = "failed"
             try:
-                found = _discover(conn, config, env, run_id, only=key, items=items)
+                found = _discover(conn, config, env, run_id, only=key, items=items, again=again)
                 status = "ok"
             finally:
                 runs.finish_run(conn, run_id, env.clock.now(), status=status,
