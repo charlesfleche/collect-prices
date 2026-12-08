@@ -49,6 +49,39 @@ LABELS: Mapping[str, Mapping[str, str]] = {
         ),
         "partial_cost": "Cost of the priced items",
         "no_data": "No prices yet.",
+        "common_title": "Common items: the same items at each store",
+        "common_note": (
+            "This is not the basket. It is the {items} items that each of these {stores}"
+            " stores priced in the last {days} days, at the reference quantity of each item."
+            " Each store gives the price of the product chosen for it, not always the same"
+            " brand. Out-of-stock prices and approximate matches (such as organic"
+            " products) are left out."
+        ),
+        "common_none": (
+            "No common-items comparison yet: it needs two stores with at least {items}"
+            " items priced at both in the same period."
+        ),
+        "common_cost": "Cost of the common items",
+        "common_more": "More than the cheapest",
+        "common_items": "The items:",
+        "common_left_out": "Stores left out of this comparison:",
+        "common_dropped": ("{items} items priced, too few in common with the others"),
+        "common_without": "no usable price in the last {days} days",
+        "same_prices": (
+            "The {stores} {banner} stores have the same prices: {banner} shows one online"
+            " price for its stores. This is not an error."
+        ),
+        "pairs_title": "Store against store",
+        "pairs_note": (
+            "Each cell compares the store of the row with the store of the column, on the"
+            " items that both priced in the last {days} days (at least {items}): the"
+            " average difference of their prices per unit (geometric mean). +5 % means"
+            " that the row store is 5 % more expensive."
+        ),
+        "items_short": "items",
+        "blocked_by": "(its site group is blocked after a trip of {source})",
+        "state_open": ("stopped by the breaker since {since}, until Monday {until}"),
+        "state_disabled": ("stopped by the breaker since {since}, until a person resets it"),
         "store": "Store",
         "comparable_cost": "Comparable basket",
         "items_priced": "Items priced",

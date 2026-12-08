@@ -1,7 +1,7 @@
 """The shared tables of the exports and reports, from manual visits (no network)."""
 
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -320,3 +320,23 @@ def test_an_out_of_stock_price_is_never_in_a_cost() -> None:
     found += [reading("b", f"i{n}", "3.00") for n in range(3)]
     rows = {r["source"]: r for r in as_dicts(dataset.weekly_basket(found, basket_size=3))}
     assert rows["a"]["items_priced"] == 2 and rows["b"]["items_priced"] == 3
+
+
+def test_common_items_leave_out_the_store_with_the_fewest() -> None:
+    """Review testdrive A4: the items that all compared stores priced."""
+    today = date(2026, 12, 8)
+    fresh: dict[str, Any] = {"date": "2026-12-07", "week": 50}
+    found = [reading("a", f"i{n}", "2.00", **fresh) for n in range(6)]
+    found += [reading("b", f"i{n}", "3.00", **fresh) for n in range(6)]
+    found += [reading("c", f"i{n}", "1.00", **fresh) for n in range(2)]  # too few
+    found += [reading("b", "i6", "1.00", confidence="approx", **fresh)]  # S4: not used
+    found += [reading("a", "i6", "1.00", in_stock=False, **fresh)]  # S3: not used
+    found += [reading("old", f"i{n}", "1.00") for n in range(6)]  # 2026-12-02: 6 days
+    common = dataset.common_items(found, ["a", "b", "c", "old", "none"], today, 5)
+    assert common.stores == ["a", "b"] and common.items == [f"i{n}" for n in range(6)]
+    assert common.costs == {"a": Decimal("12.00"), "b": Decimal("18.00")}
+    assert common.dropped == {"c": 2} and common.without == ["none", "old"]
+    assert common.pairs[("b", "a")] == (Decimal("1.500"), 6)
+    assert ("c", "a") not in common.pairs  # 2 items: too few for a cell
+    fewer = dataset.common_items(found, ["a", "b"], today, 5, min_items=7)
+    assert (fewer.stores, fewer.items, fewer.dropped) == ([], [], {"a": 6, "b": 6})

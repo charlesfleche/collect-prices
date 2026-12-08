@@ -14,10 +14,14 @@ from html import escape
 
 from collect_prices.config import ReportConfig
 from collect_prices.dataset import (
+    MIN_COMMON_ITEMS,
+    MIN_PAIR_ITEMS,
+    CommonItems,
     Item,
     Reading,
     ReportData,
     Store,
+    common_items,
     latest_choices,
     price_index,
     product_changes,
@@ -144,6 +148,23 @@ class Context:
 
     def unit(self, unit: str) -> str:
         return self.text.get(f"unit_{unit}", unit)
+
+    def stopped(self, key: str) -> str | None:
+        """Why the source reads nothing now: its breaker, or the breaker of its site
+        group, open this ISO week or disabled; None if it runs (review testdrive S6)."""
+        status = self.data.statuses.get(key)
+        if status is None:
+            return None
+        since = (status.opened_at or "")[:10] or "?"
+        by = ""
+        if status.blocked_by is not None:
+            by = " " + self.text["blocked_by"].format(source=self.store(status.blocked_by).name)
+        if status.breaker == "disabled":
+            return self.text["state_disabled"].format(since=since) + by
+        if status.opened_week == self.current_week:
+            monday = week_start(self.current_week) + timedelta(weeks=1)
+            return self.text["state_open"].format(since=since, until=monday.isoformat()) + by
+        return None
 
 
 def week_start(week: str) -> date:
@@ -289,6 +310,7 @@ def index_page(ctx: Context) -> str:
     body = _comparison(ctx, extended=False)
     if any(item.basket != "nnfb" for item in data.items):
         body.extend(_comparison(ctx, extended=True))
+    body.extend(_common_items(ctx))
     current = ctx.current_week
     body.append(f"<h2>{escape(t['freshness'])}</h2>")
     today = local(ctx.now).date()
@@ -323,6 +345,92 @@ def index_page(ctx: Context) -> str:
         )
     )
     return layout(ctx, "index", t["index_title_page"], "".join(body))
+
+
+def _common_items(ctx: Context) -> list[str]:
+    """Common items (review testdrive A4): the items that every compared store
+    priced, latest price within ``max_age_days``. Not the basket. Shown below the
+    ranking, and alone when the ranking is not possible."""
+    t, n, data = ctx.text, ctx.numbers, ctx.data
+    days = ctx.settings.max_age_days
+    common = common_items(data.readings, [s.key for s in data.stores], local(ctx.now).date(), days)
+    body = [f"<h2>{escape(t['common_title'])}</h2>"]
+    if not common.stores:
+        body.append(f"<p>{escape(t['common_none'].format(items=MIN_COMMON_ITEMS))}</p>")
+    else:
+        names = {item.item_id: item.name for item in data.items}
+        note = t["common_note"].format(items=len(common.items), stores=len(common.stores),
+                                       days=days)  # fmt: skip
+        body.append(f"<p><strong>{escape(note)}</strong></p>")
+        cheapest = common.costs[common.stores[0]]
+        rows = []
+        for key in common.stores:
+            cost = common.costs[key]
+            more = (cost / cheapest - 1) * 100 if cheapest else Decimal(0)
+            rows.append([
+                ctx.store_label(key), n.money(cost), str(len(common.items)),
+                "\N{EM DASH}" if key == common.stores[0] else f"+{n.number(more, 1)} %",
+            ])  # fmt: skip
+        body.append(_table(
+            [(t["store"], False), (t["common_cost"], True), (t["items_priced"], True),
+             (t["common_more"], True)],
+            rows,
+        ))  # fmt: skip
+        body.extend(_same_prices(ctx, common))
+        listed = ", ".join(french(names.get(i, i)) for i in common.items)
+        body.append(f"<p><small>{escape(t['common_items'])} {listed}</small></p>")
+    left_out = []
+    for key in sorted({*common.dropped, *common.without}):
+        reason = ctx.stopped(key)
+        if reason is None:
+            reason = (
+                t["common_dropped"].format(items=common.dropped[key])
+                if key in common.dropped
+                else t["common_without"].format(days=days)
+            )
+        left_out.append(f"<li>{ctx.store_label(key)}: {escape(reason)}</li>")
+    if left_out:
+        body.append(f"<p>{escape(t['common_left_out'])}</p><ul>{''.join(left_out)}</ul>")
+    body.extend(_pair_matrix(ctx, common))
+    return body
+
+
+def _same_prices(ctx: Context, common: CommonItems) -> list[str]:
+    """A note under stores of one banner with the same prices: IGA shows one online
+    price for its stores (review testdrive A2, S6)."""
+    by_banner: dict[str, list[str]] = defaultdict(list)
+    for key in common.stores:
+        by_banner[ctx.store(key).banner].append(key)
+    notes = []
+    for banner, keys in sorted(by_banner.items()):
+        if len(keys) > 1 and len({common.costs[k] for k in keys}) == 1:
+            notes.append(ctx.text["same_prices"].format(banner=banner, stores=len(keys)))
+    return [f"<p>{escape(note)}</p>" for note in notes]
+
+
+def _pair_matrix(ctx: Context, common: CommonItems) -> list[str]:
+    """Each cell: how much more (or less) the row store costs than the column store,
+    on the items both priced (geometric mean of the ratios), with the item count."""
+    t, n = ctx.text, ctx.numbers
+    keys = sorted({key for pair in common.pairs for key in pair})
+    if len(keys) < 2:
+        return []
+    rows = []
+    for key in keys:
+        row = [ctx.store_label(key)]
+        for other in keys:
+            pair = common.pairs.get((key, other))
+            if pair is None:
+                row.append('<span class="muted">\N{EM DASH}</span>')
+                continue
+            ratio, count = pair
+            diff = (ratio - 1) * 100
+            sign = "+" if diff > 0 else ""
+            row.append(f"{sign}{n.number(diff, 1)} %<br><small>{count} {t['items_short']}</small>")
+        rows.append(row)
+    head = [(t["store"], False)] + [(escape(ctx.store(k).name), True) for k in keys]
+    note = t["pairs_note"].format(items=MIN_PAIR_ITEMS, days=ctx.settings.max_age_days)
+    return [f"<h3>{escape(t['pairs_title'])}</h3><p>{escape(note)}</p>", _table(head, rows)]
 
 
 # ---------------------------------------------------------------------- items

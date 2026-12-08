@@ -197,3 +197,30 @@ def test_lowest_needs_enough_banners(tmp_path: Path) -> None:
     assert ">lowest of 4</span>" not in html  # 4 without the shared banner
     write_report(data, tmp_path, demo.DEMO_NOW, ReportConfig(min_lowest_stores=4), demo=True)
     assert ">lowest" not in (tmp_path / "items.html").read_text(encoding="utf-8")
+
+
+def test_common_items_and_stopped_stores(tmp_path: Path) -> None:
+    """Review testdrive A4 and S6: the common-items table, and the reason a store is
+    left out: its breaker, or the breaker of its site group."""
+    conn = demo.demo_database()
+    with db.transaction(conn):
+        conn.execute(
+            """INSERT INTO source_state (source, breaker, reason, opened_at, opened_week)
+               VALUES ('demo_e', 'open', 'challenge', '2026-12-05T17:00:00Z', '2026-W49')"""
+        )
+        conn.execute(
+            """UPDATE products SET url = 'https://store-d.invalid/p/1' WHERE id =
+               (SELECT min(p.id) FROM products p JOIN sources s ON s.id = p.source_id
+                WHERE s.key = 'demo_d')"""
+        )
+        conn.execute(
+            "INSERT INTO group_state (site_group, blocked_by) VALUES ('store-d.invalid', 'demo_e')"
+        )
+    data = dataset.report_data(conn)
+    assert data.statuses["demo_d"].blocked_by == "demo_e"
+    write_report(data, tmp_path, demo.DEMO_NOW, ReportConfig(), demo=True)
+    html = (tmp_path / "index.html").read_text(encoding="utf-8")
+    assert "Common items: the same items at each store" in html
+    assert "This is not the basket." in html
+    assert "Store against store" in html
+    assert "stopped by the breaker since 2026-12-05, until Monday 2026-12-07" in html

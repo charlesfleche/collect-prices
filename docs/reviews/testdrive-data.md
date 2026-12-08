@@ -83,6 +83,8 @@ An example with the prices of 2026-12-08 that the matching phase fetched (the ra
 
 This is already useful to a shopper, and it says honestly how small the comparison is. The brands are not the same everywhere (store brand against Catelli). The matches decide this. The page must say "the product chosen at each store", not "the same product".
 
+Developer answer: Done (see the commit "Compare the common items of the stores on the basket page"). The basket page always shows "Common items: the same items at each store": below the ranking, or alone when there is no ranking. It uses the latest price of each store within `max_age_days`, in stock, exact matches only. While fewer than 5 items are common, the store with the fewest items is left out. The table gives the cost per store, the item count and the difference with the cheapest, and lists the items. The left-out stores are listed with the reason: the breaker (with its dates), no usable price, or too few items in common. A matrix compares each pair of stores by the geometric mean of the price ratios, on at least 3 shared items. Stores of one banner with the same cost get the note "one online price". I did not merge them into one row.
+
 ### A5. Misleading content, and the size of the xlsx file
 
 See S2, S3, S6, N1 and N2.

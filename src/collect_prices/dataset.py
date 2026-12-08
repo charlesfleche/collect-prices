@@ -34,17 +34,20 @@ weekly prices of the weeks whose Thursday falls in M (the ISO rule, ``iso_month`
 """
 
 import csv
+import math
 import sqlite3
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
-from datetime import date
+from dataclasses import dataclass, field, replace
+from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
+from urllib.parse import urlsplit
 
 from collect_prices import db
 from collect_prices.config import DEFAULT_MIN_COVERAGE, ReportConfig, packaged_file
 from collect_prices.http.clock import iso_week, local
+from collect_prices.http.groups import site_group
 from collect_prices.money import from_cents
 from collect_prices.units import (
     Dimension,
@@ -435,6 +438,98 @@ def weekly_basket(
     return Table(name, BASKET_COLUMNS, rows)
 
 
+MIN_COMMON_ITEMS = 5  # a common-items comparison needs at least this many items
+MIN_PAIR_ITEMS = 3  # a cell of the pairwise matrix needs at least this many items
+
+
+@dataclass(frozen=True, slots=True)
+class CommonItems:
+    """The items priced at every compared store (review testdrive A4): not the
+    basket, but a comparison that works with about 12 items per store."""
+
+    stores: list[str]  # the compared stores, cheapest first
+    items: list[str]  # item ids priced at all of them
+    costs: dict[str, Decimal]  # store -> cost of ``items`` at their reference quantity
+    dropped: dict[str, int]  # store left out -> the number of items it priced
+    without: list[str]  # stores with no usable current price
+    prices: dict[str, dict[str, Reading]]  # store -> item -> the price used
+    # (store, other) -> (geometric mean of the price ratios store/other, items)
+    pairs: dict[tuple[str, str], tuple[Decimal, int]]
+
+
+def current_prices(
+    all_readings: Iterable[Reading], today: date, max_age_days: int, *, approx: bool = False
+) -> dict[str, dict[str, Reading]]:
+    """Store -> item -> the latest price that a comparison may use: not older than
+    ``max_age_days``, in stock (S3), with a price per unit, and an exact match unless
+    ``approx`` (S4: an organic product is not the ordinary one)."""
+    oldest = (today - timedelta(days=max_age_days)).isoformat()
+    found: dict[str, dict[str, Reading]] = defaultdict(dict)
+    for (source, item), chosen in latest_choices(all_readings).items():
+        if (
+            chosen.date >= oldest
+            and chosen.available
+            and chosen.item_cost is not None
+            and (approx or chosen.confidence == "exact")
+        ):
+            found[source][item] = chosen
+    return dict(found)
+
+
+def common_items(
+    all_readings: Iterable[Reading], stores: Iterable[str], today: date, max_age_days: int,
+    *, approx: bool = False, min_items: int = MIN_COMMON_ITEMS,
+) -> CommonItems:  # fmt: skip
+    """The items that all the compared stores priced. While fewer than ``min_items``
+    items are common, the store with the fewest items is left out (A4, rule 2)."""
+    wanted = set(stores)
+    prices = {
+        key: found
+        for key, found in current_prices(all_readings, today, max_age_days, approx=approx).items()
+        if key in wanted
+    }
+    without = sorted(key for key in wanted if not prices.get(key))
+    kept = sorted(key for key in prices if prices[key])
+    dropped: dict[str, int] = {}
+
+    def common() -> set[str]:
+        return set.intersection(*(set(prices[key]) for key in kept)) if kept else set()
+
+    while len(kept) > 2 and len(common()) < min_items:
+        fewest = min(kept, key=lambda key: (len(prices[key]), key))
+        kept.remove(fewest)
+        dropped[fewest] = len(prices[fewest])
+    items = sorted(common()) if len(kept) >= 2 else []
+    if len(items) < min_items:
+        dropped.update({key: len(prices[key]) for key in kept})
+        kept, items = [], []
+    costs = {
+        key: money(sum((prices[key][i].item_cost or Decimal(0) for i in items), Decimal(0)))
+        or Decimal(0)
+        for key in kept
+    }
+    kept.sort(key=lambda key: (costs[key], key))
+    return CommonItems(kept, items, costs, dropped, without, prices, _pairs(prices))
+
+
+def _pairs(prices: dict[str, dict[str, Reading]]) -> dict[tuple[str, str], tuple[Decimal, int]]:
+    """For each pair of stores, the geometric mean of the price ratios on the items
+    that both priced (A4, rule 5). It uses more of the data than one common set."""
+    pairs = {}
+    for store in sorted(prices):
+        for other in sorted(prices):
+            shared = sorted(set(prices[store]) & set(prices[other]))
+            if store == other or len(shared) < MIN_PAIR_ITEMS:
+                continue
+            logs = [
+                math.log(prices[store][i].normalized_price / prices[other][i].normalized_price)  # ty: ignore[unsupported-operator]
+                for i in shared
+            ]
+            ratio = Decimal(math.exp(sum(logs) / len(logs))).quantize(Decimal("0.001"))
+            pairs[(store, other)] = (ratio, len(shared))
+    return pairs
+
+
 BENCHMARK_COLUMNS = (
     "item_id", "item", "statcan_product", "statcan_match", "geography", "month", "price",
     "statcan_size", "normalized_price", "normalization_unit", "item_cost", "status",
@@ -564,6 +659,18 @@ class Store:
 
 
 @dataclass(frozen=True, slots=True)
+class SourceStatus:
+    """The breaker of a source, or of the source whose trip blocks its site group
+    (``blocked_by``), for the pages (review testdrive S6)."""
+
+    breaker: str  # "open" or "disabled"
+    opened_at: str | None
+    opened_week: str | None
+    reason: str | None
+    blocked_by: str | None = None  # another source of the same site group
+
+
+@dataclass(frozen=True, slots=True)
 class ReportData:
     """Everything the HTML reports show, read in one snapshot."""
 
@@ -574,6 +681,8 @@ class ReportData:
     runs: list[sqlite3.Row]  # the latest runs, newest first
     incidents: list[sqlite3.Row]  # the open incidents, newest first
     unmatched: dict[str, list[str]]  # store key -> active items without an active match
+    # store key -> its breaker, if open or disabled (the page decides if it is current)
+    statuses: dict[str, SourceStatus] = field(default_factory=dict)
 
 
 def report_data(
@@ -625,4 +734,36 @@ def report_data(
                WHERE acknowledged = 0 ORDER BY at DESC, id DESC LIMIT ?""",
             (incidents,),
         ).fetchall()
-    return ReportData(found, items, stores, bench, last_runs, open_incidents, unmatched)
+        statuses = _statuses(conn, [store.key for store in stores])
+    return ReportData(found, items, stores, bench, last_runs, open_incidents, unmatched, statuses)
+
+
+def _statuses(conn: sqlite3.Connection, keys: list[str]) -> dict[str, SourceStatus]:
+    """The breaker of each store, or the breaker that blocks its site group."""
+    own = {
+        row["source"]: SourceStatus(
+            row["breaker"], row["opened_at"], row["opened_week"], row["reason"]
+        )
+        for row in conn.execute(
+            "SELECT source, breaker, opened_at, opened_week, reason FROM source_state"
+            " WHERE breaker IN ('open', 'disabled')"
+        )
+    }
+    groups: dict[str, str] = {}
+    for key, url in conn.execute(
+        """SELECT s.key, min(p.url) FROM sources s JOIN products p ON p.source_id = s.id
+           WHERE p.url IS NOT NULL GROUP BY s.key"""
+    ):
+        host = urlsplit(url).hostname
+        if host:
+            groups[key] = site_group(host)
+    blocked = dict(
+        conn.execute("SELECT site_group, blocked_by FROM group_state WHERE blocked_by IS NOT NULL")
+    )
+    found = {}
+    for key in keys:
+        if key in own:
+            found[key] = own[key]
+        elif (blocker := blocked.get(groups.get(key, ""))) in own and blocker != key:
+            found[key] = replace(own[blocker], blocked_by=blocker)
+    return found
