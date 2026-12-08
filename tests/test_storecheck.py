@@ -6,11 +6,13 @@ from pathlib import Path
 
 import httpx
 import pytest
-from fakes import FakeClock
+from fakes import FakeClock, FakeWeb, robots
 
-from collect_prices import db, operations
+from collect_prices import db, matching, operations, storecheck
+from collect_prices.basket import load_basket
 from collect_prices.config import DEFAULT_BASKET_CSV, Config, NetworkConfig, SourceConfig
 from collect_prices.errors import UsageError
+from collect_prices.sources.iga import QUERIES
 
 REAL = Path(__file__).parent / "fixtures" / "real"
 MAXI_PAGE = "https://www.maxi.ca/fr/lait-2/p/20137611_EA"
@@ -84,3 +86,83 @@ def test_an_unknown_source_is_a_usage_error(tmp_path: Path) -> None:
     source = SourceConfig("adonis", False, adapter="manual")
     with pytest.raises(UsageError, match="reads no website"):
         _run(tmp_path, source, "x", httpx.Response(200))
+
+
+APPLE_SHORT = "https://www.metro.ca/epicerie-en-ligne/allees/fruits-et-legumes/pomme/p/4139"
+APPLE = "https://www.metro.ca/epicerie-en-ligne/allees/fruits-et-legumes/pommegrannysmith/p/4139"
+
+
+def _accept(
+    tmp_path: Path, source: SourceConfig, routes: dict, product: tuple[str, str, str], *,
+    product_id: str | None = None, answer: bool = True,
+) -> tuple[matching.Accepted | None, FakeWeb, Config]:  # fmt: skip
+    config = Config(
+        tmp_path / "state", tmp_path / "state" / "db.sqlite", DEFAULT_BASKET_CSV,
+        NetworkConfig(), sources={source.key: source}, timer_starts=(),
+    )  # fmt: skip
+    conn = db.open_database(config.database)
+    load_basket(conn, DEFAULT_BASKET_CSV)
+    conn.close()
+    clock = FakeClock()
+    web = FakeWeb(clock, routes)
+    env = operations.Environment(clock, random.Random(1), web.transport, hostname="pi")
+    shown: list[storecheck.Checked] = []
+
+    def confirm(checked: storecheck.Checked) -> bool:
+        shown.append(checked)
+        return answer
+
+    done = operations.run_accept(
+        config, env, confirm=confirm, product=product, product_id=product_id, by="me"
+    )
+    return done, web, config
+
+
+def test_accept_keeps_the_url_at_the_end_of_a_redirect(tmp_path: Path) -> None:
+    """Smoke test 1, B2, B3: a Metro tile link redirects to the product's own slug."""
+    source = SourceConfig("metro_verdun", False, adapter="metro", store_id="51")
+    body = (REAL / "metro" / "product-4139-weighted-apple-store51.html").read_bytes()
+    routes = {
+        "https://www.metro.ca/robots.txt": robots(),
+        APPLE_SHORT: httpx.Response(301, headers={"location": APPLE}),
+        APPLE: httpx.Response(200, headers={"content-type": "text/html"}, content=body),
+    }
+    done, web, config = _accept(tmp_path, source, routes, ("apples_fresh", source.key, APPLE_SHORT))
+    assert done is not None and done.added
+    conn = db.open_database(config.database)
+    [match] = matching.list_matches(conn, source.key)
+    assert match["url"] == APPLE
+    assert match["product"] == "Pomme"
+    conn.close()
+    # A person who says no accepts nothing; the request was still made.
+    requests = len(web.requests)
+    done, web, _config = _accept(
+        tmp_path / "no", source, routes, ("apples_fresh", source.key, APPLE_SHORT), answer=False
+    )
+    assert done is None and len(web.requests) == requests
+
+
+def test_accept_refuses_a_redirect_to_another_product(tmp_path: Path) -> None:
+    source = SourceConfig("metro_verdun", False, adapter="metro", store_id="51")
+    other = APPLE.replace("/p/4139", "/p/9999")
+    routes = {
+        "https://www.metro.ca/robots.txt": robots(),
+        APPLE_SHORT: httpx.Response(301, headers={"location": other}),
+        other: httpx.Response(
+            200, content=(REAL / "metro" / "product-4139-weighted-apple-store51.html").read_bytes()
+        ),
+    }
+    with pytest.raises(UsageError, match="moves to another page"):
+        _accept(tmp_path, source, routes, ("apples_fresh", source.key, APPLE_SHORT))
+
+
+def test_accept_refuses_a_product_that_the_store_does_not_sell(tmp_path: Path) -> None:
+    """Smoke test 1, B8: a wrong IGA article number is refused, not accepted."""
+    source = SourceConfig(
+        "iga_mullins", False, {"algolia_app_id": "A", "algolia_api_key": "k"},
+        adapter="iga", store_id="8639",
+    )  # fmt: skip
+    routes = {QUERIES: httpx.Response(200, json={"results": [{"hits": []}]})}
+    url = "https://www.iga.ca/fr/produits/x"
+    with pytest.raises(UsageError, match="not sold at store 8639"):
+        _accept(tmp_path, source, routes, ("milk_2pct", source.key, url), product_id="1449028")

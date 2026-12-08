@@ -1,8 +1,12 @@
+import random
 import sqlite3
 from pathlib import Path
 
+import httpx
 import pytest
+from fakes import FakeClock, FakeWeb, robots
 
+from collect_prices import operations
 from collect_prices.cli import EXIT_ERROR, EXIT_OK, main
 from collect_prices.config import load_config
 from collect_prices.runs import process_lock
@@ -165,7 +169,10 @@ def test_init_db_fails_while_a_run_holds_the_lock(config: Path) -> None:
         assert main(["--config", str(config), "init-db"]) == EXIT_ERROR
 
 
-def test_match_commands(config: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_match_commands(
+    config: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:  # fmt: skip
     """Review m8 S4: accept, list, remove and export the matches in the database."""
     config.write_text(
         '[paths]\nstate_dir = "state"\n'
@@ -173,9 +180,27 @@ def test_match_commands(config: Path, tmp_path: Path, capsys: pytest.CaptureFixt
     )
     assert main(["--config", str(config), "load-basket"]) == EXIT_OK
     milk = "https://avril.ca/fr/lait-2-4-l-200111-1.html"
+    clock = FakeClock()
+    body = (REPO / "tests" / "fixtures" / "avril" / "jsonld.html").read_bytes()
+    web = FakeWeb(clock, {
+        "https://avril.ca/robots.txt": robots(),
+        milk: httpx.Response(200, headers={"content-type": "text/html"}, content=body),
+    })  # fmt: skip
+    env = operations.Environment(clock, random.Random(1), web.transport, hostname="pi")
+    monkeypatch.setattr("collect_prices.cli.operations.Environment", lambda: env)
     accept = ["--config", str(config), "match", "accept", "milk_2pct", "avril", milk]
-    assert main([*accept, "--by", "charles"]) == EXIT_OK
-    assert "avril: milk_2pct = 200111-1 (accepted)" in capsys.readouterr().out
+    # Smoke test 1, B8: one request reads the product, then a person says yes.
+    monkeypatch.setattr("builtins.input", lambda _prompt: "no")
+    assert main([*accept, "--by", "charles"]) == EXIT_ERROR
+    assert "not accepted" in capsys.readouterr().out
+    assert web.urls()[-1] == milk
+    assert main([*accept, "--by", "charles", "--yes"]) == EXIT_OK
+    out = capsys.readouterr().out
+    assert "product 200111-1:" in out and "page: " + milk in out
+    assert "avril: milk_2pct = 200111-1 (accepted)" in out
+    gone = "https://avril.ca/fr/lait-2-4-l-200999-1.html"
+    assert main([*accept[:-1], gone, "--yes"]) == EXIT_ERROR
+    assert "status 404 for" in caplog.text
     assert main(["--config", str(config), "match", "list", "--source", "avril"]) == EXIT_OK
     out = capsys.readouterr().out
     assert "milk_2pct" in out and "charles" in out

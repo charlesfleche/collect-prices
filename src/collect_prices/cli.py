@@ -23,6 +23,7 @@ from collect_prices import (
     operations,
     report,
     statcan,
+    storecheck,
     suggest,
 )  # fmt: skip
 from collect_prices.basket import load_baskets
@@ -220,6 +221,9 @@ def _add_match_decisions(match_commands: argparse._SubParsersAction) -> None:
         "--approx", action="store_true", help="a close substitute, not the item itself"
     )
     accept.add_argument("--by", help="who accepts it (default: the user)")
+    accept.add_argument(
+        "--yes", action="store_true", help="accept without asking, after the check (scripts)"
+    )
     accept.set_defaults(handler=_match_accept)
     reject = match_commands.add_parser("reject", help="reject open candidates")
     reject.add_argument("ids", nargs="+", type=int, metavar="CANDIDATE_ID")
@@ -598,22 +602,40 @@ def _match_list(args: argparse.Namespace) -> int:
 
 
 def _match_accept(args: argparse.Namespace) -> int:
-    confidence = "approx" if args.approx else "exact"
-    now = SystemClock().now()
-    with _database(args) as (config, conn):
-        if len(args.what) == 1 and args.what[0].isdigit():
-            done = matching.accept_candidate(
-                conn, config, int(args.what[0]), now, source_key=args.source, by=args.by,
-                confidence=confidence,
-            )  # fmt: skip
-        elif len(args.what) == 3 and args.source is None:
-            item, source, url = args.what
-            done = matching.accept_product(
-                conn, config, item, source, url, now=now, product_id=args.product_id,
-                by=args.by, confidence=confidence,
-            )  # fmt: skip
-        else:
-            raise UsageError("give CANDIDATE_ID, or ITEM SOURCE URL")
+    """One request reads the product at the store first (smoke test 1, B8)."""
+    candidate = product = None
+    if len(args.what) == 1 and args.what[0].isdigit():
+        candidate = int(args.what[0])
+    elif len(args.what) == 3 and args.source is None:
+        product = (args.what[0], args.what[1], args.what[2])
+    else:
+        raise UsageError("give CANDIDATE_ID, or ITEM SOURCE URL")
+
+    def confirm(checked: storecheck.Checked) -> bool:
+        info, reading = checked.info, checked.reading
+        store = reading.store_id or "(the only one)"
+        size = info.size_text or "no size"
+        print(f"product {info.source_product_id}: {info.name} ({size}),"
+              f" {reading.shelf_price} $ at store {store}")  # fmt: skip
+        if reading.note:
+            print(f"note: {reading.note}")
+        print(f"page: {checked.url}")
+        if args.yes:
+            return True
+        try:
+            answer = input("Accept this product for the item? Type yes: ")
+        except EOFError:
+            answer = ""
+        return answer.strip().lower() == "yes"
+
+    done = operations.run_accept(
+        _config(args), operations.Environment(), confirm=confirm, by=args.by,
+        confidence="approx" if args.approx else "exact", candidate=candidate, product=product,
+        product_id=args.product_id, source_key=args.source,
+    )  # fmt: skip
+    if done is None:
+        print("not accepted")
+        return EXIT_ERROR
     state = "accepted" if done.added else "already accepted, updated"
     print(f"{done.source}: {done.item_id} = {done.source_product_id} ({state})")
     return EXIT_OK

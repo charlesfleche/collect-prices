@@ -100,6 +100,8 @@ Do these steps in order, after the first deployment. Each step sends few request
    sudo collect-prices-run match reject 43 44
    ```
 
+   `match accept` sends one request first. It reads the product at the store of the source and prints its name, size, price and page. Type `yes` to accept it. In a script, add `--yes`. The command refuses a product that the store does not sell, a page that the collector cannot read, and a page of another product. If the page redirects to another URL of the same product, the match keeps the final URL. Run it on the machine of the group (`run_on`).
+
    You can also accept a page that you found yourself: `match accept ITEM SOURCE URL`. For IGA, add the article number with `--product-id`. To end a match, run `match remove SOURCE ITEM`. Its past readings keep their item. The matches live in the database, so a change needs no build. To keep them in the repository, run `match export DIR` and commit the files in `src/collect_prices/data/matches/`. A new source loads its file there once, as a seed.
 
 5. Check the plan of the first collect. It sends no request:

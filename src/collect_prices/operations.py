@@ -16,6 +16,7 @@ from collect_prices import (
     db,
     discovery,
     matches,
+    matching,
     metrics,
     probe,
     runs,
@@ -372,6 +373,88 @@ def _print_discovery(conn: sqlite3.Connection, config: Config) -> None:
         left = len(discovery.pending_items(conn, source))
         planned = min(left, config.discovery.searches_per_run)
         print(f"discovery {source.key}: up to {planned} searches, {left} items not searched")
+
+
+def run_accept(
+    config: Config,
+    env: Environment,
+    *,
+    confirm: Callable[[storecheck.Checked], bool],
+    candidate: int | None = None,
+    product: tuple[str, str, str] | None = None,
+    product_id: str | None = None,
+    source_key: str | None = None,
+    by: str | None = None,
+    confidence: str = "exact",
+) -> matching.Accepted | None:
+    """``match accept``: read the product once at the store of the source, show it,
+    and accept it if ``confirm`` says yes (smoke test 1, B2, B3, B8). ``candidate``:
+    a candidate id; ``product``: (item, source, URL) found by a person."""
+    with runs.process_lock(config.state_dir):
+        conn = db.open_database(config.database)
+        try:
+            if candidate is not None:
+                row, source = matching.candidate_target(conn, config, candidate, source_key)
+                url, wanted, item = row["url"], row["source_product_id"], row["item_id"]
+            elif product is not None:
+                item, key, url = product
+                source, wanted = matching.product_target(config, key, url, product_id)
+            else:
+                raise UsageError("give CANDIDATE_ID, or ITEM SOURCE URL")
+            matching.check_item(conn, item)
+            checked = _check_product(conn, config, env, source, url=url, product_id=wanted)
+            if not confirm(checked):
+                return None
+            now = env.clock.now()
+            if candidate is not None:
+                return matching.accept_candidate(
+                    conn, config, candidate, now, source_key=source.key, by=by,
+                    confidence=confidence, url=checked.url,
+                )  # fmt: skip
+            return matching.accept_product(
+                conn, config, item, source.key, checked.url, now=now, product_id=wanted,
+                by=by, confidence=confidence, product_name=checked.info.name,
+            )  # fmt: skip
+        finally:
+            conn.close()
+
+
+def _check_product(
+    conn: sqlite3.Connection,
+    config: Config,
+    env: Environment,
+    source: SourceConfig,
+    *,
+    url: str,
+    product_id: str,
+) -> storecheck.Checked:
+    adapter = sources.ADAPTERS[source.adapter]
+    for group in sorted({site_group(host) for host in adapter.spec_for(source).hosts}):  # ty: ignore[missing-attribute]
+        run_on = config.group(group).run_on
+        if run_on and run_on != env.hostname:
+            # One machine per company (politeness 5), also for this one request.
+            raise UsageError(f"group {group} runs on {run_on}: accept the match there")
+    started = env.clock.monotonic()
+    run_id = runs.start_run(conn, "match-accept", env.clock.now())
+    success = False
+    error_text: str | None = None
+    try:
+        source_id = records.ensure_source(conn, source)
+        with PoliteClient(
+            conn, config, run_id, clock=env.clock, rng=env.rng, transport=env.transport,
+            max_retries=0,
+        ) as client:  # fmt: skip
+            context = sources.SourceContext(conn, config, source, source_id, run_id, client)
+            checked = storecheck.read_product(context, adapter, url, product_id)
+        success = True
+        return checked
+    except BaseException as error:
+        error_text = _error_text(error)
+        raise
+    finally:
+        status = "ok" if success else "failed"
+        runs.finish_run(conn, run_id, env.clock.now(), status=status, error_text=error_text)
+        _end_of_run(conn, config, run_id, env, started, success=success, write_metrics=False)
 
 
 def run_check_store(

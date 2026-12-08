@@ -41,7 +41,8 @@ def _source(config: Config, key: str) -> SourceConfig:
     return source
 
 
-def _item(conn: sqlite3.Connection, item_id: str) -> None:
+def check_item(conn: sqlite3.Connection, item_id: str) -> None:
+    """Refuse an unknown basket item."""
     if conn.execute("SELECT 1 FROM basket_items WHERE item_id = ?", (item_id,)).fetchone() is None:
         raise UsageError(f"unknown basket item {item_id} (run `collect-prices load-basket`)")
 
@@ -55,18 +56,15 @@ def accept_candidate(
     source_key: str | None = None,
     by: str | None = None,
     confidence: str = "exact",
+    url: str | None = None,
 ) -> Accepted:
     """Accept a candidate of ``match search`` for its source, or for another source
-    of the same banner (the product codes are the same in every store of a banner)."""
-    row = conn.execute("SELECT * FROM match_candidates WHERE id = ?", (candidate_id,)).fetchone()
-    if row is None:
-        raise UsageError(f"no candidate {candidate_id}: see `match list --candidates`")
-    source = _source(config, source_key or row["source"])
-    if banner_key(source) != row["banner"]:
-        raise UsageError(f"candidate {candidate_id} is of {row['banner']}, not of {source.key}")
+    of the same banner (the product codes are the same in every store of a banner).
+    ``url``: the URL that the check at accept time found (smoke test 1, B2)."""
+    row, source = candidate_target(conn, config, candidate_id, source_key)
     note = f"match search {row['query']!r}: {row['name']}"
     match = Match(
-        item_id=row["item_id"], url=row["url"], source_product_id=row["source_product_id"],
+        item_id=row["item_id"], url=url or row["url"], source_product_id=row["source_product_id"],
         product_name=row["name"], confidence=confidence, accepted_by=by or default_person(),
         accepted_at=db.format_timestamp(now), note=note,
     )  # fmt: skip
@@ -80,6 +78,36 @@ def accept_candidate(
     return accepted
 
 
+def candidate_target(
+    conn: sqlite3.Connection, config: Config, candidate_id: int, source_key: str | None
+) -> tuple[sqlite3.Row, SourceConfig]:
+    """The candidate row and the source that would accept it."""
+    row = conn.execute("SELECT * FROM match_candidates WHERE id = ?", (candidate_id,)).fetchone()
+    if row is None:
+        raise UsageError(f"no candidate {candidate_id}: see `match list --candidates`")
+    source = _source(config, source_key or row["source"])
+    if banner_key(source) != row["banner"]:
+        raise UsageError(f"candidate {candidate_id} is of {row['banner']}, not of {source.key}")
+    return row, source
+
+
+def product_target(
+    config: Config, source_key: str, url: str, product_id: str | None
+) -> tuple[SourceConfig, str]:
+    """The source and the product id of a product page that a person found."""
+    source = _source(config, source_key)
+    adapter = sources.ADAPTERS.get(source.adapter)
+    if adapter is None or not adapter.uses_network:
+        raise UsageError(f"{source.key}: a source without network gets its matches from"
+                         " import-manual")  # fmt: skip
+    if not adapter.is_product_url(url):
+        raise UsageError(f"{url} is not a product page of {source.key}")
+    found = product_id or adapter.product_id_from_url(url)
+    if not found or found == url:
+        raise UsageError(f"{source.key}: give the product id with --product-id")
+    return source, found
+
+
 def accept_product(
     conn: sqlite3.Connection,
     config: Config,
@@ -91,21 +119,13 @@ def accept_product(
     product_id: str | None = None,
     by: str | None = None,
     confidence: str = "exact",
+    product_name: str = "",
 ) -> Accepted:
     """Accept a product page that a person found. ``product_id`` is required where
     the page URL does not give it (IGA: the article number)."""
-    source = _source(config, source_key)
-    adapter = sources.ADAPTERS.get(source.adapter)
-    if adapter is None or not adapter.uses_network:
-        raise UsageError(f"{source.key}: a source without network gets its matches from"
-                         " import-manual")  # fmt: skip
-    if not adapter.is_product_url(url):
-        raise UsageError(f"{url} is not a product page of {source.key}")
-    found = product_id or adapter.product_id_from_url(url)
-    if not found or found == url:
-        raise UsageError(f"{source.key}: give the product id with --product-id")
+    source, found = product_target(config, source_key, url, product_id)
     match = Match(
-        item_id=item_id, url=url, source_product_id=found, product_name="",
+        item_id=item_id, url=url, source_product_id=found, product_name=product_name,
         confidence=confidence, accepted_by=by or default_person(),
         accepted_at=db.format_timestamp(now), note=None,
     )  # fmt: skip
@@ -117,7 +137,7 @@ def _accept(
 ) -> Accepted:
     if match.confidence not in {"exact", "approx"}:
         raise UsageError("confidence must be exact or approx")
-    _item(conn, match.item_id)
+    check_item(conn, match.item_id)
     with db.transaction(conn):
         source_id = records.ensure_source(conn, source)
         _id, added, _updated = upsert_match(

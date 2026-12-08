@@ -10,14 +10,16 @@ shows, so the cookie jar keeps the store of the weekly run.
 """
 
 import json
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any
 
 from collect_prices.config import SourceConfig
+from collect_prices.errors import UsageError
 from collect_prices.sources.base import SourceContext, Unparsable
 from collect_prices.sources.iga import IgaAdapter, hit_store, parse_hit
 from collect_prices.sources.metro import MetroAdapter, store_of
 from collect_prices.sources.pcexpress import PcExpressAdapter, store_evidence
+from collect_prices.sources.records import ProductInfo, Reading, check_reading
 from collect_prices.sources.web import WebAdapter
 
 
@@ -47,6 +49,65 @@ def check_store(context: SourceContext, adapter: Any, product: str) -> list[str]
         lines.extend(_pcexpress(response.body))
     reading = _reading(lambda: adapter.parse_page(source, response.url, response.body))
     return [*lines, reading]
+
+
+@dataclass(frozen=True, slots=True)
+class Checked:
+    """A product read at the store of a source before a person accepts it."""
+
+    url: str  # the product URL to keep: the end of a redirect of the same product
+    info: ProductInfo
+    reading: Reading
+
+
+def read_product(context: SourceContext, adapter: Any, url: str, product_id: str) -> Checked:
+    """``match accept``: read the product once at the store of the source (smoke
+    test 1, B2, B3, B8). Refuse a product that the store does not sell, a page that
+    does not parse, or a page of another product. A redirect to another URL of the
+    same product gives the URL to keep, so each weekly read costs one request."""
+    source, client = context.source, context.client
+    if isinstance(adapter, IgaAdapter):
+        spec = adapter.spec_for(source)
+        hit = adapter.query_products(context, spec, [product_id]).get(product_id)
+        if hit is None:
+            raise UsageError(f"{source.key}: product {product_id} is not sold at store"
+                             f" {source.store_id}")  # fmt: skip
+        info, reading = _parsed(lambda: parse_hit(hit, client.clock.now(), source.store_id))
+        if hit.get("pageSlug"):
+            url = f"https://www.iga.ca/fr/produits/{hit['pageSlug']}"
+        return Checked(url, info, reading)
+    if not isinstance(adapter, WebAdapter):
+        raise UsageError(f"{source.key}: adapter {source.adapter} has no product to read")
+    spec = adapter.spec_for(source)
+    page = adapter.page_url(source, url, client.clock.now())
+    response = adapter.fetch(context, spec, page)
+    if response.status != 200:
+        raise UsageError(
+            f"{source.key}: status {response.status} for {page}: the URL is wrong, or the"
+            f" product is not sold at store {source.store_id or '(the only one)'}"
+        )
+    if response.url != page:
+        if (
+            page != url
+            or not adapter.is_product_url(response.url)
+            or (adapter.product_id_from_url(response.url) != product_id)
+        ):
+            raise UsageError(f"{source.key}: {url} moves to another page: {response.url}")
+        url = response.url  # the same product under its own slug (B2)
+    info, reading = _parsed(lambda: adapter.parse_page(source, response.url, response.body))
+    if info.source_product_id != product_id:
+        raise UsageError(f"{source.key}: the page is product {info.source_product_id},"
+                         f" not {product_id}")  # fmt: skip
+    return Checked(url, info, reading)
+
+
+def _parsed(parse: Any) -> tuple[ProductInfo, Reading]:
+    try:
+        info, reading = parse()
+        check_reading(reading)
+    except Unparsable as error:
+        raise UsageError(f"the collector cannot read this product: {error}") from error
+    return info, reading
 
 
 def _pcexpress(body: bytes) -> list[str]:
