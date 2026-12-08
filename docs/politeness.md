@@ -141,6 +141,7 @@ robots.txt no longer blocks a request. It still tells us what the site watches, 
 - One machine per site group. A site group runs from exactly one machine, never two. Two machines that visit the same site look like one visitor that changes its IP address. They also double the load, and each database would be blind to the other. The configuration names the machine of each enabled source (`run_on`). A machine skips the sources that are not its own.
 - Production host (owner decision, 2026-12-07). Production is deployed from the owner's home infrastructure repository on the host `pi`. `pi` shares the household's Vidéotron line with pi1. For now, all site groups run on `pi` (`run_on = "pi"`). srv1 (EBOX, another internet connection) belongs to another organization's infrastructure. It stays a documented fallback, and only the owner decides to use it.
 - When a second host is available. srv1 and the household line are two different internet connections (owner, 2026-12-06), so their IP addresses are unrelated. When the owner adds a second production host on another connection, spread the site groups across the two hosts. Then a ban of one IP address stops only the groups of that host. Put the group most at risk (the strongest bot protection: today `metro`, which needs curl_cffi) on a host of its own if possible. The configuration records the assignment in `run_on`, and a change needs the good-citizen agent's review. A group never moves to another host in reply to a block (section 7).
+- A test from another machine on the same line (smoke test 1 ran on pi1) uses the same IP address as `pi`. Its requests are not in the database of `pi`. So a test like that must not overlap a run of `pi`, and it must stay under about 10 requests per group. The next runs of `pi` in that week keep the normal budgets and do not catch up.
 - Until then, every group shares the household line. This is a reason to keep the defaults of section 2 and never raise a budget to catch up.
 - One process at a time. The collector must take an exclusive lock (`flock` on a file in the state directory) at start. If the lock is taken, the new run logs a message and exits with success. Every command that writes network state (`collect`, `probe`, `match suggest`, `source reset`) takes the lock.
 - One connection, one browser, one tab at a time (section 2). No thread pool, no `asyncio.gather` over requests, no second page.
@@ -282,6 +283,12 @@ Wait `uniform(0, min(900, 60 * 2 ** attempt))` seconds before retry number `atte
 - After 5 in a row, the source stops for the rest of the run, and the collector records one incident of kind `many_gone`.
 - This is not a breaker trip. The next run tries again.
 
+### 8.5 Unparsable pages
+
+- A product page that the adapter cannot parse makes an incident of kind `unparsable`, with the raw file. The quality page shows it.
+- The task becomes `failed` for the rest of the ISO week. No later run of the week requests it again. Otherwise each run sends the same request, and the third run trips the breaker (9.1) on the first day (smoke test 1, B4 and B5).
+- `source reset` or a new deployment does not bring the task back in the same week. A person can test a parser fix on the raw file, with no request.
+
 ## 9. Circuit breaker
 
 ### 9.1 What trips it
@@ -344,8 +351,10 @@ Bot filters sometimes show an interstitial page ("Just a moment...", "Checking y
 - One request (HTTP) or one navigation (browser) per product per week. The adapter uses the product URL or the product code saved in the accepted match.
 - The weekly run never uses site search, category pages, or "load more" lists to find a product.
 - New product URLs or codes come from a discovery step (`match suggest`), not from the weekly price run. Discovery reads a sitemap first, when the site has one. Site search (or a search API) is allowed for discovery only, under the discovery budget of section 10.4.
-- Sitemaps. Discovery reads a sitemap that robots.txt lists, on a host of the group. It goes through the HTTP backend: delays, budgets, breaker, body limit (up to 20 MiB for a sitemap request). After decompression, a sitemap must not be larger than 50 MiB. Discovery does not follow a sitemap index automatically.
-- The 30-day rule. A sitemap fetch must not happen more than once per 30 days per source. Each attempt counts, also a failed one. The discovery step records the attempt before it sends the request.
+- Sitemaps. Discovery reads a sitemap that robots.txt lists, on a host of the group. It goes through the HTTP backend: delays, budgets, breaker, body limit (up to 20 MiB for a sitemap request). After decompression, a sitemap must not be larger than 50 MiB.
+- Sitemap index. Discovery follows one level of a sitemap index, in the same discovery. Each child sitemap is one more request. It counts in the budgets and has the same size limits. Discovery never follows an index inside a child sitemap. An index with more than 10 children is an error, so a person checks it first. Avril has 2 children (smoke test 1, B7).
+- The 30-day rule. After a successful parse of the sitemap and all its children, the next fetch waits 30 days per source. After a failed attempt (a network error, a bad status, a body over the limit, or a file that does not parse), the next attempt waits 7 days. So a failure never downloads a big file again in each run. The discovery step records the attempt before it sends the first request, and records the result after the last one. `--force` does not exist for this rule. A person who fixed the parser runs `match suggest` again after the 7 days.
+- Redirects of a match. A product page sometimes answers 301 or 308 to a URL with the same product code (a new slug). Then the adapter must store the new URL in the match without a warning. So each later read costs one request, not two (smoke test 1, B2).
 - HTTP backend: no images, CSS, JavaScript or fonts. `GET` only (except the API calls that the PC Express API defines). No `HEAD` before a `GET`.
 - Browser backend: see section 14.4.
 
@@ -373,6 +382,7 @@ Bot filters sometimes show an interstitial page ("Just a moment...", "Checking y
 - Discovery runs from the timer runs (spread like the price run), or by hand through `collect-prices-run`. Both use the same budget and the same database.
 - At 20 searches a day, the `loblaw` and `metro` phases each take about 9 days, and `sobeys` about 5. Spread over two weeks, the searches are a small part of normal traffic.
 - A block during discovery trips the group's breaker, as for the price run.
+- Discovery is off unless the configuration says `[search] enabled = true` (b84bc29). A `collect` must never search when a person did not ask for it. `collect --dry-run` prints the searches that the run plans. In smoke test 1, `collect` searched by itself and spent up to 9 requests per company, not 5 (B1).
 
 ## 11. Logging and observability
 
@@ -380,7 +390,7 @@ Bot filters sometimes show an interstitial page ("Just a moment...", "Checking y
 
 The collector writes to standard error. systemd sends it to journald under the identifier `collect-prices`. One line per event, `key=value` style.
 
-- `INFO`, one line per request or navigation: backend, group, host, path, status, bytes, time in ms, attempt, time slept before, cache result. For a navigation, also the dwell time and the number of requests that the page made to the group's hosts.
+- `INFO`, one line per request or navigation: backend, method, group, host, path, status, bytes, time in ms, attempt, time slept before, cache result. For a navigation, also the dwell time and the number of requests that the page made to the group's hosts.
 - `INFO`, at the start of a run: for each source, pending tasks, `runs_left`, quota, budgets left.
 - `WARNING`: each retry, a budget used up, a week list near the week budget, a `gone` product, a `challenge_passed` event, a robots.txt hint hit.
 - `ERROR`: each breaker trip, each incident, a browser that runs out of time or memory.
@@ -391,7 +401,7 @@ The logs must never contain a credential, a cookie value, the PC Express API key
 ### 11.2 Database
 
 - `runs`: start, end, exit status, machine, and the summary.
-- `http_requests`: one row per request or navigation: run, time, backend, group, host, URL, status or error kind, bytes, duration, attempt, sleep before. The budgets read this table. The collector writes the row, and the group's last request time, before the request goes out, and completes them after the answer. A crash can over-count by one, never under-count. The command line installs a `SIGTERM` handler, so a stop by systemd runs the normal end-of-run steps.
+- `http_requests`: one row per request or navigation: run, time, backend, method, group, host, URL, status or error kind, bytes, duration, attempt, sleep before. The budgets read this table. The collector writes the row, and the group's last request time, before the request goes out, and completes them after the answer. A crash can over-count by one, never under-count. The command line installs a `SIGTERM` handler, so a stop by systemd runs the normal end-of-run steps.
 - `host_state`: per host: stored robots.txt copy and its `Crawl-delay`, last request end time, `not_before`.
 - `source_state` and group state: breaker state (closed, open, disabled), reason, opened at, weeks in a row with a trip, `challenge_passed` runs this week.
 - `incidents`: time, source, group, URL, status, signature, raw file path, acknowledged.
