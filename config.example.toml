@@ -251,6 +251,9 @@ min_coverage = 0.7
 # min_index_items = 10
 # A price older than this many days is shown greyed and never marked "lowest".
 # max_age_days = 21
+# "lowest" is marked only if at least this many banners have a current price for
+# the item. Stores of one banner count once (the IGA stores share their prices).
+# min_lowest_stores = 3
 # Basket items priced per unit that the stores sell by the piece: a product of
 # these items without a size counts as 1 unit. Another item without a size counts
 # as 1 unit only if the store shows its unit price per unit.

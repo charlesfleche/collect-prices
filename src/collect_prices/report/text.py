@@ -60,7 +60,9 @@ LABELS: Mapping[str, Mapping[str, str]] = {
         "items_title": "Price per unit, item by store",
         "items_note": (
             "Latest price of each item at each store, per normalization unit. The lowest"
-            " price of a row is marked “lowest”. A sale price is marked “sale”. A price"
+            " price of a row is marked “lowest of N”, where N is the number of banners"
+            " with a current price. A row with fewer than {stores} banners has no"
+            " lowest. Stores of one banner count once. A sale price is marked “sale”. A price"
             " older than {days} days is grey, shows its date, and is never the lowest."
             " A price marked “out of stock” is the price of a product that the store"
             " does not sell online that day: it is never the lowest and never in a cost."
@@ -70,6 +72,7 @@ LABELS: Mapping[str, Mapping[str, str]] = {
         "reference": "Reference",
         "statcan_qc": "StatCan Quebec",
         "lowest": "lowest",
+        "lowest_of": "lowest of {stores}",
         "sale": "sale",
         "out_of_stock": "out of stock",
         "substitute": "substitute",

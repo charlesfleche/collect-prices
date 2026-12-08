@@ -115,7 +115,7 @@ Failure scenario: the spaghetti row marks IGA at 5,93 $/kg as "lowest". IGA and 
 
 Suggested fix: if fewer than 3 different banners have a fresh price, do not mark "lowest". Write "lowest of N stores" in the badge or in its title. Count the stores with the same online prices as one (A2).
 
-Developer answer:
+Developer answer: Fixed. "lowest" needs current, in-stock prices from at least `[report] min_lowest_stores` banners (default 3). Stores of one banner count once, so the two IGA stores count as one. The badge reads "lowest of N", and the page note explains N.
 
 ---
 

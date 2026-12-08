@@ -227,6 +227,9 @@ class ReportConfig:
     min_index_items: int = 10
     max_age_days: int = 21
     sold_by_the_piece: frozenset[str] = DEFAULT_SOLD_BY_THE_PIECE
+    # "lowest" only among at least this many banners with a current price (review
+    # testdrive S2): two IGA stores and one other store made a "lowest" of 7 stores.
+    min_lowest_stores: int = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -378,7 +381,7 @@ def _parse_report(table: Mapping[str, Any]) -> ReportConfig:
     _check_keys(
         table,
         {"number_format", "language", "min_coverage", "min_index_items", "max_age_days",
-         "sold_by_the_piece"},
+         "sold_by_the_piece", "min_lowest_stores"},
         "report.",
     )  # fmt: skip
     number_format = _string(table, "number_format", "report.", default="fr-CA")
@@ -395,7 +398,7 @@ def _parse_report(table: Mapping[str, Any]) -> ReportConfig:
     ):
         raise ConfigError("report.min_coverage must be a number from 0 to 1")
     counts = {}
-    for key, default in (("min_index_items", 10), ("max_age_days", 21)):
+    for key, default in (("min_index_items", 10), ("max_age_days", 21), ("min_lowest_stores", 3)):
         value = table.get(key, default)
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise ConfigError(f"report.{key} must be a whole number of at least 1")
@@ -405,7 +408,7 @@ def _parse_report(table: Mapping[str, Any]) -> ReportConfig:
         raise ConfigError("report.sold_by_the_piece must be a list of basket item ids")
     return ReportConfig(
         number_format, language, Decimal(str(coverage)), counts["min_index_items"],
-        counts["max_age_days"], frozenset(pieces),
+        counts["max_age_days"], frozenset(pieces), counts["min_lowest_stores"],
     )  # fmt: skip
 
 

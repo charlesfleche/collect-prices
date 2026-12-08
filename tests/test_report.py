@@ -118,7 +118,7 @@ def test_index_page(demo_pages: dict[str, str]) -> None:
 def test_items_page_marks_the_lowest(demo_pages: dict[str, str]) -> None:
     html = demo_pages["items.html"]
     assert 'class="num best"' in html
-    assert ">lowest</span>" in html
+    assert re.search(r">lowest of [3-5]</span>", html)  # review testdrive S2
     assert "/kg" in html and "/L" in html
     # Store E was visited 9 weeks ago: grey, with its date, never the lowest (m6 S4).
     assert html.count('<span class="old">') > 5
@@ -182,3 +182,18 @@ def test_a_partial_current_week_is_not_shown(tmp_path: Path) -> None:
     assert "Comparable basket, week 2026-W49<" in index
     assert "Week 2026-W50 is in progress" in index
     assert len(paths) == 4
+
+
+def test_lowest_needs_enough_banners(tmp_path: Path) -> None:
+    """Review testdrive S2: "lowest" among 2 of 7 stores misled the reader, and
+    the stores of one banner (IGA) count once."""
+    conn = demo.demo_database()
+    with db.transaction(conn):
+        conn.execute("UPDATE sources SET banner = 'Same' WHERE key IN ('demo_a', 'demo_b')")
+    data = dataset.report_data(conn)
+    write_report(data, tmp_path, demo.DEMO_NOW, ReportConfig(min_lowest_stores=3), demo=True)
+    html = (tmp_path / "items.html").read_text(encoding="utf-8")
+    assert ">lowest of 3</span>" in html  # A and B (one banner), C, D: at most 3
+    assert ">lowest of 4</span>" not in html  # 4 without the shared banner
+    write_report(data, tmp_path, demo.DEMO_NOW, ReportConfig(min_lowest_stores=4), demo=True)
+    assert ">lowest" not in (tmp_path / "items.html").read_text(encoding="utf-8")

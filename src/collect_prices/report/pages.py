@@ -345,29 +345,40 @@ def _benchmark_latest(ctx: Context) -> dict[str, tuple[str, Decimal]]:
     return found
 
 
-def _lowest(ctx: Context, item: Item, latest: Mapping[tuple[str, str], Reading]) -> Decimal | None:
-    """The lowest current price per unit of a row, or None. An old price (review m6
-    S4) and an out-of-stock price (review testdrive S3) never compete."""
-    prices = [
-        found.normalized_price
+def _lowest(
+    ctx: Context, item: Item, latest: Mapping[tuple[str, str], Reading]
+) -> tuple[Decimal | None, int]:
+    """The lowest current price per unit of a row and the number of banners that
+    compete, or (None, n). An old price (review m6 S4) and an out-of-stock price
+    (review testdrive S3) never compete. Below ``min_lowest_stores`` banners, no
+    price is the lowest (S2). Stores of one banner count once: IGA shows one online
+    price for its stores (A2)."""
+    competing = [
+        found
         for s in ctx.data.stores
         if (found := latest.get((s.key, item.item_id))) is not None
         and found.normalized_price is not None
         and found.available
         and not ctx.is_old(found)
     ]
-    return min(prices) if len(prices) > 1 else None
+    banners = len({found.banner for found in competing})
+    if banners < max(2, ctx.settings.min_lowest_stores):
+        return None, banners
+    return min(found.normalized_price for found in competing if found.normalized_price), banners
 
 
-def _item_cell(ctx: Context, reading: Reading, lowest: Decimal | None, unit: str) -> str:
+def _item_cell(
+    ctx: Context, reading: Reading, lowest: tuple[Decimal | None, int], unit: str
+) -> str:
     t, n = ctx.text, ctx.numbers
     price = reading.normalized_price
     main = n.per_unit(price, unit) if price is not None else n.money(reading.shelf_price)
     old = ctx.is_old(reading)
-    best = price is not None and price == lowest and not old and reading.available
+    best = price is not None and price == lowest[0] and not old and reading.available
     badges = ""
     if best:
-        badges += f'<span class="badge">{escape(t["lowest"])}</span>'
+        label = t["lowest_of"].format(stores=lowest[1])
+        badges += f'<span class="badge">{escape(label)}</span>'
     if not reading.available:
         badges += f'<span class="badge">{escape(t["out_of_stock"])}</span>'
     if reading.on_sale:
@@ -388,7 +399,9 @@ def items_page(ctx: Context) -> str:
     t, n, data = ctx.text, ctx.numbers, ctx.data
     latest = latest_choices(data.readings)
     bench = _benchmark_latest(ctx)
-    note = t["items_note"].format(days=ctx.settings.max_age_days)
+    note = t["items_note"].format(
+        days=ctx.settings.max_age_days, stores=max(2, ctx.settings.min_lowest_stores)
+    )
     body = [f"<p>{escape(note)}</p>", _legend(ctx)]
     categories: dict[str, list] = defaultdict(list)
     for item in data.items:
