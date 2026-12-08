@@ -57,7 +57,20 @@ class Checked:
 
     url: str  # the product URL to keep: the end of a redirect of the same product
     info: ProductInfo
-    reading: Reading
+    # None for a recent candidate: no request, the stored search result (10.4).
+    reading: Reading | None
+    found_at: str | None = None  # the time of the search of a stored candidate
+    price_text: str | None = None  # the price that the search showed
+
+
+def from_candidate(row: Any) -> Checked:
+    """A candidate of a recent search, as the search stored it: ``match accept`` does
+    not read the page again (politeness 10.4, incident of 2026-12-08). The first
+    collect reads it at the store of the source."""
+    info = ProductInfo(
+        row["source_product_id"], row["name"], row["brand"], row["url"], row["size_text"]
+    )
+    return Checked(row["url"], info, None, found_at=row["found_at"], price_text=row["price_text"])
 
 
 def read_product(context: SourceContext, adapter: Any, url: str, product_id: str) -> Checked:

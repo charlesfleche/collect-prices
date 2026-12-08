@@ -11,7 +11,7 @@ import random
 import sqlite3
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from collect_prices import (
     db,
@@ -432,7 +432,10 @@ def run_accept(
             else:
                 raise UsageError("give CANDIDATE_ID, or ITEM SOURCE URL")
             matching.check_item(conn, item)
-            checked = _check_product(conn, config, env, source, url=url, product_id=wanted)
+            if candidate is not None and _recent(row["found_at"], env.clock.now()):
+                checked = storecheck.from_candidate(row)
+            else:
+                checked = _check_product(conn, config, env, source, url=url, product_id=wanted)
             if not confirm(checked):
                 return None
             now = env.clock.now()
@@ -447,6 +450,15 @@ def run_accept(
             )  # fmt: skip
         finally:
             conn.close()
+
+
+# A candidate younger than this is accepted from the stored search result, without
+# a request (politeness 10.4 after the Cloudflare challenge of 2026-12-08).
+CANDIDATE_FRESH_FOR = timedelta(days=7)
+
+
+def _recent(found_at: str, now: datetime) -> bool:
+    return now - db.parse_timestamp(found_at) < CANDIDATE_FRESH_FOR
 
 
 def _check_product(

@@ -632,12 +632,19 @@ def _match_accept(args: argparse.Namespace) -> int:
 
     def confirm(checked: storecheck.Checked) -> bool:
         info, reading = checked.info, checked.reading
-        store = reading.store_id or "(the only one)"
         size = info.size_text or "no size"
-        print(f"product {info.source_product_id}: {info.name} ({size}),"
-              f" {reading.shelf_price} $ at store {store}")  # fmt: skip
-        if reading.note:
-            print(f"note: {reading.note}")
+        if reading is None:  # a recent candidate: no request (politeness 10.4)
+            print(
+                f"product {info.source_product_id}: {info.name} ({size}),"
+                f" {checked.price_text or 'no price'} in the search of {checked.found_at}"
+            )
+            print("not read again: the first collect reads the page at the store")
+        else:
+            store = reading.store_id or "(the only one)"
+            print(f"product {info.source_product_id}: {info.name} ({size}),"
+                  f" {reading.shelf_price} $ at store {store}")  # fmt: skip
+            if reading.note:
+                print(f"note: {reading.note}")
         print(f"page: {checked.url}")
         if args.yes:
             return True

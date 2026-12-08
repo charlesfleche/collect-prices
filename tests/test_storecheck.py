@@ -166,3 +166,48 @@ def test_accept_refuses_a_product_that_the_store_does_not_sell(tmp_path: Path) -
     url = "https://www.iga.ca/fr/produits/x"
     with pytest.raises(UsageError, match="not sold at store 8639"):
         _accept(tmp_path, source, routes, ("milk_2pct", source.key, url), product_id="1449028")
+
+
+def test_a_recent_candidate_is_accepted_without_a_request(tmp_path: Path) -> None:
+    """Politeness 10.4 after the incident of 2026-12-08: a candidate from a search
+    of less than 7 days is accepted from the stored result. An older one is read."""
+    source = SourceConfig(
+        "iga_mullins", False, {"algolia_app_id": "A", "algolia_api_key": "k"},
+        adapter="iga", banner="IGA", store_id="8639",
+    )  # fmt: skip
+    config = Config(
+        tmp_path / "state", tmp_path / "state" / "db.sqlite", DEFAULT_BASKET_CSV,
+        NetworkConfig(), sources={source.key: source}, timer_starts=(),
+    )  # fmt: skip
+    clock = FakeClock()
+    conn = db.open_database(config.database)
+    load_basket(conn, DEFAULT_BASKET_CSV)
+    ids = [
+        conn.execute(
+            """INSERT INTO match_candidates (source, banner, item_id, query,
+                 source_product_id, name, url, price_text, found_at)
+               VALUES (?, 'iga-iga', ?, 'lait', ?, 'Lait 2 %', ?, '4,99 $', ?) RETURNING id""",
+            (source.key, item, f"14{n}", f"https://www.iga.ca/fr/produits/lait-14{n}",
+             db.format_timestamp(clock.now())),
+        ).fetchone()[0]
+        for n, item in enumerate(("milk_2pct", "broccoli_frozen"))
+    ]  # fmt: skip
+    conn.commit()
+    web = FakeWeb(clock, {QUERIES: httpx.Response(200, json={"results": [{"hits": []}]})})
+    env = operations.Environment(clock, random.Random(1), web.transport, hostname="pi")
+    shown: list[storecheck.Checked] = []
+
+    def confirm(checked: storecheck.Checked) -> bool:
+        shown.append(checked)
+        return True
+
+    clock.advance(6 * 86400)
+    done = operations.run_accept(config, env, confirm=confirm, candidate=ids[0], by="me")
+    assert done is not None and done.added
+    assert web.requests == [] and shown[0].reading is None
+    assert shown[0].price_text == "4,99 $"
+    clock.advance(2 * 86400)  # the second candidate is now 8 days old: read at the store
+    with pytest.raises(UsageError, match="not sold at store 8639"):
+        operations.run_accept(config, env, confirm=confirm, candidate=ids[1], by="me")
+    assert len(web.requests) == 1
+    conn.close()
