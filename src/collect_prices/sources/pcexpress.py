@@ -20,6 +20,7 @@ The matches give the product page of the website (``https://www.maxi.ca/fr/lait-
 
 import json
 import logging
+import re
 from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -29,6 +30,7 @@ from urllib.parse import urlencode, urlsplit
 from collect_prices import db
 from collect_prices.config import ConfigError, SourceConfig
 from collect_prices.http import HostStopped, PoliteClient, SourceSpec
+from collect_prices.money import Multibuy
 from collect_prices.scheduler import Task, match_candidates
 from collect_prices.sources.base import SourceContext, Unparsable
 from collect_prices.sources.candidates import Candidate
@@ -63,6 +65,8 @@ def _decimal(value: Any, what: str) -> Decimal:
     return number
 
 
+# A multi-buy badge: "6,00 $ MIN 2" is 6.00 $ each when you buy at least 2.
+_MIN_QUANTITY = re.compile(r"([0-9]+(?:[.,][0-9]{1,2})?)\s*\$\s*MIN\.?\s*([0-9]+)", re.IGNORECASE)
 _STORE_KEYS = frozenset({"storeid", "store_id", "pickuplocationid", "locationid"})
 
 
@@ -133,6 +137,25 @@ def _per_kilogram(
     if average not in (None, "", 0):
         note += f" of about {average}"
     return per_kg, note
+
+
+def _deal(offer: dict[str, Any], notes: list[str]) -> tuple[Multibuy | None, str | None]:
+    """A multi-buy offer: ``dealPrice`` with a badge "6,00 $ MIN 2" (review testdrive
+    S5). The shelf price stays the price of one. Another deal goes in the note."""
+    deal = offer.get("dealPrice")
+    if deal in (None, "", 0):
+        return None, None
+    badges = offer.get("badges")
+    badge = badges.get("dealBadge") if isinstance(badges, dict) else None
+    text = badge.get("text") if isinstance(badge, dict) else None
+    each = _decimal(deal, "deal price")
+    found = _MIN_QUANTITY.search(text or "")
+    if found is None or int(found[2]) < 2:
+        notes.append(f"deal price {each} $" + (f" ({text})" if text else ""))
+        return None, None
+    count = int(found[2])
+    total = each * count
+    return Multibuy(count, total), f"{count} for {total:.2f} $ ({text})"
 
 
 def _deposit(value: Any) -> Decimal | None:
@@ -289,6 +312,10 @@ class PcExpressAdapter(WebAdapter):
         if isinstance(member, dict) and member.get("value"):
             member_price = _decimal(member["value"], "member price")
             notes.insert(0, f"member price {member_price} $")
+        multibuy, multibuy_text = _deal(offer, notes)
+        expiry = str(price.get("expiryDate") or "")[:10]
+        if on_sale and expiry and not expiry.startswith("9999"):
+            notes.append(f"sale until {expiry}")
         deposit = _deposit(offer.get("deposit"))
         if deposit is not None:
             notes.append(f"deposit {deposit} $ not included")
@@ -306,6 +333,8 @@ class PcExpressAdapter(WebAdapter):
             note="; ".join(notes) or None,
             member_price=member_price,
             deposit=deposit,
+            multibuy=multibuy,
+            multibuy_text=multibuy_text,
         )
         return info, reading
 

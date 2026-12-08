@@ -159,7 +159,7 @@ Failure scenario: the report shows 16,98 $/kg for the cheddar at Provigo. A shop
 
 Suggested fix: read `dealPrice` and the `dealBadge` text. Store them in `multibuy_count`, `multibuy_total_cents` and `multibuy_text` (2 for 12.00 $), or at least in the note. Keep the shelf price as it is. Add the raw answer as a fixture. Also write the end date of a SPECIAL price (`expiryDate`, 2026-12-09 for the Maxi oats) in the note, as the IGA adapter does.
 
-Developer answer:
+Developer answer: Fixed. The PC Express adapter reads `dealPrice` with the `dealBadge` text. For "6,00 $ MIN 2" it stores `multibuy_count` 2, `multibuy_total_cents` 1200 and the text "2 for 12.00 $ (6,00 $ MIN 2)", and the shelf price stays 6.79 $. A deal price without a minimum quantity goes in the note. A SPECIAL price with an `expiryDate` gets "sale until DATE" in the note. I had no saved raw answer for the cheddar, so the test builds one from the real milk answer with the fields that you described. Please replace it with the real answer when one is saved.
 
 ---
 

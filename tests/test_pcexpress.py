@@ -147,6 +147,38 @@ def test_unknown_price_units_are_refused(change: dict, error: str) -> None:
         ADAPTER.parse(PAGE, json.dumps(data).encode())
 
 
+def test_a_multi_buy_offer_is_recorded() -> None:
+    """Review testdrive S5: the Provigo cheddar, 6.79 $ or "6,00 $ MIN 2". Built from
+    the milk answer with the fields that the review read in the raw answer."""
+    data = _real()
+    offer = data["offers"][0]
+    offer["price"] = {"value": 6.79, "unit": "ch", "quantity": 1, "type": "REGULAR",
+                      "expiryDate": "9999-12-31T00:00"}  # fmt: skip
+    offer["dealPrice"] = 6.0
+    offer["badges"]["dealBadge"] = {"type": "MULTI", "text": "6,00 $ MIN 2",
+                                    "name": "ACHAT MULTIPLE"}  # fmt: skip
+    offer["promotions"] = [{"type": "DEAL"}]
+    _info, reading = ADAPTER.parse(PAGE, json.dumps(data).encode())
+    assert reading.shelf_price == Decimal("6.79") and not reading.on_sale
+    assert reading.multibuy is not None
+    assert (reading.multibuy.count, reading.multibuy.total) == (2, Decimal("12.00"))
+    assert reading.multibuy_text == "2 for 12.00 $ (6,00 $ MIN 2)"
+    offer["badges"]["dealBadge"] = {"text": "PRIX SPÉCIAL"}
+    _info, reading = ADAPTER.parse(PAGE, json.dumps(data).encode())
+    assert reading.multibuy is None and reading.note is not None
+    assert "deal price 6.0 $ (PRIX SPÉCIAL)" in reading.note
+
+
+def test_the_end_of_a_sale_is_noted() -> None:
+    """Review testdrive S5: the Maxi oats on sale until 2026-12-09."""
+    data = _real()
+    data["offers"][0]["price"] = {"value": 2.98, "unit": "ch", "quantity": 1,
+                                  "type": "SPECIAL", "expiryDate": "2026-12-09T00:00"}  # fmt: skip
+    _info, reading = ADAPTER.parse(PAGE, json.dumps(data).encode())
+    assert reading.on_sale and reading.note is not None
+    assert "sale until 2026-12-09" in reading.note
+
+
 def test_member_price_and_deposit_are_kept_apart() -> None:
     data = _real()
     data["offers"][0]["memberOnlyPrice"] = {"value": 3.99, "type": "MEMBER"}
