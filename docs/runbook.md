@@ -1,10 +1,10 @@
 # Runbook
 
-This runbook is for the server that runs collect-prices. Each section starts with the symptom, then gives the commands in order. All commands run on the server.
+This runbook is for the server that runs collect-prices: `pi`, set up by the role `collect_prices` of the `si` repository. Each section starts with the symptom, then gives the commands in order. All commands run on the server.
 
 Terms:
 
-- Source: one store, or Statistics Canada. Its key is the name in `collect_prices_sources`, for example `avril`.
+- Source: one store, or Statistics Canada. Its key is the name in `collect_prices_sources` (the role defaults in `si`), for example `avril`.
 - Incident: a row of the `incidents` table. A blocked request, a page that does not parse or a product page that is gone each make one.
 - Breaker (circuit breaker): a switch per source. When it is open, the collector sends no request to the source.
 
@@ -24,10 +24,10 @@ Never open the database with `sqlite3` as root, even read-only. SQLite then crea
 systemctl list-timers 'collect-prices*'
 journalctl -u collect-prices-collect.service --since "2 days ago"
 journalctl -u collect-prices-export.service --since "2 days ago"
-cat /var/lib/prometheus/node-exporter/collect_prices.prom
+sudo collect-prices-run query "SELECT * FROM source_state"
 ```
 
-The report page "Sources and data quality" (`/var/www/collect-prices/quality.html`) shows the last run, the open incidents and the items without a match. The report is written once a day. To write it now, run `sudo systemctl start collect-prices-export.service`.
+The report page "Sources and data quality" (`https://prices.charlesfleche.net/quality.html`) shows the last run, the open incidents and the items without a match. The report is written once a day. To write it now, run `sudo systemctl start collect-prices-export.service`.
 
 ## Read the incidents
 
@@ -54,7 +54,7 @@ The `kind` column says what happened:
 
 ## The breaker tripped
 
-Symptom: the metric `collect_prices_breaker_open{source="avril"}` is 1, and an incident of kind `breaker`, `blocked` or `challenge` is open.
+Symptom: ntfy notifies a failed collect, or `source_state.breaker` of a source is `open`, and an incident of kind `breaker`, `blocked` or `challenge` is open.
 
 What the collector does by itself: the breaker stays open until the end of the ISO week. All the other tasks of the source that week are skipped. At the start of the next week, the breaker closes for one try. If it trips again that week, the source is disabled until you reset it.
 
@@ -113,19 +113,11 @@ A source key is one store. If you change the `store_id` of a source that has obs
 
 ## Backups
 
-All the data is in the state directory `/var/lib/collect-prices`: the database `collect-prices.sqlite`, its WAL files, the raw pages and the lock file. With `DynamicUser`, the real directory is `/var/lib/private/collect-prices`, and `/var/lib/collect-prices` is a link to it. The configuration comes from Ansible, and the program comes from the wheel, so they need no backup.
+All the data is in the state directory `/var/lib/collect-prices`: the database `collect-prices.sqlite`, its WAL files, the cookie jars, the raw pages and the lock file. The configuration comes from Ansible, and the program comes from the wheel, so they need no backup.
 
 Each day, the export service first runs `collect-prices backup`. The command writes a consistent copy of the database to `/var/lib/collect-prices/backup/collect-prices.sqlite`, checks it, and keeps the latest copy only. The service user owns the copy. Nothing writes the copy until the next export, so a file backup of it is safe.
 
-Back up that file, not the live database. A file copy of the live database is not safe: the backup tool reads the database and its WAL file at different moments, and the pair can then be inconsistent. With borgmatic, add the directory to the sources, for example with a snippet role on the host:
-
-```yaml
----
-source_directories:
-    - /var/lib/private/collect-prices/backup
-```
-
-The role does not install this snippet: each host has its own backup setup. Add the snippet in the repository that describes the host.
+Back up that file, not the live database. A file copy of the live database is not safe: the backup tool reads the database and its WAL file at different moments, and the pair can then be inconsistent. On `pi`, the borgmatic backup `collect-prices` of `si` saves the directory `/var/lib/collect-prices/backup` to `/mnt/SEAGATE_5TB/backups/pi/collect-prices.borg`. The README of `si`, section "Restore the grocery prices", shows how to extract the copy.
 
 To make a copy now:
 

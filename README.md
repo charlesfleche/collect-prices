@@ -45,24 +45,21 @@ Development: `git config core.hooksPath .githooks` once per clone. Each commit t
 
 ## Install on the server
 
-The server runs Debian 13. The Ansible role draft is in `deploy/ansible/collect_prices/`. It follows the conventions of the `ansible-automation` repository. Copy it to `roles/collect_prices` of that repository, and add a play with the `systemd_handlers` and `collect_prices` roles for the host.
+Production runs on `pi`, a Raspberry Pi 4 (arm64, Raspberry Pi OS trixie) at home. The role `collect_prices` of the owner's infrastructure repository `si` (a sibling checkout, `../si`) installs it. The README of `si`, section "Grocery prices", describes the units, and its role defaults hold the list of stores (`collect_prices_sources`). The report is at `https://prices.charlesfleche.net`.
 
-The server builds nothing: Debian has no uv package, and the server cannot read this private repository. You build on your machine, and the role copies the result.
+The server builds nothing, and it cannot read this private repository. You build on your machine, and the role copies the result:
 
-1. On your machine, run `deploy/build.sh`. It writes the wheel and `requirements.txt` (with hashes) to `dist/`. By default, the role reads `../collect-prices/dist` from the directory of the playbook, so keep the two repositories side by side, or set `collect_prices_dist_dir`.
-2. Set `collect_prices_sources`, the list of stores (see `defaults/main.yml`). For the Google Sheet, set `collect_prices_gsheet_spreadsheet_id` and the vaulted `collect_prices_google_key`, the JSON key of the service account.
-3. Run `uv run molecule converge -- --tags collect_prices` first. In Molecule, only the manual sources stay enabled and there is no Google export, so no request leaves the VM.
-4. Run `ansible-playbook playbook.yml --tags collect_prices`.
+1. On your machine, run `deploy/build.sh`. It writes the wheel and `requirements.txt` (pinned with hashes by `uv.lock`) to `dist/`. The role reads `../collect-prices/dist` from the directory of the playbook of `si`, so keep the two repositories side by side.
+2. In `si`, test in the molecule VMs first: `uv run --group molecule molecule converge -- --tags collect-prices`, then `molecule verify`. The VMs keep only the manual stores, so no request leaves them.
+3. Deploy: `uv run ansible-playbook playbook.yml --limit pi --tags collect-prices`.
 
-The role installs the program in `/opt/collect-prices/venv` and the configuration in `/etc/collect-prices/config.toml`. The units go to `/etc/systemd/system/`, and `deploy/systemd/` has copies with the default values. The database is `/var/lib/collect-prices/collect-prices.sqlite`.
+On `pi`, the role installs the program in `/usr/local/lib/collect-prices/venv` with uv, and the configuration in `/etc/collect-prices/config.toml`. The services run as the system user `collect-prices`. The database is `/var/lib/collect-prices/collect-prices.sqlite`.
 
 - `collect-prices-collect.timer` starts the collection 4 times a day at odd minutes, with a random delay. Each run does its share of the work of the week.
-- `collect-prices-export.timer` starts at 03:41. It writes the report and the xlsx file to `/var/www/collect-prices`. Then it updates the Google Sheet, if you configured one.
+- `collect-prices-export.timer` starts at 03:41. It copies the database for the backups, and writes the report and the xlsx file to `/var/lib/collect-prices-report`, which Caddy serves.
 - `collect-prices-run` runs any other command as the service, with the same database: `sudo collect-prices-run <command>`.
 
-The role works on srv1 (x86_64) and on pi1 (arm64): the wheel is pure Python, and `requirements.txt` has the hashes of the wheels of both architectures. pip installs wheels only, so a dependency without a wheel for the server fails the deployment instead of a build. To compare the two hosts, install on both, but let only one collect at a time: set `collect_prices_timers_enabled: false` for the other host. Two collectors would read each site twice.
-
-`deploy/caddy/collect-prices.caddy.example` is an example Caddy site that serves the report over Wireguard only.
+`deploy/` keeps a generic version of the role, the units and a Caddy example, for another host. It uses a dynamic user, `/opt/collect-prices/venv` and `/var/www/collect-prices` instead. Only one machine may collect: the household line has one IP address for all its machines (`docs/politeness.md`, section 5).
 
 ## First run on the server
 
@@ -124,11 +121,11 @@ Do these steps in order, after the first deployment. Each step sends few request
 
    ```sh
    systemctl list-timers 'collect-prices*'
-   cat /var/lib/prometheus/node-exporter/collect_prices.prom
+   sudo collect-prices-run query "SELECT * FROM source_state"
    sudo systemctl start collect-prices-export.service
    ```
 
-   Then open the report (`/var/www/collect-prices/index.html`, or the Caddy site). The "Sources and data quality" page lists the incidents and the items without a match.
+   Then open the report (`https://prices.charlesfleche.net`). The "Sources and data quality" page lists the incidents and the items without a match.
 
 ## Add a store
 
@@ -165,7 +162,7 @@ The full rules are in `docs/politeness.md`, which follows the owner decision of 
 - The collector reads one language, and never uses a site search in the weekly run.
 - Two requests to one site group are at least 45 seconds apart, plus a random delay.
 - One site group gets at most 15 requests per run, 40 per day and 250 per week.
-- Each site group runs from one machine only, srv1 or pi1.
+- Each site group runs from one machine only: `pi`.
 - One price per product per week, spread over 4 runs a day, away from the evening peak. A page that did not change costs a short 304 answer.
 - A block, a CAPTCHA or a 429 answer trips the circuit breaker: the source stops until the next week. Two weeks in a row disable it until a person resets it. The collector never tries to get around a block.
 - Some banners stay disabled until you decide (`docs/politeness.md`, 13.4).
