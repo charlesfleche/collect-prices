@@ -213,3 +213,7 @@ def test_match_commands(
     capsys.readouterr()
     assert main(["--config", str(config), "match", "list", "--candidates"]) == EXIT_OK
     assert capsys.readouterr().out == "(none)\n"
+    (tmp_path / "state" / "candidates").mkdir()
+    (tmp_path / "state" / "candidates" / "iga-iga.csv").write_text("x\n")
+    assert main(["--config", str(config), "match", "list", "--candidates"]) == EXIT_OK
+    assert "old candidate files" in caplog.text

@@ -591,6 +591,11 @@ def _match_list(args: argparse.Namespace) -> int:
     with _database(args) as (config, conn):
         if args.candidates:
             _print_rows(matching.list_candidates(conn, config, args.source, args.item))
+            old = config.state_dir / "candidates"
+            if old.is_dir() and any(old.glob("*.csv")):
+                # Smoke test 1, B9: the files of before migration 0014 are not read.
+                log.warning("the old candidate files in %s are ignored since migration 14:"
+                            " run `match search --item ITEM` again for an item", old)  # fmt: skip
         else:
             _print_rows(matching.list_matches(conn, args.source, args.item))
     return EXIT_OK
