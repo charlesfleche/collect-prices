@@ -162,7 +162,11 @@ LABELS: Mapping[str, Mapping[str, str]] = {
             "Weekly price per unit at each store. The dashed line is the Statistics"
             " Canada monthly average price for Quebec, where the item has one."
         ),
-        "no_readings": "Items without readings",
+        "no_readings": "Items without any reading",
+        "no_complete_week": (
+            "No complete week yet: the charts start with the first complete week. The"
+            " readings of the current week are on the basket and items pages."
+        ),
         "quality_title": "Sources and data quality",
         "runs": "Latest runs",
         "command": "Command",

@@ -721,7 +721,7 @@ def _item_charts(
     categories: dict[str, list[str]] = defaultdict(list)
     for item in data.items:
         if item.item_id not in by_item:
-            missing.append(item.name)
+            missing.append(item)
             continue
         unit = ctx.unit(item.normalization_unit)
         series = [
@@ -759,8 +759,14 @@ def _item_charts(
             f'<details open><summary><h3 style="display:inline">{escape(_category(category))}'
             f'</h3></summary><div class="multiples">{"".join(figures)}</div></details>'
         )
-    if missing:
-        names = ", ".join(french(name) for name in missing)
+    # Review testdrive N1: an item without a chart may have readings in the current
+    # week. List only the items without any reading, and say when no week is complete.
+    if not weeks:
+        body.append(f"<p>{escape(t['no_complete_week'])}</p>")
+    read = {r.item_id for r in data.readings}
+    never = [item for item in missing if item.item_id not in read]
+    if never:
+        names = ", ".join(french(item.name) for item in never)
         body.append(f"<h2>{escape(t['no_readings'])}</h2><p>{names}</p>")
     return body
 

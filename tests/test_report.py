@@ -8,6 +8,7 @@ import os
 import re
 from datetime import date, timedelta
 from decimal import Decimal
+from html import escape
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -257,3 +258,23 @@ def test_approx_matches_are_listed_apart(demo_pages: dict[str, str]) -> None:
     html = demo_pages["index.html"]
     assert "Approximate matches, not compared" in html
     assert html.index("Approximate matches") > html.index("Common items")
+
+
+def test_items_with_readings_are_not_listed_as_without(tmp_path: Path) -> None:
+    """Review testdrive N1: in the first week, every item was listed as "without
+    readings", also the items read that week."""
+    conn = demo.demo_database()
+    first = demo.DEMO_NOW - timedelta(days=demo.DEMO_NOW.weekday())
+    with db.transaction(conn):
+        conn.execute(
+            "DELETE FROM observations WHERE observed_at < ?", (db.format_timestamp(first),)
+        )
+        read = conn.execute(
+            """SELECT b.name_fr FROM observations o JOIN item_matches m USING (product_id)
+               JOIN basket_items b USING (item_id) LIMIT 1"""
+        ).fetchone()[0]
+    write_report(dataset.report_data(conn), tmp_path, demo.DEMO_NOW, ReportConfig(), demo=True)
+    html = (tmp_path / "evolution.html").read_text(encoding="utf-8")
+    assert "No complete week yet" in html
+    without = html.split("Items without any reading", 1)[-1]
+    assert f'<span lang="fr">{escape(read)}</span>' not in without

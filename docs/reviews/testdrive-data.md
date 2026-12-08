@@ -185,7 +185,7 @@ File: `src/collect_prices/report/pages.py:595-597`.
 
 The evolution page lists all 83 items under "Items without readings", including the milk, the eggs and the spaghetti, which have readings. The page draws only complete weeks, and W50 is not complete. Say "No complete week yet" while no week is complete, and list only the items without any reading after that.
 
-Developer answer:
+Developer answer: Fixed. While no week is complete, the evolution page says "No complete week yet" and points to the basket and items pages. The list, now "Items without any reading", gives only the items with no reading in any week.
 
 ---
 
