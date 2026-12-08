@@ -14,7 +14,7 @@ import logging
 import re
 import sqlite3
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from urllib.parse import urlsplit
 from xml.etree import ElementTree
@@ -35,6 +35,10 @@ FAILED_SITEMAP_INTERVAL = timedelta(days=7)  # after a failed attempt
 MAX_CHILD_SITEMAPS = 10
 SITEMAP_ACCEPT = "application/xml,text/xml;q=0.9,*/*;q=0.5"
 MAX_SITEMAP_BYTES = 50 * 1024 * 1024  # the sitemaps.org limit, uncompressed
+# The body limit of a sitemap request (politeness 10.1). The client counts the bytes
+# after the HTTP decompression: a 394 KB gzip answer was about 6 MB of XML, over the
+# 5 MiB default of a page (matching phase, B14).
+SITEMAP_BODY_BYTES = 20 * 1024 * 1024
 _STOP_WORDS = frozenset(
     {"les", "des", "aux", "avec", "sans", "pour", "par", "une", "the", "and", "with", "frozen",
      "fresh", "canned"}
@@ -120,7 +124,7 @@ def fetch_sitemap(
 ) -> int:
     """robots.txt (cached for 24 h), then the sitemap, and the children of a sitemap
     index, one level only (politeness 10.1). Return the URL count."""
-    spec = adapter.spec(source)
+    spec = replace(adapter.spec(source), max_body_bytes=SITEMAP_BODY_BYTES)
     host = sorted(adapter.hosts)[0]
     listed = client.robots_policy(spec, host).sitemaps
     url = _choose_sitemap(adapter, listed)

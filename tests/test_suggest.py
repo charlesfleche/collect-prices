@@ -99,7 +99,14 @@ def test_suggest_reads_the_french_sitemap_once(
 @pytest.mark.parametrize(
     ("answer", "error"),
     [
-        (httpx.Response(200, content=b"x" * 6 * 1024 * 1024), "RequestFailed"),  # too large
+        (  # too large: over the 20 MiB of a sitemap request
+            httpx.Response(
+                200,
+                content=gzip.compress(b"x" * 21 * 1024 * 1024),
+                headers={"Content-Encoding": "gzip"},
+            ),
+            "RequestFailed",
+        ),
         (httpx.Response(200, content=b"<urlset><url>"), "not valid XML"),
         (httpx.Response(500), "status 500"),
     ],
@@ -165,6 +172,29 @@ def test_matched_items_get_no_suggestion(
 def test_gzip_sitemap(config: Config, env: operations.Environment, web: FakeWeb) -> None:
     web.routes[SITEMAP] = httpx.Response(200, content=gzip.compress(sitemap(PAGES)))
     assert suggest.match_suggest(config, "avril", env, limit=1)
+
+
+def test_a_sitemap_may_be_larger_than_a_page(
+    config: Config, env: operations.Environment, web: FakeWeb
+) -> None:
+    """Matching phase B14: a small gzip answer is more than 5 MiB of XML. The limit of
+    a sitemap request is 20 MiB (politeness 10.1), not the 5 MiB of a page."""
+    padding = "<!-- " + "x" * (6 * 1024 * 1024) + " -->"
+    body = sitemap(PAGES).replace(b"<urlset", padding.encode() + b"<urlset")
+    web.routes[SITEMAP] = httpx.Response(
+        200, content=gzip.compress(body), headers={"Content-Encoding": "gzip"}
+    )
+    assert suggest.match_suggest(config, "avril", env, limit=1)
+    web.routes[SITEMAP] = httpx.Response(
+        200, content=gzip.compress(b" " * (21 * 1024 * 1024) + body),
+        headers={"Content-Encoding": "gzip"},
+    )  # fmt: skip
+    conn = db.open_database(config.database)
+    conn.execute("DELETE FROM sitemap_fetches")
+    conn.commit()
+    conn.close()
+    with pytest.raises(RequestFailed):
+        suggest.match_suggest(config, "avril", env, limit=1)
 
 
 def test_one_level_of_sitemap_index_is_followed(
