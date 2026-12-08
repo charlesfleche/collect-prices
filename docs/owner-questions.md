@@ -30,3 +30,33 @@ srv1 is not in `backup_sources`, so borgmatic does not save the daily copy `/var
 
 1. Add srv1 to `backup_sources` in `inventory/groups.yml`. The role then adds a borgmatic snippet for that directory only. This also starts the system backup of srv1.
 2. Accept the risk for now, and copy the file to another machine by hand, for example each week.
+
+### 3. The ansible-automation branch
+
+The role is on the local branch `collect-prices` of the worktree `/home/charles/src/ansible-automation-collect-prices`. It is not pushed, because ansible-automation is a public repository and the role names the stores it collects. Do you want the branch pushed and a pull request opened, or do you prefer to keep it local while the collector is in test?
+
+### 4. The rest of the basket
+
+Each store has 10 to 12 matched items out of 83. With the new limits, automatic search takes several weeks for Metro and Super C (5 searches a day). You offered to give a list of product URLs. A list of URLs per store and per item, in `docs/research/matching-srv1.md` format, would complete the basket in a few days, because an accept with a recent candidate sends no request. Which do you prefer?
+
+### 5. Metro and Super C
+
+The breaker stops them until Monday 2026-12-14. On Monday, the timer collects retry by themselves. If Cloudflare challenges them again, the group stays stopped for another week. Do you accept this, or do you want to move the Metro group to another host after a second block? The rule today forbids moving a blocked group to another IP.
+
+### 6. Raw responses
+
+`keep_raw` is on for the test drive, so each answer is saved on srv1 for checks. The good-citizen agent suggests turning it off after one clean week. It is a variable of the converge command.
+
+### 7. Where to read the report
+
+srv1 has no web server, so the report stays in `/var/lib/collect-prices` on srv1. The options are a copy to vps2's Caddy, reachable over Wireguard only, or the Google Sheet export, which waits for your account setup.
+
+### 8. Leftovers to clean
+
+- `/home/charles/src/si` has a local, unpushed branch `collect-prices` from the earlier target. It can be deleted.
+- pi1 has `~/cp-smoke` (smoke test state and cookie jars), and srv1 has `~/matching` (the researcher's scripts and logs). Both can be deleted.
+- The email drafts to Health Canada and Alima are in `docs/owner-drafts/`, ready for you to send.
+
+### 9. Visibility of the collect-prices repository
+
+You allowed making the GitHub repository public. It was not needed, so it is still private.
