@@ -8,6 +8,7 @@ from decimal import Decimal
 from collect_prices import db
 from collect_prices.config import SourceConfig
 from collect_prices.money import Multibuy, decimal_text, to_cents
+from collect_prices.sources.base import Unparsable
 from collect_prices.units import IncompatibleUnitsError, Quantity, UnitPrice, price_per
 
 
@@ -39,6 +40,24 @@ class Reading:
     note: str | None = None
     # The store that the answer shows, or that the request named (review m8 B1).
     store_id: str | None = None
+    # A member or loyalty-card price, never the shelf price (review m8 S2).
+    member_price: Decimal | None = None
+    # The container deposit, never part of the shelf price (review m8 S3).
+    deposit: Decimal | None = None
+
+
+def check_reading(reading: Reading) -> None:
+    """The rules of a reading for every adapter. Raise ``Unparsable`` rather than guess.
+
+    A sale price must be lower than the regular price (review m8 S1).
+    """
+    if reading.shelf_price <= 0:  # review m3 S2
+        raise Unparsable(f"shelf price {reading.shelf_price} is not positive")
+    regular = reading.regular_price
+    if reading.on_sale and regular is not None and reading.shelf_price >= regular:
+        raise Unparsable(
+            f"sale price {reading.shelf_price} is not lower than the regular price {regular}"
+        )
 
 
 class StoreChanged(ValueError):
@@ -165,8 +184,9 @@ def record_observation(
              multibuy_count, multibuy_total_cents, multibuy_text,
              unit_price, unit_price_basis, unit_price_text,
              size_text, size_amount, size_unit, size_pieces,
-             normalized_price_cents, normalization_unit, in_stock, note, store_id)
-           VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             normalized_price_cents, normalization_unit, in_stock, note, store_id,
+             member_price_cents, deposit_cents)
+           VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (product_id, observed_at) DO NOTHING
            RETURNING id""",
         (
@@ -185,6 +205,8 @@ def record_observation(
             None if reading.in_stock is None else int(reading.in_stock),
             reading.note,
             reading.store_id,
+            None if reading.member_price is None else to_cents(reading.member_price),
+            None if reading.deposit is None else to_cents(reading.deposit),
         ),
     ).fetchone()  # fmt: skip
     return None if row is None else row[0]
@@ -198,7 +220,7 @@ def copy_last_observation(
         "shelf_price_cents, shelf_price_text, regular_price_cents, on_sale, multibuy_count,"
         " multibuy_total_cents, multibuy_text, unit_price, unit_price_basis, unit_price_text,"
         " size_text, size_amount, size_unit, size_pieces, normalized_price_cents,"
-        " normalization_unit, in_stock, store_id"
+        " normalization_unit, in_stock, store_id, member_price_cents, deposit_cents"
     )
     cursor = conn.execute(
         f"""INSERT INTO observations (run_id, product_id, observed_at, not_modified, {columns})

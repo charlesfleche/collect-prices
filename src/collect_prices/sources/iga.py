@@ -21,7 +21,8 @@ numbers are the same in every IGA store.
 
 import json
 import logging
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, ClassVar
 from urllib.parse import urlsplit
@@ -29,11 +30,18 @@ from urllib.parse import urlsplit
 from collect_prices import db
 from collect_prices.config import ConfigError, SourceConfig
 from collect_prices.http import PoliteClient, RequestFailed, SourceSpec
+from collect_prices.http.clock import MONTREAL
 from collect_prices.scheduler import SourceJob, Task, finish_task, match_candidates
 from collect_prices.sources.base import SourceContext, Unparsable
 from collect_prices.sources.candidates import Candidate
-from collect_prices.sources.records import ProductInfo, Reading, record_observation, update_product
-from collect_prices.units import UnitParseError, parse_size
+from collect_prices.sources.records import (
+    ProductInfo,
+    Reading,
+    check_reading,
+    record_observation,
+    update_product,
+)
+from collect_prices.units import Quantity, UnitParseError, parse_size
 
 log = logging.getLogger(__name__)
 
@@ -53,14 +61,42 @@ def _decimal(value: Any, what: str) -> Decimal:
     return number
 
 
-def _active_sale(hit: dict[str, Any], now: datetime) -> tuple[Decimal | None, str | None]:
-    """The price of a sale that anyone gets for one item today, and a note for the
-    others (a quantity to buy, a loyalty card)."""
-    stamp = now.timestamp()
+# rewardTypeCode of a promotion whose value_1 is the price that the customer pays
+# ("Customer Price"). Other types are ignored without a note: type 18 ("COV Per
+# Disc $") is an employee discount, and its value_1 is a discount (review m8 S1).
+PRICE_REWARD = 4
+
+
+def _promotion_days(promotion: dict[str, Any]) -> tuple[date, date] | None:
+    """The first and last day of a promotion.
+
+    Algolia gives 00:00:00 UTC of the first day and 23:59:59 UTC of the last day:
+    calendar days, not instants. They are compared with the day in Montreal, so a
+    sale does not end at 19:00 on its last day (review m8 N1).
+    """
+    start, end = promotion.get("startDate"), promotion.get("endDate")
+    if not isinstance(start, int) or not isinstance(end, int):
+        return None
+    return datetime.fromtimestamp(start, UTC).date(), datetime.fromtimestamp(end, UTC).date()
+
+
+@dataclass(frozen=True, slots=True)
+class _Offers:
+    sale: Decimal | None = None
+    until: date | None = None
+    member: Decimal | None = None
+    notes: tuple[str, ...] = ()
+
+
+def _offers(hit: dict[str, Any], now: datetime) -> _Offers:
+    """The sale that anyone gets for one item today, the card price, and notes for
+    the offers with a quantity to buy."""
+    today = now.astimezone(MONTREAL).date()
+    sale = until = member = None
     notes = []
     for promotion in hit.get("promotions") or []:
-        start, end = promotion.get("startDate"), promotion.get("endDate")
-        if not isinstance(start, int) or not isinstance(end, int) or not start <= stamp <= end:
+        days = _promotion_days(promotion)
+        if days is None or not days[0] <= today <= days[1]:
             continue
         try:
             reward = promotion["promotionReward"][0]
@@ -69,15 +105,42 @@ def _active_sale(hit: dict[str, Any], now: datetime) -> tuple[Decimal | None, st
             quantity = conditions[0].get("value1Value20", [{}])[0].get("value_1") or "1"
         except (KeyError, IndexError, TypeError):
             continue
+        if reward.get("rewardTypeCode") != PRICE_REWARD:
+            continue
         card = "Y" in (reward.get("membershipLevelText") or "") or (
             promotion.get("loadToCardFlag") == "Y"
         )
-        until = datetime.fromtimestamp(end, now.tzinfo).date().isoformat()
-        if card or Decimal(str(quantity)) != 1:
-            notes.append(f"offer {price} $ for {quantity} with conditions until {until}")
-            continue
-        return _decimal(price, "sale price"), f"sale until {until}"
-    return None, "; ".join(notes) or None
+        if Decimal(str(quantity)) != 1:
+            notes.append(f"offer {price} $ for {quantity} until {days[1].isoformat()}")
+        elif card:
+            member = _decimal(price, "card price")
+            notes.append(f"card price {price} $ until {days[1].isoformat()}")
+        elif sale is None:
+            sale, until = _decimal(price, "sale price"), days[1]
+    return _Offers(sale, until, member, tuple(notes))
+
+
+# uom of a hit: "EA" is a package at its price; "KG" is sold by weight, priced per
+# kilogram. Anything else is refused rather than read as a package (review m8 S3).
+KNOWN_UOM = frozenset({"EA", "KG"})
+
+
+def _size(hit: dict[str, Any]) -> tuple[str | None, Quantity | None, str | None]:
+    """The size text, the size and a note when the size is not understood."""
+    uom = hit.get("uom")
+    if uom not in KNOWN_UOM:
+        raise Unparsable(f"unknown sale unit uom={uom!r}")
+    if str(hit.get("priceQuantity") or "1") != "1":
+        raise Unparsable(f"price for {hit.get('priceQuantity')} units, not for one")
+    if uom == "KG":
+        return "1 kg", parse_size("1 kg"), None  # sold by weight: the price is per kg
+    if not (hit.get("itemAmountValue") and hit.get("itemAmountUnit")):
+        return None, None, "no size in the answer: no price per unit"
+    size_text = f"{hit['itemAmountValue']} {str(hit['itemAmountUnit']).lower()}"
+    try:
+        return size_text, parse_size(size_text), None
+    except UnitParseError:
+        return size_text, None, f"size {size_text!r} not understood: no price per unit"
 
 
 def hit_store(hit: dict[str, Any]) -> str | None:
@@ -99,18 +162,16 @@ def parse_hit(
         if shown != store or not object_id.endswith(f"_{store}"):
             raise Unparsable(f"hit of store {shown} ({object_id}), not of store {store}")
     regular = _decimal(hit.get("price"), "price")
-    size_text = None
-    if hit.get("uom") == "KG":
-        size_text = "1 kg"  # sold by weight: the price is per kilogram
-    elif hit.get("itemAmountValue") and hit.get("itemAmountUnit"):
-        size_text = f"{hit['itemAmountValue']} {str(hit['itemAmountUnit']).lower()}"
-    size = None
-    if size_text is not None:
-        try:
-            size = parse_size(size_text)
-        except UnitParseError:
-            size = None
-    sale, note = _active_sale(hit, now)
+    size_text, size, size_note = _size(hit)
+    offers = _offers(hit, now)
+    sale = offers.sale if offers.sale is not None and offers.sale < regular else None
+    notes = list(offers.notes)
+    if offers.sale is not None and sale is None:
+        notes.append(f"sale price {offers.sale} $ not lower than {regular} $: ignored")
+    if sale is not None and offers.until is not None:
+        notes.insert(0, f"sale until {offers.until.isoformat()}")
+    if size_note is not None:
+        notes.append(size_note)
     slug = hit.get("pageSlug")
     url = f"https://www.iga.ca/fr/produits/{slug}" if slug else None
     info = ProductInfo(number, " ".join(name.split()), hit.get("brand"), url, size_text, size)
@@ -120,8 +181,9 @@ def parse_hit(
         regular_price=regular if sale else None,
         on_sale=sale is not None,
         in_stock=hit.get("inStock") if isinstance(hit.get("inStock"), bool) else None,
-        note=note,
+        note="; ".join(notes) or None,
         store_id=shown,
+        member_price=offers.member,
     )
     return info, reading
 
@@ -193,6 +255,7 @@ class IgaAdapter:
                 continue
             try:
                 info, reading = parse_hit(hit, now, store)
+                check_reading(reading)
             except Unparsable as error:
                 context.client.report_unparsable(spec, QUERIES, json.dumps(hit).encode())
                 if task_id == task.id:

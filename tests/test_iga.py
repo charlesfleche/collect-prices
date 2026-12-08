@@ -1,5 +1,6 @@
 """The IGA adapter against real Algolia answers of 2026-12-07."""
 
+import copy
 import json
 import random
 from dataclasses import replace
@@ -15,6 +16,7 @@ from collect_prices import db, operations
 from collect_prices.basket import load_basket
 from collect_prices.config import DEFAULT_BASKET_CSV, Config, NetworkConfig, SourceConfig
 from collect_prices.http import site_group
+from collect_prices.http.clock import MONTREAL
 from collect_prices.sources.base import Unparsable
 from collect_prices.sources.iga import QUERIES, IgaAdapter, parse_hit
 
@@ -64,6 +66,72 @@ def test_a_hit_of_another_store_is_refused() -> None:
         parse_hit(hit | {"storeId": "9999"}, now, "8639")
     with pytest.raises(Unparsable, match="not of store 8639"):
         parse_hit(hit | {"objectID": "577689_EA_9999"}, now, "8639")
+
+
+def _hit(number: str) -> dict:
+    """A copy of a real hit of the Mullins search, which a test can change."""
+    return copy.deepcopy(
+        next(h for h in SEARCH["results"][0]["hits"] if h["articleNumber"] == number)
+    )
+
+
+def test_an_employee_discount_is_ignored() -> None:
+    """Review m8 S1: hit 576896 (Québon 2 % 4 L) has two employee discounts of 100.00."""
+    hit = _hit("576896")
+    now = datetime(2026, 12, 6, 15, tzinfo=UTC)
+    _info, reading = parse_hit(hit, now)
+    assert reading.shelf_price == Decimal("8.16") and not reading.on_sale
+    assert reading.note is None and reading.member_price is None
+    # Even without the card flag, a discount (type 18) is never a price.
+    for promotion in hit["promotions"]:
+        promotion["promotionReward"][0]["membershipLevelText"] = "N" * 16
+    _info, reading = parse_hit(hit, now)
+    assert reading.shelf_price == Decimal("8.16") and not reading.on_sale
+
+
+def test_a_customer_price_is_a_sale_on_its_days_in_montreal() -> None:
+    """Hit 515715: a Customer Price of 6.97 from 2026-11-26 to 2026-12-02 (UTC days)."""
+    hit = _hit("515715")
+    last_evening = datetime(2026, 12, 2, 23, 30, tzinfo=MONTREAL)  # 04:30 UTC, Dec 3
+    _info, reading = parse_hit(hit, last_evening)
+    assert reading.on_sale and reading.shelf_price == Decimal("6.97")
+    assert reading.regular_price == Decimal("8.99")
+    assert reading.note == "sale until 2026-12-02"
+    day_before = datetime(2026, 11, 25, 20, tzinfo=MONTREAL)  # 01:00 UTC, Nov 26
+    _info, reading = parse_hit(hit, day_before)
+    assert not reading.on_sale
+
+
+def test_card_prices_and_wrong_sales_are_never_the_shelf_price() -> None:
+    hit = _hit("515715")
+    during = datetime(2026, 11, 28, 12, tzinfo=MONTREAL)
+    hit["promotions"][0]["loadToCardFlag"] = "Y"
+    _info, reading = parse_hit(hit, during)
+    assert reading.shelf_price == Decimal("8.99") and not reading.on_sale
+    assert reading.member_price == Decimal("6.97")
+    assert reading.note is not None and "card price 6.97" in reading.note
+    hit["promotions"][0]["loadToCardFlag"] = "N"
+    hit["promotions"][0]["promotionReward"][0]["value1Value20"][0]["value_1"] = "100.00"
+    _info, reading = parse_hit(hit, during)
+    assert reading.shelf_price == Decimal("8.99") and not reading.on_sale
+    assert reading.note is not None and "not lower" in reading.note
+
+
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [({"uom": "LB"}, "unknown sale unit"), ({"priceQuantity": "2"}, "for 2 units")],
+)
+def test_unknown_units_are_refused(change: dict, error: str) -> None:
+    """Review m8 S3: never a package price for a unit that the adapter does not know."""
+    with pytest.raises(Unparsable, match=error):
+        parse_hit(_hit("515715") | change, datetime(2026, 12, 6, tzinfo=UTC))
+
+
+def test_a_size_not_understood_gives_a_reason() -> None:
+    hit = _hit("515715") | {"itemAmountUnit": "PAQ"}
+    info, reading = parse_hit(hit, datetime(2026, 12, 6, tzinfo=UTC))
+    assert info.size is None
+    assert reading.note is not None and "not understood" in reading.note
 
 
 def test_one_request_reads_a_batch(tmp_path: Path) -> None:
