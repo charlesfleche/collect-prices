@@ -10,7 +10,7 @@ import httpx
 import pytest
 from fakes import FakeClock, FakeWeb, robots
 
-from collect_prices import dataset, db, operations
+from collect_prices import dataset, db, matching, operations
 from collect_prices.basket import load_basket
 from collect_prices.config import DEFAULT_BASKET_CSV, Config, NetworkConfig, SourceConfig
 
@@ -258,27 +258,45 @@ def test_a_removed_match_keeps_its_history(
     new_milk = "https://avril.ca/fr/lait-2-4-l-200999-1.html"
     body = (FIXTURES / "jsonld.html").read_bytes().replace(b"200111-1", b"200999-1")
     web.routes[new_milk] = httpx.Response(200, content=body, headers={"content-type": "text/html"})
-    (config.matches_dir / "avril.csv").write_text(
-        HEADER + f"milk_2pct,{new_milk},,,exact,charles,2026-12-13,\n", encoding="utf-8"
-    )
+    conn = connect(config)
+    clock.advance(3600)  # a person changes the match after the run
+    matching.accept_product(conn, config, "milk_2pct", "avril", new_milk, now=clock.now())
+    assert matching.remove(conn, "avril", "milk_2pct", clock.now(), MILK) == 1
     clock.advance(7 * 86400)
     operations.collect(config, env)
     assert web.urls().count(MILK) == 1
     assert web.urls().count(new_milk) == 1
-    conn = connect(config)
     rows = conn.execute("SELECT removed_at IS NULL FROM item_matches ORDER BY id")
     assert [row[0] for row in rows] == [0, 1]
     found = dataset.readings(conn)
     assert [(r.item_id, r.url) for r in found] == [("milk_2pct", MILK), ("milk_2pct", new_milk)]
-    # Back in the file: active again, and read again.
-    (config.matches_dir / "avril.csv").write_text(
-        HEADER + f"milk_2pct,{MILK},,,exact,charles,2026-12-06,\n", encoding="utf-8"
-    )
+    # Accepted again: active again, and read again.
+    matching.accept_product(conn, config, "milk_2pct", "avril", MILK, now=clock.now())
+    matching.remove(conn, "avril", "milk_2pct", clock.now(), new_milk)
     clock.advance(7 * 86400)
     operations.collect(config, env)
     assert web.urls().count(MILK) == 2
     rows = conn.execute("SELECT removed_at IS NULL FROM item_matches ORDER BY id")
     assert [row[0] for row in rows] == [1, 0]
+
+
+def test_the_matches_file_is_a_seed_read_once(
+    config: Config, env: operations.Environment, clock: FakeClock, tmp_path: Path
+) -> None:
+    """Review m8 S4: after the seed, the database holds the matches; a changed or
+    broken file changes nothing, and export writes the file again."""
+    operations.collect(config, env)
+    (config.matches_dir / "avril.csv").write_text("broken", encoding="utf-8")
+    clock.advance(7 * 86400)
+    operations.collect(config, env)
+    conn = connect(config)
+    assert conn.execute("SELECT status FROM runs ORDER BY id DESC").fetchone()[0] == "ok"
+    assert [row["item_id"] for row in matching.list_matches(conn, "avril")] == ["milk_2pct"]
+    [path] = matching.export(conn, tmp_path / "export")
+    assert path.name == "avril.csv"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert lines[0] == HEADER.strip()
+    assert lines[1].startswith(f"milk_2pct,{MILK},200111-1,Lait 2 % 4 L,exact,charles,2026-12-06")
 
 
 def test_a_matches_file_of_a_manual_source_is_ignored(

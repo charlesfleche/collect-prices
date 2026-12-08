@@ -17,9 +17,9 @@ from typing import NoReturn
 from collect_prices import (
     dataset,
     db,
-    discovery,
     export,
     manual,
+    matching,
     operations,
     report,
     statcan,
@@ -195,6 +195,48 @@ def _add_match(commands: argparse._SubParsersAction) -> None:
         "--item", action="append", default=None, help="search this item again (repeatable)"
     )
     search_parser.set_defaults(handler=_match_search)
+    _add_match_decisions(match_commands)
+
+
+def _add_match_decisions(match_commands: argparse._SubParsersAction) -> None:
+    """list, accept, reject, remove and export: the matches in the database (m8 S4)."""
+    list_parser = match_commands.add_parser(
+        "list", help="print the accepted matches, or the open candidates of match search"
+    )
+    list_parser.add_argument("--source", help="only this source")
+    list_parser.add_argument("--item", help="only this basket item")
+    list_parser.add_argument(
+        "--candidates", action="store_true", help="the open candidates, with their ids"
+    )
+    list_parser.set_defaults(handler=_match_list)
+    accept = match_commands.add_parser(
+        "accept",
+        help="accept a candidate (CANDIDATE_ID), or a product page (ITEM SOURCE URL)",
+    )
+    accept.add_argument("what", nargs="+", metavar="CANDIDATE_ID | ITEM SOURCE URL")
+    accept.add_argument("--source", help="with a candidate: another source of its banner")
+    accept.add_argument("--product-id", help="with a URL: the product id (IGA article number)")
+    accept.add_argument(
+        "--approx", action="store_true", help="a close substitute, not the item itself"
+    )
+    accept.add_argument("--by", help="who accepts it (default: the user)")
+    accept.set_defaults(handler=_match_accept)
+    reject = match_commands.add_parser("reject", help="reject open candidates")
+    reject.add_argument("ids", nargs="+", type=int, metavar="CANDIDATE_ID")
+    reject.add_argument("--by", help="who rejects them (default: the user)")
+    reject.set_defaults(handler=_match_reject)
+    remove = match_commands.add_parser(
+        "remove", help="end the match of an item at a source; its past readings stay"
+    )
+    remove.add_argument("source", metavar="SOURCE")
+    remove.add_argument("item", metavar="ITEM")
+    remove.add_argument("product", nargs="?", metavar="PRODUCT", help="product id or URL")
+    remove.set_defaults(handler=_match_remove)
+    export = match_commands.add_parser(
+        "export", help="write the accepted matches as one CSV per source, for version control"
+    )
+    export.add_argument("directory", type=Path, metavar="DIR")
+    export.set_defaults(handler=_match_export)
 
 
 def _add_database_commands(commands: argparse._SubParsersAction) -> None:
@@ -523,8 +565,80 @@ def _match_search(args: argparse.Namespace) -> int:
             f"{key}: {result.searched} searched, {result.failed} failed, {result.left} left"
             + (f" (stopped: {result.stopped_by})" if result.stopped_by else "")
         )
-    source = config.sources[args.source]
-    print(f"Candidates: {discovery.candidates_file(config.state_dir, source)}")
+    print(f"Candidates: collect-prices match list --candidates --source {args.source}")
+    return EXIT_OK
+
+
+@contextmanager
+def _database(args: argparse.Namespace) -> Generator[tuple[Config, sqlite3.Connection]]:
+    config = _config(args)
+    conn = db.open_database(config.database)
+    try:
+        yield config, conn
+    finally:
+        conn.close()
+
+
+def _print_rows(rows: list[sqlite3.Row]) -> None:
+    if not rows:
+        print("(none)")
+        return
+    print("\t".join(rows[0].keys()))
+    for row in rows:
+        print("\t".join("" if value is None else str(value) for value in row))
+
+
+def _match_list(args: argparse.Namespace) -> int:
+    with _database(args) as (config, conn):
+        if args.candidates:
+            _print_rows(matching.list_candidates(conn, config, args.source, args.item))
+        else:
+            _print_rows(matching.list_matches(conn, args.source, args.item))
+    return EXIT_OK
+
+
+def _match_accept(args: argparse.Namespace) -> int:
+    confidence = "approx" if args.approx else "exact"
+    now = SystemClock().now()
+    with _database(args) as (config, conn):
+        if len(args.what) == 1 and args.what[0].isdigit():
+            done = matching.accept_candidate(
+                conn, config, int(args.what[0]), now, source_key=args.source, by=args.by,
+                confidence=confidence,
+            )  # fmt: skip
+        elif len(args.what) == 3 and args.source is None:
+            item, source, url = args.what
+            done = matching.accept_product(
+                conn, config, item, source, url, now=now, product_id=args.product_id,
+                by=args.by, confidence=confidence,
+            )  # fmt: skip
+        else:
+            raise UsageError("give CANDIDATE_ID, or ITEM SOURCE URL")
+    state = "accepted" if done.added else "already accepted, updated"
+    print(f"{done.source}: {done.item_id} = {done.source_product_id} ({state})")
+    return EXIT_OK
+
+
+def _match_reject(args: argparse.Namespace) -> int:
+    with _database(args) as (_, conn):
+        count = matching.reject(conn, args.ids, SystemClock().now(), args.by)
+    print(f"{count} candidates rejected")
+    return EXIT_OK
+
+
+def _match_remove(args: argparse.Namespace) -> int:
+    with _database(args) as (_, conn):
+        count = matching.remove(conn, args.source, args.item, SystemClock().now(), args.product)
+    if count == 0:
+        raise UsageError(f"no active match of {args.item} at {args.source}")
+    print(f"{count} matches removed; their past readings keep the item")
+    return EXIT_OK
+
+
+def _match_export(args: argparse.Namespace) -> int:
+    with _database(args) as (_, conn):
+        for path in matching.export(conn, args.directory):
+            print(path)
     return EXIT_OK
 
 

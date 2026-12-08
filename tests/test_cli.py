@@ -163,3 +163,28 @@ def test_restore_refuses_a_file_that_is_not_a_database(config: Path, tmp_path: P
 def test_init_db_fails_while_a_run_holds_the_lock(config: Path) -> None:
     with process_lock(_db_path(config).parent):
         assert main(["--config", str(config), "init-db"]) == EXIT_ERROR
+
+
+def test_match_commands(config: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Review m8 S4: accept, list, remove and export the matches in the database."""
+    config.write_text(
+        '[paths]\nstate_dir = "state"\n'
+        '[sources.avril]\nenabled = false\nadapter = "avril"\nbanner = "Avril"\n'
+    )
+    assert main(["--config", str(config), "load-basket"]) == EXIT_OK
+    milk = "https://avril.ca/fr/lait-2-4-l-200111-1.html"
+    accept = ["--config", str(config), "match", "accept", "milk_2pct", "avril", milk]
+    assert main([*accept, "--by", "charles"]) == EXIT_OK
+    assert "avril: milk_2pct = 200111-1 (accepted)" in capsys.readouterr().out
+    assert main(["--config", str(config), "match", "list", "--source", "avril"]) == EXIT_OK
+    out = capsys.readouterr().out
+    assert "milk_2pct" in out and "charles" in out
+    assert main(["--config", str(config), "match", "export", str(tmp_path / "out")]) == EXIT_OK
+    assert (tmp_path / "out" / "avril.csv").read_text(encoding="utf-8").count("\n") == 2
+    assert main(["--config", str(config), "match", "remove", "avril", "milk_2pct"]) == EXIT_OK
+    assert main(["--config", str(config), "match", "remove", "avril", "milk_2pct"]) == EXIT_ERROR
+    assert main(["--config", str(config), "match", "accept", "999"]) == EXIT_ERROR
+    assert main(["--config", str(config), "match", "accept", "a", "b"]) == EXIT_ERROR
+    capsys.readouterr()
+    assert main(["--config", str(config), "match", "list", "--candidates"]) == EXIT_OK
+    assert capsys.readouterr().out == "(none)\n"

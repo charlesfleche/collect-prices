@@ -165,8 +165,9 @@ def test_one_request_reads_a_batch(tmp_path: Path) -> None:
     # One price request; then the discovery searches, 10 per run (politeness 10.4).
     assert dict(purposes.fetchall()) == {"price": 1, "search": 10}
     conn.close()
-    candidates = tmp_path / "state" / "candidates" / "iga-iga-mullins.csv"
-    assert "candidate" in candidates.read_text(encoding="utf-8")
+    conn = db.open_database(config.database)
+    assert conn.execute("SELECT count(*) FROM match_candidates").fetchone()[0] > 0
+    conn.close()
     body = json.loads(web.requests[0].content)["requests"][0]
     assert body["filters"].startswith("storeId:8639 AND (articleNumber:")
     assert body["hitsPerPage"] == 3

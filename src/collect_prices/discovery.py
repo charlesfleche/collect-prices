@@ -7,10 +7,10 @@ searches have their own budget per site group, and they wait while the group mad
 many requests today: the price run comes first. The collect timer runs them after
 the price run, so the phase spreads over days; a person can also run them by hand.
 
-The proposals go to ``<state_dir>/candidates/<adapter>-<banner>.csv``, in the format
-of the matches files, with the confidence ``candidate``. A person checks each one,
-sets ``confidence``, ``accepted_by`` and ``accepted_at``, and copies the row into
-``data/matches/<source>.csv``. The matches loader skips candidate rows.
+The proposals go to the ``match_candidates`` table, with the product name, size,
+price and URL. A person reads them with ``match list --candidates``, next to the
+description and reference size of the item, and accepts one with ``match accept``
+(review m8 S4).
 """
 
 import csv
@@ -31,7 +31,6 @@ from collect_prices.http import (
     RequestFailed,
     SourceSpec,
 )
-from collect_prices.matches import COLUMNS
 from collect_prices.sources.base import Unparsable
 from collect_prices.sources.candidates import Candidate
 
@@ -159,7 +158,7 @@ def run_discovery(
             result.failed += 1
             continue
         _store(conn, client, source, item_id=item_id, query=name, status="ok", found=found)
-        _write_candidates(config.state_dir, source, item_id, found)
+        _store_candidates(conn, client, source, item_id=item_id, query=name, found=found)
         result.searched += 1
         result.left -= 1
         log.info("search source=%s item=%s candidates=%d", source.key, item_id, len(found))
@@ -186,32 +185,32 @@ def _store(
         )  # fmt: skip
 
 
-def candidates_file(state_dir: Path, source: SourceConfig) -> Path:
-    return state_dir / "candidates" / f"{banner_key(source)}.csv"
-
-
-def _write_candidates(
-    state_dir: Path, source: SourceConfig, item_id: str, found: list[Candidate]
+def _store_candidates(
+    conn: sqlite3.Connection,
+    client: PoliteClient,
+    source: SourceConfig,
+    *,
+    item_id: str,
+    query: str,
+    found: list[Candidate],
 ) -> None:
-    path = candidates_file(state_dir, source)
-    # 0700 as for cookies/: the same state directory (politeness review m8 S3).
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    path.parent.chmod(0o700)
-    new = not path.exists()
-    with path.open("a", encoding="utf-8", newline="") as file:
-        writer = csv.DictWriter(file, fieldnames=COLUMNS)
-        if new:
-            writer.writeheader()
-        for candidate in found:
-            details = "; ".join(
-                part for part in (
-                    candidate.brand, candidate.size_text,
-                    f"{candidate.price} $" if candidate.price else None,
-                ) if part
-            )  # fmt: skip
-            writer.writerow({
-                "item_id": item_id, "url": candidate.url,
-                "source_product_id": candidate.source_product_id,
-                "product_name": candidate.name, "confidence": "candidate",
-                "accepted_by": "", "accepted_at": "", "note": details,
-            })  # fmt: skip
+    """Replace the open candidates of the item at this banner. A candidate that a
+    person already accepted or rejected keeps its decision."""
+    banner = banner_key(source)
+    stamp = db.format_timestamp(client.clock.now())
+    with db.transaction(conn):
+        conn.execute(
+            "DELETE FROM match_candidates WHERE banner = ? AND item_id = ? AND status = 'open'",
+            (banner, item_id),
+        )
+        conn.executemany(
+            """INSERT INTO match_candidates (source, banner, item_id, query,
+                 source_product_id, name, url, brand, size_text, price_text, found_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT (banner, item_id, source_product_id) DO NOTHING""",
+            [
+                (source.key, banner, item_id, query, c.source_product_id, c.name, c.url,
+                 c.brand, c.size_text, c.price, stamp)
+                for c in found
+            ],
+        )  # fmt: skip

@@ -5,7 +5,7 @@ A source is one store. Adding a store needs one configuration entry. If no adapt
 Terms:
 
 - Adapter: the code that reads one kind of store. It has a name, such as `avril` or `manual`.
-- Matches file: `src/collect_prices/data/matches/<source>.csv`. It says which product of the store stands for which basket item.
+- Match: which product of the store stands for which basket item. The matches live in the database, and the `match` commands change them. The file `src/collect_prices/data/matches/<source>.csv` is a seed: a new source loads it once.
 
 ## 1. A store that a person visits
 
@@ -36,21 +36,15 @@ If you correct a price or a product after an import, the next import refuses the
 
 ## 2. A store whose site an adapter already reads
 
-You add the configuration entry with the adapter name, then the matches file.
+You add the configuration entry with the adapter name, then the matches.
 
 1. Read `docs/politeness.md` for the site. A source that section 13.4 disables cannot be enabled.
 2. Add `[sources.<key>]` with `enabled = true` and `adapter = "<name>"`.
-3. Run `collect-prices match suggest --source <key>`. If robots.txt lists a sitemap, the command fetches it once (at most once per 30 days) and proposes product URLs for each basket item. If there is no sitemap, find the URLs by hand. Never use the site search.
-4. Open each proposed page and check the product.
-5. Write the accepted products in `src/collect_prices/data/matches/<key>.csv`:
-
-   ```csv
-   item_id,url,source_product_id,product_name,confidence,accepted_by,accepted_at,note
-   milk_2pct,https://avril.ca/fr/lait-2-4-l-200111-1.html,,,exact,charles,2026-12-06,
-   ```
-
-   If the product is the basket item, use `exact`. For a close substitute, such as another size, use `approx`. You can leave `source_product_id` and `product_name` empty.
-6. Commit the file. The next `collect` loads it. A new match joins the task list of the current week, and a removed match leaves it.
+3. Find the candidates. For a site whose robots.txt lists a sitemap (Avril), run `collect-prices match suggest --source <key>`: it fetches the sitemap once (at most once per 30 days). For the sites with a search API or page (PC Express, IGA, Metro and Super C), `match search --source <key>` searches each basket item once per banner, with the query of `data/reference/search_terms.csv`, within the budget of section 10.4. The collect timer also runs it after the price run.
+4. Run `collect-prices match list --candidates --source <key>`. Open each proposed page and check the product against the item and its reference size.
+5. Accept a candidate with `collect-prices match accept <id>`, or a page that you found with `collect-prices match accept <item> <key> <url>` (IGA: add `--product-id <article number>`). If the product is the basket item, the match is `exact`. For a close substitute, such as another size, add `--approx`. Reject the wrong candidates with `match reject <id>...`.
+6. The next `collect` reads the accepted products. A new match joins the task list of the current week. `match remove <key> <item>` ends a match, and its past readings keep their item.
+7. To keep the matches in the repository, run `collect-prices match export <dir>` and commit the files in `src/collect_prices/data/matches/`. A source loads its file once, when it has no matches yet. The file only adds matches: it never undoes an accept or a remove.
 
 Run `collect-prices collect --dry-run` to see the plan. It sends no request and changes nothing.
 
@@ -63,7 +57,7 @@ For a site with one product page per product, subclass `WebAdapter` (`sources/we
 - `name`: the adapter name of the configuration.
 - `hosts`: the hosts of the site. The client refuses any other host.
 - `parse(url, body)`: read one product page. Return a `ProductInfo` (id, name, brand, size) and a `Reading` (shelf price, regular price, sale, multi-buy, unit price, in stock).
-- `is_product_url(url)` and `product_id_from_url(url)`: they check the matches file and `match suggest`.
+- `is_product_url(url)` and `product_id_from_url(url)`: they check an accepted product page and `match suggest`.
 - `sitemap_hint`: a part of the sitemap URL. If robots.txt lists several sitemaps, the one with this text wins.
 - `page_url(store, url)` and `parse_page(store, url, body)`: optional. Use them if the price depends on the store. `store` is the `[sources.<key>]` entry, with `store_id`, `address` and `options`.
 

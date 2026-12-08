@@ -76,17 +76,34 @@ Do these steps in order, after the first deployment. Each step sends few request
 
    For each site, the command reads robots.txt and at most one page, and says whether the site answers. It refuses a site probed less than 30 days ago.
 
-2. Enable a store that answers. Add it to `collect_prices_sources` with `enabled: true`, and deploy. Only the adapters that exist can be enabled (today: `avril`, `manual` and `statcan`).
+2. Enable a store that answers. Add it to `collect_prices_sources` with `enabled: true`, and deploy. Only the adapters that exist can be enabled (today: `avril`, `pcexpress`, `iga`, `metro`, `manual` and `statcan`).
 
-3. Find its products:
+3. Find its products. For Avril, the sitemap gives the product pages:
 
    ```sh
    sudo collect-prices-run match suggest --source avril
    ```
 
-   The command reads the sitemap of the site once (at most once per 30 days) and proposes product URLs for each basket item.
+   For Maxi, Provigo, IGA, Metro and Super C, the site's own search finds them. The collect timer runs these searches after each price run, a few per day, within their own budget (`docs/politeness.md`, section 10.4). You can also start them by hand:
 
-4. Accept the matches. Open each proposed page in your browser and check the product. Write the products that you accept in `src/collect_prices/data/matches/avril.csv` of this repository (see `docs/adding-a-source.md`, step 5). Commit the file, run `deploy/build.sh` and deploy again.
+   ```sh
+   sudo collect-prices-run match search --source maxi_verdun
+   ```
+
+4. Accept the matches. List the candidates of the search. Each row gives the item, its reference size and description, and the product name, size, price and page:
+
+   ```sh
+   sudo collect-prices-run match list --candidates --source maxi_verdun --item milk_2pct
+   ```
+
+   Open the page in your browser and check the product. Then accept the candidate by its id, or reject it. Use `--approx` for a close substitute, such as another size:
+
+   ```sh
+   sudo collect-prices-run match accept 42
+   sudo collect-prices-run match reject 43 44
+   ```
+
+   You can also accept a page that you found yourself: `match accept ITEM SOURCE URL`. For IGA, add the article number with `--product-id`. To end a match, run `match remove SOURCE ITEM`. Its past readings keep their item. The matches live in the database, so a change needs no build. To keep them in the repository, run `match export DIR` and commit the files in `src/collect_prices/data/matches/`. A new source loads its file there once, as a seed.
 
 5. Check the plan of the first collect. It sends no request:
 
@@ -115,7 +132,7 @@ Do these steps in order, after the first deployment. Each step sends few request
 
 ## Add a store
 
-Read `docs/adding-a-source.md`. A store that a person visits needs one configuration entry. A store whose site an adapter reads needs a configuration entry and a matches file. A new kind of site needs a new adapter and a review of the site against `docs/politeness.md`.
+Read `docs/adding-a-source.md`. A store that a person visits needs one configuration entry. A store whose site an adapter reads needs a configuration entry and accepted matches. A new kind of site needs a new adapter and a review of the site against `docs/politeness.md`.
 
 To enter the prices of a visit on the server:
 

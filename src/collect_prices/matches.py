@@ -1,7 +1,10 @@
 """Accepted matches: which product of a source stands for which basket item.
 
-A person keeps one CSV per source in ``collect_prices/data/matches/<source>.csv``,
-under version control (or in ``paths.matches_dir``). Columns:
+The matches live in the database (``item_matches``). The CSV files of
+``collect_prices/data/matches/<source>.csv`` (or of ``paths.matches_dir``) are a
+seed: a source loads its file once, when it was never seeded, and the seed only adds
+matches (review m8 S4). After that, the ``match`` commands change the matches, and
+``match export`` writes the files again for version control. Columns:
 
 - ``item_id``: the basket item (``basket_items.item_id``).
 - ``url``: the product page. Required for a source read over the network.
@@ -12,9 +15,9 @@ under version control (or in ``paths.matches_dir``). Columns:
 - ``accepted_by`` and ``accepted_at`` (``YYYY-MM-DD``): who accepted it, and when.
 - ``note``: free text.
 
-``sync_matches`` makes the database follow the file: it adds products and matches,
-updates them, and removes the matches that left the file. A product is never
-deleted, since its observations refer to it.
+``sync_matches`` makes the database follow a list of matches: it adds products and
+matches, updates them, and, unless it seeds, removes the matches that left the list.
+A product is never deleted, since its observations refer to it.
 """
 
 import csv
@@ -141,6 +144,52 @@ def _match(
     )
 
 
+def upsert_match(
+    conn: sqlite3.Connection, source_id: int, match: Match, stamp: str, *, keep_existing: bool
+) -> tuple[int, bool, bool]:
+    """Add one match, or bring an existing one back and update it. Return its id and
+    whether it was added or updated. With ``keep_existing``, a known match is left as
+    it is (a seed never undoes a decision of a person)."""
+    product_id = conn.execute(
+        """INSERT INTO products (source_id, source_product_id, name, url,
+             first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT (source_id, source_product_id) DO UPDATE SET
+             url = coalesce(excluded.url, url)
+           RETURNING id""",
+        (source_id, match.source_product_id,
+         match.product_name or match.source_product_id, match.url, stamp, stamp),
+    ).fetchone()[0]  # fmt: skip
+    values = (match.confidence, match.accepted_by, match.accepted_at, match.note)
+    row = conn.execute(
+        """SELECT id, confidence, accepted_by, accepted_at, note, removed_at
+           FROM item_matches WHERE item_id = ? AND product_id = ?""",
+        (match.item_id, product_id),
+    ).fetchone()
+    if row is None:
+        match_id = conn.execute(
+            """INSERT INTO item_matches (item_id, product_id, confidence,
+                 accepted_by, accepted_at, note, active_from)
+               VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id""",
+            (match.item_id, product_id, *values, stamp),
+        ).fetchone()[0]
+        return match_id, True, False
+    match_id = row[0]
+    if keep_existing:
+        return match_id, False, False
+    added = updated = False
+    if row["removed_at"] is not None:  # accepted again: active again
+        conn.execute("UPDATE item_matches SET removed_at = NULL WHERE id = ?", (match_id,))
+        added = True
+    if tuple(row[1:5]) != values:
+        conn.execute(
+            """UPDATE item_matches SET confidence = ?, accepted_by = ?,
+                 accepted_at = ?, note = ? WHERE id = ?""",
+            (*values, match_id),
+        )
+        updated = True
+    return match_id, added, updated
+
+
 @dataclass(frozen=True, slots=True)
 class SyncResult:
     added: int
@@ -149,17 +198,30 @@ class SyncResult:
 
 
 def sync_matches(
-    conn: sqlite3.Connection, source_id: int, matches: list[Match], now: datetime
+    conn: sqlite3.Connection,
+    source_id: int,
+    matches: list[Match],
+    now: datetime,
+    *,
+    seed: bool = False,
 ) -> SyncResult:
-    """Make products and item_matches of one source follow the file, in one transaction."""
+    """Make products and item_matches of one source follow the list, in one transaction."""
     with db.transaction(conn):
-        return sync_matches_in_transaction(conn, source_id, matches, now)
+        return sync_matches_in_transaction(conn, source_id, matches, now, seed=seed)
 
 
 def sync_matches_in_transaction(
-    conn: sqlite3.Connection, source_id: int, matches: list[Match], now: datetime
+    conn: sqlite3.Connection,
+    source_id: int,
+    matches: list[Match],
+    now: datetime,
+    *,
+    seed: bool = False,
 ) -> SyncResult:
-    """``sync_matches`` inside the caller's transaction (the rolled-back dry run)."""
+    """``sync_matches`` inside the caller's transaction (the rolled-back dry run).
+
+    With ``seed``, only new matches are added: a match that a person removed or
+    changed with the ``match`` commands keeps its state."""
     stamp = db.format_timestamp(now)
     added = updated = 0
     known_items = {row[0] for row in conn.execute("SELECT item_id FROM basket_items")}
@@ -170,42 +232,14 @@ def sync_matches_in_transaction(
         )
     keep: set[int] = set()
     for match in matches:
-        product_id = conn.execute(
-            """INSERT INTO products (source_id, source_product_id, name, url,
-                 first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)
-               ON CONFLICT (source_id, source_product_id) DO UPDATE SET
-                 url = coalesce(excluded.url, url)
-               RETURNING id""",
-            (source_id, match.source_product_id,
-             match.product_name or match.source_product_id, match.url, stamp, stamp),
-        ).fetchone()[0]  # fmt: skip
-        values = (match.confidence, match.accepted_by, match.accepted_at, match.note)
-        row = conn.execute(
-            """SELECT id, confidence, accepted_by, accepted_at, note, removed_at
-               FROM item_matches WHERE item_id = ? AND product_id = ?""",
-            (match.item_id, product_id),
-        ).fetchone()
-        if row is None:
-            match_id = conn.execute(
-                """INSERT INTO item_matches (item_id, product_id, confidence,
-                     accepted_by, accepted_at, note, active_from)
-                   VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id""",
-                (match.item_id, product_id, *values, stamp),
-            ).fetchone()[0]
-            added += 1
-        else:
-            match_id = row[0]
-            if row["removed_at"] is not None:  # back in the file: active again
-                conn.execute("UPDATE item_matches SET removed_at = NULL WHERE id = ?", (match_id,))
-                added += 1
-            if tuple(row[1:5]) != values:
-                conn.execute(
-                    """UPDATE item_matches SET confidence = ?, accepted_by = ?,
-                         accepted_at = ?, note = ? WHERE id = ?""",
-                    (*values, match_id),
-                )
-                updated += 1
+        match_id, was_added, was_updated = upsert_match(
+            conn, source_id, match, stamp, keep_existing=seed
+        )
+        added += was_added
+        updated += was_updated
         keep.add(match_id)
+    if seed:
+        return SyncResult(added, 0, 0)
     stale = [
         row[0]
         for row in conn.execute(

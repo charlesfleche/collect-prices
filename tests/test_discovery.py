@@ -6,7 +6,7 @@ from pathlib import Path
 import httpx
 from fakes import FakeClock, FakeWeb
 
-from collect_prices import db, discovery, matches, operations
+from collect_prices import db, discovery, matching, operations
 from collect_prices.basket import load_basket
 from collect_prices.config import DEFAULT_BASKET_CSV, Config, NetworkConfig, SourceConfig
 from collect_prices.sources import iga, metro, pcexpress
@@ -70,15 +70,30 @@ def test_the_discovery_budget_and_the_daily_cap(tmp_path: Path) -> None:
     )
     items = conn.execute("SELECT count(*) FROM basket_items WHERE active = 1").fetchone()[0]
     assert len(discovery.pending_items(conn, IGA)) == items - 30
+    # The candidates are in the database, next to the item and its reference size.
+    rows = matching.list_candidates(conn, config, "iga_mullins")
+    assert len(rows) == 30 * 20
+    first = rows[0]
+    assert first["item"] and first["reference"] and first["product"] and first["url"]
+    # Accept one: a match of the source; the others of the item stay open.
+    done = matching.accept_candidate(conn, config, first["id"], clock.now(), by="charles")
+    assert done.added and done.source == "iga_mullins"
+    [match] = matching.list_matches(conn, "iga_mullins")
+    assert (match["item_id"], match["accepted_by"]) == (first["item_id"], "charles")
+    last = rows[-1]  # a candidate of another item
+    assert matching.reject(conn, [last["id"]], clock.now()) == 1
+    # A new search of an item replaces its open candidates and keeps the decisions.
+    discovery.forget(conn, IGA, {last["item_id"]})
+    [(_key, again)] = operations.run_search(config, env, "iga_mullins", {last["item_id"]})
+    assert again.searched == 1
+    statuses = conn.execute(
+        "SELECT status, count(*) FROM match_candidates WHERE item_id = ? GROUP BY status",
+        (last["item_id"],),
+    ).fetchall()
+    assert dict(map(tuple, statuses)) == {"rejected": 1, "open": 19}
+    # The item with an accepted match is not searched again.
+    assert first["item_id"] not in dict(discovery.pending_items(conn, IGA))
     conn.close()
-    path = discovery.candidates_file(config.state_dir, IGA)
-    assert path.name == "iga-iga.csv"
-    assert path.parent.stat().st_mode & 0o777 == 0o700  # as cookies/ (politeness m8 S3)
-    # The loader skips the candidate rows until a person accepts them.
-    found = matches.read_matches(
-        path, needs_url=False, is_product_url=lambda _u: True, product_id_from_url=str
-    )
-    assert found == []
 
 
 def test_the_price_run_comes_first(tmp_path: Path) -> None:

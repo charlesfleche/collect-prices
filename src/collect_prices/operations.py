@@ -118,16 +118,28 @@ def _prepare_source(
                         source.key, path)  # fmt: skip
         context = sources.SourceContext(conn, config, source, source_id, run_id, client)
         return adapter.job(context)
-    found = matches.read_matches(
-        path,
-        needs_url=adapter.uses_network,
-        is_product_url=adapter.is_product_url,
-        product_id_from_url=adapter.product_id_from_url,
-    )
     sync = matches.sync_matches_in_transaction if dry_run else matches.sync_matches
     result = matches.SyncResult(0, 0, 0)
+    seeded = conn.execute(
+        "SELECT matches_seeded_at FROM sources WHERE id = ?", (source_id,)
+    ).fetchone()[0]
+    # The file is a seed, loaded once and only adding matches (review m8 S4); then
+    # the match commands change the matches in the database.
+    found = None
+    if seeded is None:
+        found = matches.read_matches(
+            path,
+            needs_url=adapter.uses_network,
+            is_product_url=adapter.is_product_url,
+            product_id_from_url=adapter.product_id_from_url,
+        )
     if found is not None:
-        result = sync(conn, source_id, found, client.clock.now())
+        now = client.clock.now()
+        result = sync(conn, source_id, found, now, seed=True)
+        conn.execute(
+            "UPDATE sources SET matches_seeded_at = ? WHERE id = ?",
+            (db.format_timestamp(now), source_id),
+        )
     if result.added or result.updated or result.removed:
         log.info(
             "matches source=%s added=%d updated=%d removed=%d",
