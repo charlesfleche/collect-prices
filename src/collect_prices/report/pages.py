@@ -14,6 +14,7 @@ from html import escape
 
 from collect_prices.config import ReportConfig
 from collect_prices.dataset import (
+    Item,
     Reading,
     ReportData,
     Store,
@@ -344,6 +345,45 @@ def _benchmark_latest(ctx: Context) -> dict[str, tuple[str, Decimal]]:
     return found
 
 
+def _lowest(ctx: Context, item: Item, latest: Mapping[tuple[str, str], Reading]) -> Decimal | None:
+    """The lowest current price per unit of a row, or None. An old price (review m6
+    S4) and an out-of-stock price (review testdrive S3) never compete."""
+    prices = [
+        found.normalized_price
+        for s in ctx.data.stores
+        if (found := latest.get((s.key, item.item_id))) is not None
+        and found.normalized_price is not None
+        and found.available
+        and not ctx.is_old(found)
+    ]
+    return min(prices) if len(prices) > 1 else None
+
+
+def _item_cell(ctx: Context, reading: Reading, lowest: Decimal | None, unit: str) -> str:
+    t, n = ctx.text, ctx.numbers
+    price = reading.normalized_price
+    main = n.per_unit(price, unit) if price is not None else n.money(reading.shelf_price)
+    old = ctx.is_old(reading)
+    best = price is not None and price == lowest and not old and reading.available
+    badges = ""
+    if best:
+        badges += f'<span class="badge">{escape(t["lowest"])}</span>'
+    if not reading.available:
+        badges += f'<span class="badge">{escape(t["out_of_stock"])}</span>'
+    if reading.on_sale:
+        badges += f'<span class="badge">{escape(t["sale"])}</span>'
+    if reading.confidence == "approx":
+        badges += f'<span class="badge">{escape(t["substitute"])}</span>'
+    when = t["old_price"].format(date=reading.date) if old else reading.date
+    cell = (
+        f"{main}{badges}<br><small>{french(reading.product)}</small>"
+        f"<br><small>{escape(when)}</small>"
+    )
+    if old:
+        return f'<span class="old">{cell}</span>'
+    return f"\x00best\x00{cell}" if best else cell
+
+
 def items_page(ctx: Context) -> str:
     t, n, data = ctx.text, ctx.numbers, ctx.data
     latest = latest_choices(data.readings)
@@ -358,17 +398,7 @@ def items_page(ctx: Context) -> str:
     for category, items in categories.items():
         rows = []
         for item in items:
-            prices: dict[str, Decimal] = {}
-            for s in data.stores:
-                found = latest.get((s.key, item.item_id))
-                # An old price never competes (review m6 S4).
-                if (
-                    found is not None
-                    and found.normalized_price is not None
-                    and not ctx.is_old(found)
-                ):
-                    prices[s.key] = found.normalized_price
-            lowest = min(prices.values()) if len(prices) > 1 else None
+            lowest = _lowest(ctx, item, latest)
             unit = ctx.unit(item.normalization_unit)
             extra = (
                 "" if item.basket == "nnfb" else f'<span class="badge">{escape(t["extra"])}</span>'
@@ -381,31 +411,8 @@ def items_page(ctx: Context) -> str:
                 reading = latest.get((store.key, item.item_id))
                 if reading is None:
                     row.append(f'<span class="muted">{escape(t["no_price"])}</span>')
-                    continue
-                price = reading.normalized_price
-                main = (
-                    n.per_unit(price, unit) if price is not None else n.money(reading.shelf_price)
-                )
-                badges = ""
-                old = ctx.is_old(reading)
-                if price is not None and price == lowest and not old:
-                    badges += f'<span class="badge">{escape(t["lowest"])}</span>'
-                if reading.on_sale:
-                    badges += f'<span class="badge">{escape(t["sale"])}</span>'
-                if reading.confidence == "approx":
-                    badges += f'<span class="badge">{escape(t["substitute"])}</span>'
-                when = reading.date
-                if old:
-                    when = t["old_price"].format(date=reading.date)
-                cell = (
-                    f"{main}{badges}<br><small>{french(reading.product)}</small>"
-                    f"<br><small>{escape(when)}</small>"
-                )
-                if old:
-                    cell = f'<span class="old">{cell}</span>'
-                elif price is not None and price == lowest:
-                    cell = f"\x00best\x00{cell}"
-                row.append(cell)
+                else:
+                    row.append(_item_cell(ctx, reading, lowest, unit))
             if item.item_id in bench:
                 month, value = bench[item.item_id]
                 row.append(f"{n.per_unit(value, unit)}<br><small>{month}</small>")

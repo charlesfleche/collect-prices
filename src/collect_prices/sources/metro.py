@@ -43,6 +43,8 @@ from collect_prices.units import (
 log = logging.getLogger(__name__)
 
 _STORE_ID = re.compile(rb"var userStoreId\s*=\s*['\"]?([0-9]+)")
+# The product page script: "const isAvailable = 1;" (0: not sold online today).
+_AVAILABLE = re.compile(r"const isAvailable = ([01]);")
 _CSRF = re.compile(rb'<meta name="_csrf" content="([^"]*)"')
 _CSRF_HEADER = re.compile(rb'<meta name="_csrf_header" content="([^"]*)"')
 _CODE_IN_URL = re.compile(r"/p/([0-9A-Za-z_-]+)/?$")
@@ -302,6 +304,9 @@ class MetroAdapter(WebAdapter):
             store_id=store_of(body),
             member_price=prices.member,
             deposit=deposit,
+            in_stock=None
+            if (available := _AVAILABLE.search(page)) is None
+            else available[1] == "1",
         )
         return info, reading
 

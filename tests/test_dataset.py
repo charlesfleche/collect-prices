@@ -308,3 +308,15 @@ def test_a_piece_without_a_size(conn, tmp_path: Path) -> None:
     found = dataset.readings(conn, frozenset({"romaine_lettuce_fresh"}))
     lettuce = next(r for r in found if r.item_id == "romaine_lettuce_fresh")
     assert (lettuce.normalized_price, lettuce.size_text) == (Decimal("1.99"), dataset.PIECE_SIZE)
+
+
+def test_an_out_of_stock_price_is_never_in_a_cost() -> None:
+    """Review testdrive S3: the McIntosh apples of IGA Mullins were out of stock."""
+    cheap = reading("a", "i0", "1.00", in_stock=False, product_id=1)
+    dear = reading("a", "i0", "2.00", in_stock=True, product_id=2)
+    assert dataset.choose([cheap, dear]) == dear
+    assert dataset.choose([cheap]) == cheap  # shown, with its mark
+    found = [cheap] + [reading("a", f"i{n}", "2.00") for n in range(1, 3)]
+    found += [reading("b", f"i{n}", "3.00") for n in range(3)]
+    rows = {r["source"]: r for r in as_dicts(dataset.weekly_basket(found, basket_size=3))}
+    assert rows["a"]["items_priced"] == 2 and rows["b"]["items_priced"] == 3

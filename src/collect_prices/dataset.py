@@ -96,6 +96,13 @@ class Reading:
     reference_amount: Decimal  # the reference quantity in the normalization unit
     not_modified: bool
     basket: str = "nnfb"  # "nnfb" or "extra" (basket.BASKETS)
+    in_stock: bool | None = None  # None: the source does not say
+
+    @property
+    def available(self) -> bool:
+        """False if the source said that the product is out of stock. Such a price is
+        shown, but never the lowest and never in a cost (review testdrive S3)."""
+        return self.in_stock is not False
 
     @property
     def no_unit_price_reason(self) -> str | None:
@@ -148,7 +155,7 @@ def readings(
     rows = conn.execute(
         """SELECT o.id, o.observed_at, o.shelf_price_cents, o.regular_price_cents, o.on_sale,
              o.multibuy_text, o.unit_price, o.unit_price_basis, o.size_text, o.size_amount,
-             o.size_unit, o.size_pieces, o.not_modified,
+             o.size_unit, o.size_pieces, o.not_modified, o.in_stock,
              p.id AS product_id, p.name AS product, p.url,
              s.key AS source, s.banner, s.store_name,
              m.item_id, m.confidence,
@@ -208,13 +215,16 @@ def readings(
                 reference_amount=_reference_amount(row),
                 not_modified=bool(row["not_modified"]),
                 basket=row["basket"],
+                in_stock=None if row["in_stock"] is None else bool(row["in_stock"]),
             )
         )
     return found
 
 
 def choose(candidates: Iterable[Reading]) -> Reading | None:
-    """One price for one store and item in a period (rules 1 to 3 of the module)."""
+    """One price for one store and item in a period (rules 1 to 3 of the module).
+    A product out of stock is chosen only if no other product of the item is in
+    stock (review testdrive S3)."""
     latest: dict[int, Reading] = {}
     for reading in candidates:
         known = latest.get(reading.product_id)
@@ -222,6 +232,8 @@ def choose(candidates: Iterable[Reading]) -> Reading | None:
             latest[reading.product_id] = reading
     if not latest:
         return None
+    if any(r.available for r in latest.values()):
+        latest = {key: r for key, r in latest.items() if r.available}
     with_unit = [r for r in latest.values() if r.normalized_price is not None]
     if with_unit:
         exact = [r for r in with_unit if r.confidence == "exact"]
@@ -402,7 +414,7 @@ def weekly_basket(
     costs: dict[tuple[str, str], dict[str, Decimal]] = defaultdict(dict)
     stores: dict[str, str] = {}
     for (week, source, item), chosen in weekly_choices(all_readings).items():
-        if chosen.item_cost is not None:
+        if chosen.item_cost is not None and chosen.available:  # S3: not out of stock
             costs[(week, source)][item] = chosen.item_cost
             stores[source] = chosen.store_name
     rows = []

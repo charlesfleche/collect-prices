@@ -137,6 +137,15 @@ def test_unknown_sale_units_are_refused(change: tuple[bytes, bytes], error: str)
         MetroAdapter().parse(URL, SUPERC.replace(*change))
 
 
+def test_the_page_says_whether_the_product_is_sold_online() -> None:
+    """Review testdrive S3: the page script has "const isAvailable = 1;"."""
+    _info, reading = MetroAdapter().parse(URL, SUPERC)
+    assert reading.in_stock is True
+    page = SUPERC.replace(b"const isAvailable = 1;", b"const isAvailable = 0;")
+    _info, reading = MetroAdapter().parse(URL, page)
+    assert reading.in_stock is False
+
+
 @pytest.mark.parametrize("title", ["chaque", "Chaque", "unit&#233;"])
 def test_other_words_for_one_item_are_known(title: str) -> None:
     """Matching phase B13: a Metro cheddar priced "chaque"."""

@@ -129,7 +129,7 @@ Failure scenario: a reader goes to Mullins for the apples that the report shows,
 
 Suggested fix: on the items page, show "out of stock" next to the price, and never mark it "lowest". In the basket cost, keep the price (the shelf price exists) but list the out-of-stock items under the table. Or leave them out of the comparison of A4.
 
-Developer answer:
+Developer answer: Fixed. A product marked out of stock is chosen only if no other product of the item is in stock. It is never in a basket cost and never the lowest, and the items page marks it "out of stock". The Metro adapter now records `in_stock` from `const isAvailable` on the product page. IGA, PC Express and Avril already recorded it.
 
 ---
 
